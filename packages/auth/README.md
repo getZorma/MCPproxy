@@ -62,6 +62,12 @@ already a transaction. Every time-dependent function accepts a `now` clock for t
   the full 8 s throttle instead of a lock. The counter resets after a completed login. Every
   failure returns the same `{ status: 'failure' }`, and every password step runs exactly one
   Argon2 verification. Reasoning in `login.ts`.
+- **Per-IP buckets.** `createAuthFailureLimiter` keys its buckets with `rateLimitKey` from
+  `@zorma/shared`: IPv4 addresses on their own, IPv6 clients per /64, IPv4-mapped IPv6 as IPv4.
+  Requests without a usable client IP share one `unknown` bucket whose ceiling is
+  `UNKNOWN_IP_LIMIT_MULTIPLIER` (10) times the normal one, so one client behind a proxy that sends
+  no `X-Forwarded-For` cannot block everybody at the normal threshold; a warning (at most every
+  five minutes) points at the proxy configuration.
 - **Master key.** `MASTER_KEY_FILE` holds 32 raw bytes. A missing file is created (mode 0600,
   exclusive create) and a warning asks the operator to back it up. Key ids are derived from the
   key (`k1-<16 hex>`), so a future rotation only needs to load the previous key as well

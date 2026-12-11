@@ -1,5 +1,5 @@
 import { rateCounters, type Database } from '@zorma/db';
-import { getRuntime, riskWithin, type ApiTokenId, type Risk } from '@zorma/shared';
+import { getRuntime, rateLimitKey, riskWithin, type ApiTokenId, type Risk } from '@zorma/shared';
 import { and, eq, lt, sql } from 'drizzle-orm';
 import { MINUTE, systemClock, type Clock } from './clock.ts';
 
@@ -116,21 +116,79 @@ export interface AuthFailureLimiter {
   takeSetupCodeAttempt(ip: string | null): Promise<RateDecision>;
 }
 
-function ipBucket(prefix: string, ip: string | null): string {
-  // IPv6 addresses are at most 45 characters; anything else is cut to keep the key bounded.
-  return `${prefix}:${(ip ?? 'unknown').slice(0, 64)}`;
+/**
+ * Clients without a usable address (no or unparsable `X-Forwarded-For`, e.g. a misconfigured
+ * proxy) all share one bucket. Its ceiling is this many times the normal one, so that a single
+ * client cannot block everybody else at the normal threshold; a warning is logged because the
+ * per-IP limit is then effectively off.
+ */
+export const UNKNOWN_IP_LIMIT_MULTIPLIER = 10;
+
+/** Key of the shared bucket for clients without a usable address (see `rateLimitKey`). */
+const UNKNOWN_IP_KEY = rateLimitKey(null);
+
+/** Minimum time between two "no client IP" warnings. */
+const UNKNOWN_IP_WARNING_INTERVAL_MS = 5 * MINUTE;
+
+export interface AuthFailureLimiterLogger {
+  warn(message: string, details?: Record<string, unknown>): void;
 }
+
+export interface AuthFailureLimiterOptions {
+  logger?: AuthFailureLimiterLogger;
+  now?: Clock;
+}
+
+const defaultLimiterLogger: AuthFailureLimiterLogger = {
+  warn: (message, details) => console.warn(message, details ?? ''),
+};
 
 export function createAuthFailureLimiter(
   limiter: DbRateLimiter,
   windows: { authFailure?: FixedWindow; setupCode?: FixedWindow } = {},
+  options: AuthFailureLimiterOptions = {},
 ): AuthFailureLimiter {
   const authFailure = windows.authFailure ?? AUTH_FAILURE_WINDOW;
   const setupCode = windows.setupCode ?? SETUP_CODE_WINDOW;
+  const logger = options.logger ?? defaultLimiterLogger;
+  const clock = options.now ?? systemClock;
+  let lastWarningAt = Number.NEGATIVE_INFINITY;
+
+  /**
+   * IPv4 addresses count on their own, IPv6 clients per /64 (one subscriber owns the whole
+   * prefix and could otherwise rotate addresses). No usable address: the shared bucket.
+   */
+  function bucketFor(
+    prefix: string,
+    ip: string | null,
+    window: FixedWindow,
+  ): [string, FixedWindow] {
+    const key = rateLimitKey(ip);
+    if (key !== UNKNOWN_IP_KEY) return [`${prefix}:${key}`, window];
+    const now = clock().getTime();
+    if (now - lastWarningAt >= UNKNOWN_IP_WARNING_INTERVAL_MS) {
+      lastWarningAt = now;
+      try {
+        logger.warn(
+          'authentication attempt without a usable client IP; all such clients share one ' +
+            'rate-limit bucket. Check that the reverse proxy sets X-Forwarded-For and that ' +
+            'TRUSTED_PROXY_HOPS matches.',
+          { bucket: prefix },
+        );
+      } catch {
+        // Logging must not break authentication.
+      }
+    }
+    return [
+      `${prefix}:${UNKNOWN_IP_KEY}`,
+      { limit: window.limit * UNKNOWN_IP_LIMIT_MULTIPLIER, windowMs: window.windowMs },
+    ];
+  }
+
   return {
-    takeAuthFailure: (ip) => limiter.hit(ipBucket('auth-fail:ip', ip), authFailure),
-    checkAuthFailures: (ip) => limiter.peek(ipBucket('auth-fail:ip', ip), authFailure),
-    takeSetupCodeAttempt: (ip) => limiter.hit(ipBucket('setup-code:ip', ip), setupCode),
+    takeAuthFailure: (ip) => limiter.hit(...bucketFor('auth-fail:ip', ip, authFailure)),
+    checkAuthFailures: (ip) => limiter.peek(...bucketFor('auth-fail:ip', ip, authFailure)),
+    takeSetupCodeAttempt: (ip) => limiter.hit(...bucketFor('setup-code:ip', ip, setupCode)),
   };
 }
 
