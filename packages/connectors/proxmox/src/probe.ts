@@ -142,7 +142,7 @@ export async function probe(
 
   warnings.push(...privilegeWarnings(perms, client.tokenId, major));
   const capabilities = capabilityMatrix(perms, toolNames, major);
-  if (capabilities.every((c) => c.status === 'denied' || toolNames.length === 0)) {
+  if (capabilities.length > 0 && capabilities.every((c) => c.status === 'denied')) {
     warnings.push({
       code: 'no_capabilities',
       message: 'The token cannot run any tool of this connector.',
