@@ -1,7 +1,7 @@
-import { AppError, ErrorCode } from '@zorma/shared';
+import { AppError, ErrorCode, Result } from '@zorma/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { action } from './action.ts';
+import { action, unwrap } from './action.ts';
 import {
   REAUTH_WINDOW_MS,
   createDevSessionProvider,
@@ -150,5 +150,79 @@ describe('action()', () => {
         throw redirectError;
       })({}),
     ).rejects.toBe(redirectError);
+  });
+
+  it('requires the session CSRF token as _csrf and strips it before parsing', async () => {
+    const fn = vi.fn(async (input: { name: string; count: number }) => input);
+    const run = action(schema, {}, fn);
+    withSession({ csrfToken: 'tok-123' });
+
+    expect(await run({ name: 'ab', count: 1 })).toMatchObject({ ok: false, code: 'forbidden' });
+    expect(await run({ name: 'ab', count: 1, _csrf: 'tok-124' } as never)).toMatchObject({
+      ok: false,
+      code: 'forbidden',
+    });
+    expect(fn).not.toHaveBeenCalled();
+
+    expect(await run({ name: 'ab', count: 1, _csrf: 'tok-123' } as never)).toEqual({
+      ok: true,
+      data: { name: 'ab', count: 1 },
+    });
+    const form = new FormData();
+    form.append('_csrf', 'tok-123');
+    form.append('name', 'cd');
+    form.append('count', '2');
+    expect(await run(form)).toEqual({ ok: true, data: { name: 'cd', count: 2 } });
+  });
+
+  it('hands the body an actor and the re-authentication state', async () => {
+    withSession({ user, ip: '203.0.113.5', requestId: 'req-1', reauthAt: null });
+    const fn = vi.fn(async (_input: unknown, ctx) => ({
+      actor: ctx.actor,
+      reauthenticated: ctx.reauthenticated,
+    }));
+    const result = await action(z.object({}), {}, fn)({});
+    expect(result).toEqual({
+      ok: true,
+      data: {
+        actor: {
+          kind: 'user',
+          userId: 'u1',
+          username: 'alice',
+          role: 'user',
+          ip: '203.0.113.5',
+          requestId: 'req-1',
+        },
+        reauthenticated: false,
+      },
+    });
+  });
+
+  it('unwrap() turns service failures into action results', async () => {
+    withSession({});
+    expect(unwrap(Result.ok(5))).toBe(5);
+    const instanceStyle = await action(z.object({}), {}, () =>
+      unwrap(
+        Result.err({
+          code: ErrorCode.ValidationFailed,
+          message: 'Invalid config',
+          fieldErrors: { 'config.baseUrl': ['Base URL must use https://'] },
+        }),
+      ),
+    )({});
+    expect(instanceStyle).toEqual({
+      ok: false,
+      code: 'validation_failed',
+      message: 'Invalid config',
+      fieldErrors: { 'config.baseUrl': 'Base URL must use https://' },
+    });
+    const identityStyle = await action(z.object({}), {}, () =>
+      unwrap(Result.err({ code: ErrorCode.ReauthRequired, message: 'Re-authentication required' })),
+    )({});
+    expect(identityStyle).toEqual({
+      ok: false,
+      code: 'reauth_required',
+      message: 'Re-authentication required',
+    });
   });
 });
