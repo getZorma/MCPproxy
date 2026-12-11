@@ -66,6 +66,7 @@ export interface RotateSecretsInput {
 }
 
 export interface SetTlsInput extends TlsInput {
+  /** Required for every change of mode, CA or pinned fingerprint (a no-op needs none). */
   reauthenticated: boolean;
 }
 
@@ -352,9 +353,6 @@ export function createMutations(deps: InstanceServiceDeps) {
     if (!tls.ok) {
       return fail(ErrorCode.ValidationFailed, 'Invalid TLS settings', { fieldErrors: tls.error });
     }
-    if (tls.value.mode === 'insecure' && !input.reauthenticated) {
-      return reauthRequired('disable certificate verification');
-    }
 
     return inTransaction(db, async (tx) => {
       const row = await lockLive(tx, id);
@@ -366,6 +364,17 @@ export function createMutations(deps: InstanceServiceDeps) {
       const before = tlsAudit(row);
       const after = tlsAudit(next);
       if (JSON.stringify(before) === JSON.stringify(after)) return loadDto(tx, id);
+      // The TLS settings are the trust anchor for the upstream secret: whoever changes the mode,
+      // the CA or the pinned fingerprint decides which server receives the API token.
+      if (!input.reauthenticated) {
+        abort(
+          reauthRequired(
+            tls.value.mode === 'insecure'
+              ? 'disable certificate verification'
+              : 'change the certificate trust settings',
+          ),
+        );
+      }
 
       await tx
         .update(instances)
