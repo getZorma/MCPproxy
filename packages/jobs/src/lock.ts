@@ -1,4 +1,4 @@
-import { getPool } from '@zorma/db';
+import type { getPool } from '@zorma/db';
 
 /** The shared pool type, without importing the driver (only `@zorma/db` does that). */
 export type JobPool = ReturnType<typeof getPool>;

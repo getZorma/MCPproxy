@@ -24,7 +24,9 @@ export interface JobLogger {
 }
 
 const consoleLogger: JobLogger = {
-  info: (message, details) => console.info(message, details ?? ''),
+  info: (message, details) => {
+    process.stdout.write(`${message} ${JSON.stringify(details ?? {})}\n`);
+  },
   error: (message, error) => console.error(message, error ?? ''),
 };
 
