@@ -40,6 +40,8 @@ export const instances = mysqlTable(
     config: json('config').$type<Record<string, unknown>>().notNull(),
     secretsCiphertext: blobBytes('secrets_ciphertext'),
     secretsKeyId: asciiVarchar('secrets_key_id', { length: 64 }),
+    /** When the secrets were last set or replaced. */
+    secretsRotatedAt: datetime3('secrets_rotated_at'),
     tlsMode: mysqlEnum('tls_mode', ['system', 'custom_ca', 'pinned', 'insecure'])
       .notNull()
       .default('system'),

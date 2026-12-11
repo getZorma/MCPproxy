@@ -1,0 +1,13 @@
+export { createInstanceService, type InstanceService } from './service.ts';
+export { instanceSecretAad, type InstanceServiceDeps } from './internal.ts';
+export type {
+  CreateInstanceInput,
+  RotateSecretsInput,
+  SetTlsInput,
+  UpdateInstanceInput,
+} from './mutations.ts';
+export type { ProbeInstanceInput } from './probes.ts';
+export type { ToolSwitchResult } from './tools.ts';
+export { DEFAULT_PROBE_TIMEOUT_MS } from './probe.ts';
+export { validateSlug } from './slug.ts';
+export type * from './types.ts';

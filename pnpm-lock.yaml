@@ -287,6 +287,9 @@ importers:
       '@zorma/auth':
         specifier: workspace:*
         version: link:../auth
+      '@zorma/connector-proxmox':
+        specifier: workspace:*
+        version: link:../connectors/proxmox
       '@zorma/connector-sdk':
         specifier: workspace:*
         version: link:../connector-sdk
