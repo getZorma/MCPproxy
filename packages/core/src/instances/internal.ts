@@ -22,9 +22,13 @@ export interface InstanceServiceDeps {
 
 export type InstanceRow = typeof instances.$inferSelect;
 
-/** AAD that binds sealed secrets to their instance. The gateway must open with the same value. */
+/**
+ * AAD that binds sealed secrets to their instance (`instance:<id>`, domain-separated from other
+ * SecretBox users such as `totp:<userId>`). The single definition: the gateway's client cache
+ * opens with this very function, so sealing and opening can never drift apart.
+ */
 export function instanceSecretAad(id: string): string {
-  return id;
+  return `instance:${id}`;
 }
 
 /** Accepts a UUID in any case; null for anything else. */

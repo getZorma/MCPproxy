@@ -22,7 +22,7 @@ import {
   ok,
   toolError,
 } from '@zorma/connector-sdk';
-import { MemoryAuditSink } from '@zorma/core';
+import { instanceSecretAad, MemoryAuditSink } from '@zorma/core';
 import {
   type ApiTokenId,
   type GrantId,
@@ -33,7 +33,7 @@ import {
   type UserId,
 } from '@zorma/shared';
 import { z } from 'zod';
-import { ClientCache, instanceSecretsAad } from './client-cache.ts';
+import { ClientCache } from './client-cache.ts';
 import { createGateway } from './gateway.ts';
 import type {
   ConnectorRegistry,
@@ -187,9 +187,9 @@ export class FakeSecretBox implements SecretBox {
     return Buffer.concat([decipher.update(sealed.ciphertext.subarray(28)), decipher.final()]);
   }
 
-  /** Seals a secrets object the way the instance service does (JSON, AAD = instance id). */
+  /** Seals a secrets object the way the instance service does (JSON, AAD = `instanceSecretAad(id)`). */
   sealJson(instanceId: string, secrets: Record<string, unknown>): Promise<SealedSecret> {
-    return this.seal(Buffer.from(JSON.stringify(secrets)), instanceSecretsAad(instanceId));
+    return this.seal(Buffer.from(JSON.stringify(secrets)), instanceSecretAad(instanceId));
   }
 }
 

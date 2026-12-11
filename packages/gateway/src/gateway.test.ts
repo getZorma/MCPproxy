@@ -456,7 +456,7 @@ describe('tools/call execution', () => {
     const msg = await callTool(h, 'demo_echo', { text: 'hello', apiToken: 'sekrit' });
     // Unknown keys are stripped by zod; the call succeeds.
     expect(msg.result).toMatchObject({ content: [{ type: 'text', text: 'main: hello' }] });
-    expect(h.secretBox.opened).toEqual([h.instance.id]);
+    expect(h.secretBox.opened).toEqual([`instance:${h.instance.id}`]);
     const [event] = h.audit.toolCalls;
     expect(event).toMatchObject({
       decision: 'allow',

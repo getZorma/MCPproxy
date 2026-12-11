@@ -1,5 +1,6 @@
 import type { SecretBox } from '@zorma/auth';
 import { type AnyConnectorDefinition, type Logger, noopLogger } from '@zorma/connector-sdk';
+import { instanceSecretAad } from '@zorma/core';
 import { getRuntime } from '@zorma/shared';
 import type { GatewayInstance } from './types.ts';
 
@@ -8,11 +9,6 @@ declare module '@zorma/shared' {
     /** Connector clients per instance, shared by every gateway in the process. */
     gatewayClientCache?: ClientCache;
   }
-}
-
-/** AAD used to seal an instance's upstream secrets. */
-export function instanceSecretsAad(instanceId: string): string {
-  return instanceId;
 }
 
 export interface ClientLease {
@@ -42,7 +38,7 @@ export interface ClientCacheOptions {
 
 /**
  * Connector clients keyed by instance id + revision. A client is built once per revision (secrets
- * decrypted with AAD = instance id). A newer revision swaps the client; the old one is disposed
+ * decrypted with `instanceSecretAad(id)` from `@zorma/core`). A newer revision swaps the client; the old one is disposed
  * after a drain period and once its in-flight calls have finished. Idle clients are disposed.
  */
 export class ClientCache {
@@ -187,7 +183,7 @@ async function buildClient(
   secretBox: SecretBox,
 ): Promise<unknown> {
   if (instance.sealedSecrets === null) throw new Error('instance has no secrets');
-  const plaintext = await secretBox.open(instance.sealedSecrets, instanceSecretsAad(instance.id));
+  const plaintext = await secretBox.open(instance.sealedSecrets, instanceSecretAad(instance.id));
   let secretsJson: unknown;
   try {
     secretsJson = JSON.parse(plaintext.toString('utf8'));

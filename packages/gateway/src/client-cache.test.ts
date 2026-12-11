@@ -32,7 +32,8 @@ describe('ClientCache', () => {
     );
     expect(new Set(leases.map((l) => l.client)).size).toBe(1);
     expect(demo.events.created).toHaveLength(1);
-    expect(box.opened).toEqual([instance.id]);
+    // Opened with the AAD the instance service seals with (`instanceSecretAad` in @zorma/core).
+    expect(box.opened).toEqual([`instance:${instance.id}`]);
     leases.forEach((l) => l.release());
     await cache.close();
     expect(demo.events.disposed).toHaveLength(1);
