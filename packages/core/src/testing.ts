@@ -174,3 +174,5 @@ export async function resetIdentity(db: Database) {
   await db.delete(apiTokens);
   await db.delete(users);
 }
+
+export * from './testing-instances.ts';
