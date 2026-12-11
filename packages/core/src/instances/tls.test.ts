@@ -1,20 +1,7 @@
 import { X509Certificate } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { TEST_CA_PEM } from '../testing-instances.ts';
 import { normalizeFingerprint, normalizeTls, toUpstreamTls } from './tls.ts';
-
-// A syntactically valid, self-signed certificate generated for tests only.
-const TEST_CERT = `-----BEGIN CERTIFICATE-----
-MIIBtjCCAVugAwIBAgITBmyf1XSXNmY/Owua2eiedgPySjAKBggqhkjOPQQDAjA5
-MQswCQYDVQQGEwJVUzEPMA0GA1UEChMGQW1hem9uMRkwFwYDVQQDExBBbWF6b24g
-Um9vdCBDQSAzMB4XDTE1MDUyNjAwMDAwMFoXDTQwMDUyNjAwMDAwMFowOTELMAkG
-A1UEBhMCVVMxDzANBgNVBAoTBkFtYXpvbjEZMBcGA1UEAxMQQW1hem9uIFJvb3Qg
-Q0EgMzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABCmXp8ZBf8ANm+gBG1bG8lKl
-ui2yEujSLtf6ycXYqm0fc4E7O5hrOXwzpcVOho6AF2hiRVd9RFgdszflZwjrZt6j
-QjBAMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgGGMB0GA1UdDgQWBBSr
-ttvXBp43rDCGB5Fwx5zEGbF4wDAKBggqhkjOPQQDAgNJADBGAiEA4IWSoxe3jfkr
-BqWTrBqYaGFy+uGh0PsceGUmR5xQnc0CIQD9nPpVZrUrWqW/iANZ0rlmXTPoGWAh
-Oi/MPE0VPF3ieQ==
------END CERTIFICATE-----`;
 
 describe('normalizeTls', () => {
   it('clears unused fields for system and insecure', () => {
@@ -35,7 +22,7 @@ describe('normalizeTls', () => {
         caPem: '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----',
       }).ok,
     ).toBe(false);
-    const good = normalizeTls({ mode: 'custom_ca', caPem: `  ${TEST_CERT}\n\n` });
+    const good = normalizeTls({ mode: 'custom_ca', caPem: `  ${TEST_CA_PEM}\n\n` });
     expect(good.ok).toBe(true);
     if (good.ok) {
       expect(new X509Certificate(good.value.caPem!).subject).toContain('Amazon');

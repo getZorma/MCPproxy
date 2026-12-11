@@ -117,15 +117,27 @@ export async function createSession(
   };
 }
 
+export interface ValidateSessionOptions extends SessionOptions {
+  /** Refresh the idle timer (default true), writing at most once per minute. */
+  touch?: boolean;
+  /**
+   * Also return sessions whose second factor is still pending (`mfaAt === null`). Only the
+   * login flow (TOTP and enrollment steps) should set this.
+   */
+  allowPending?: boolean;
+}
+
 /**
  * Validates a session cookie: the session must exist, be within its absolute and idle timeout,
- * and belong to an active user. Expired sessions are deleted. With `touch` (default), the idle
- * timer is refreshed, writing at most once per minute.
+ * have completed the second factor, and belong to an active user. A non-null result therefore
+ * means "signed in". Sessions that only passed the password step return `null` unless
+ * `allowPending` is set. Expired sessions are deleted. With `touch` (default), the idle timer is
+ * refreshed, writing at most once per minute.
  */
 export async function validateSession(
   db: Database,
   token: string,
-  options: SessionOptions & { touch?: boolean } = {},
+  options: ValidateSessionOptions = {},
 ): Promise<Session | null> {
   const key = sessionKey(token);
   if (!key) return null;
@@ -159,6 +171,8 @@ export async function validateSession(
     return null;
   }
   if (row.status !== 'active') return null;
+  // A password alone is not a sign-in: TOTP is mandatory.
+  if (row.mfaAt === null && !options.allowPending) return null;
 
   let lastSeenAt = row.lastSeenAt;
   if ((options.touch ?? true) && t - lastSeenAt.getTime() >= SESSION_TOUCH_INTERVAL_MS) {

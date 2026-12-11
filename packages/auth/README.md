@@ -48,13 +48,26 @@ already a transaction. Every time-dependent function accepts a `now` clock for t
   entropy makes a slow hash unnecessary and keeps verification a single indexed `UPDATE`.
 - **Pending login.** After the password step, `beginLogin` creates a real session with
   `mfa_at = NULL` that lives 10 minutes. Completing the second factor rotates it into a full
-  session (new id and CSRF secret, `mfa_at` set, absolute timeout restarted). The app must treat
-  a session with `mfaAt === null` as "second factor pending" and allow only the TOTP and
-  enrollment pages.
-- **Backoff.** Each failed password or second-factor attempt increments `users.failed_logins` and
-  sets `locked_until` to now + 1 s · 2^(n−1), capped at 15 minutes. Attempts while locked fail
-  without extending the lock; the counter resets after a completed login. Every failure returns
-  the same `{ status: 'failure' }`, and every password step runs exactly one Argon2 verification.
+  session (new id and CSRF secret, `mfa_at` set, absolute timeout restarted). `validateSession`
+  returns `null` for such a pending session, so a non-null result always means "signed in with
+  password and TOTP". Only the login flow passes `{ allowPending: true }` to see pending sessions
+  (the app's TOTP and enrollment pages go through `completeLogin`, `startTotpEnrollment` and
+  `completeTotpEnrollment`, which do this internally).
+- **Login throttle, not lockout.** Each failed password or second-factor attempt increments
+  `users.failed_logins` and sets `locked_until` to now + 1 s · 2^(n−1), capped at 8 s. Attempts
+  during the throttle fail without extending it; once it has passed the correct password works,
+  so knowing a username is not enough to lock its owner out. Brute force is bounded by the per-IP
+  failure limit (keyed by IPv4 address or IPv6 /64) and by a per-account ceiling of 20 failures
+  per hour (`rate_counters` bucket `login-fail:user:<id>`); above the ceiling every failure gets
+  the full 8 s throttle instead of a lock. The counter resets after a completed login. Every
+  failure returns the same `{ status: 'failure' }`, and every password step runs exactly one
+  Argon2 verification. Reasoning in `login.ts`.
+- **Per-IP buckets.** `createAuthFailureLimiter` keys its buckets with `rateLimitKey` from
+  `@zorma/shared`: IPv4 addresses on their own, IPv6 clients per /64, IPv4-mapped IPv6 as IPv4.
+  Requests without a usable client IP share one `unknown` bucket whose ceiling is
+  `UNKNOWN_IP_LIMIT_MULTIPLIER` (10) times the normal one, so one client behind a proxy that sends
+  no `X-Forwarded-For` cannot block everybody at the normal threshold; a warning (at most every
+  five minutes) points at the proxy configuration.
 - **Master key.** `MASTER_KEY_FILE` holds 32 raw bytes. A missing file is created (mode 0600,
   exclusive create) and a warning asks the operator to back it up. Key ids are derived from the
   key (`k1-<16 hex>`), so a future rotation only needs to load the previous key as well

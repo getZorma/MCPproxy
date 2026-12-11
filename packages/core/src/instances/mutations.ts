@@ -66,6 +66,7 @@ export interface RotateSecretsInput {
 }
 
 export interface SetTlsInput extends TlsInput {
+  /** Required for every change of mode, CA or pinned fingerprint (a no-op needs none). */
   reauthenticated: boolean;
 }
 
@@ -177,6 +178,7 @@ export function createMutations(deps: InstanceServiceDeps) {
 
       await recordInstanceEvent(
         deps,
+        tx,
         actor,
         'instance.create',
         { id, slug: slug.value },
@@ -280,7 +282,7 @@ export function createMutations(deps: InstanceServiceDeps) {
       }
       await tx.update(instances).set(set).where(eq(instances.id, id));
       if (set.config || secretsReplaced) await bumpInstanceRevision(tx, id);
-      await recordInstanceEvent(deps, actor, 'instance.update', row, { before, after });
+      await recordInstanceEvent(deps, tx, actor, 'instance.update', row, { before, after });
       return loadDto(tx, id);
     });
   }
@@ -332,7 +334,7 @@ export function createMutations(deps: InstanceServiceDeps) {
         })
         .where(eq(instances.id, id));
       await bumpInstanceRevision(tx, id);
-      await recordInstanceEvent(deps, actor, 'instance.rotate_secrets', current, {
+      await recordInstanceEvent(deps, tx, actor, 'instance.rotate_secrets', current, {
         after: { secrets: 'rotated' },
       });
       return loadDto(tx, id);
@@ -351,9 +353,6 @@ export function createMutations(deps: InstanceServiceDeps) {
     if (!tls.ok) {
       return fail(ErrorCode.ValidationFailed, 'Invalid TLS settings', { fieldErrors: tls.error });
     }
-    if (tls.value.mode === 'insecure' && !input.reauthenticated) {
-      return reauthRequired('disable certificate verification');
-    }
 
     return inTransaction(db, async (tx) => {
       const row = await lockLive(tx, id);
@@ -365,13 +364,24 @@ export function createMutations(deps: InstanceServiceDeps) {
       const before = tlsAudit(row);
       const after = tlsAudit(next);
       if (JSON.stringify(before) === JSON.stringify(after)) return loadDto(tx, id);
+      // The TLS settings are the trust anchor for the upstream secret: whoever changes the mode,
+      // the CA or the pinned fingerprint decides which server receives the API token.
+      if (!input.reauthenticated) {
+        abort(
+          reauthRequired(
+            tls.value.mode === 'insecure'
+              ? 'disable certificate verification'
+              : 'change the certificate trust settings',
+          ),
+        );
+      }
 
       await tx
         .update(instances)
         .set({ ...next, lastTestAt: null, lastTestOk: null, lastTestError: null })
         .where(eq(instances.id, id));
       await bumpInstanceRevision(tx, id);
-      await recordInstanceEvent(deps, actor, 'instance.set_tls', row, { before, after });
+      await recordInstanceEvent(deps, tx, actor, 'instance.set_tls', row, { before, after });
       return loadDto(tx, id);
     });
   }
@@ -391,6 +401,7 @@ export function createMutations(deps: InstanceServiceDeps) {
       await bumpPolicyEpoch(tx);
       await recordInstanceEvent(
         deps,
+        tx,
         actor,
         enabled ? 'instance.enable' : 'instance.disable',
         row,
@@ -417,7 +428,7 @@ export function createMutations(deps: InstanceServiceDeps) {
       if (row.maxRisk === maxRisk) return loadDto(tx, id);
       await tx.update(instances).set({ maxRisk }).where(eq(instances.id, id));
       await bumpPolicyEpoch(tx);
-      await recordInstanceEvent(deps, actor, 'instance.set_max_risk', row, {
+      await recordInstanceEvent(deps, tx, actor, 'instance.set_max_risk', row, {
         before: { maxRisk: row.maxRisk },
         after: { maxRisk },
       });
@@ -447,7 +458,7 @@ export function createMutations(deps: InstanceServiceDeps) {
         .where(eq(instances.id, id));
       await bumpInstanceRevision(tx, id);
       await bumpPolicyEpoch(tx);
-      await recordInstanceEvent(deps, actor, 'instance.delete', row, {
+      await recordInstanceEvent(deps, tx, actor, 'instance.delete', row, {
         before: { enabled: row.enabled, secretSet: true },
         after: { deleted: true, enabled: false, secretSet: false },
       });
