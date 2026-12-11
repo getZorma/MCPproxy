@@ -1,0 +1,76 @@
+import type { Risk, TlsMode } from '@zorma/shared';
+import type { z } from 'zod';
+import type { Logger } from './logger.ts';
+import type { ToolResult } from './tool-result.ts';
+
+/**
+ * Gateway-level TLS settings for gateway → upstream connections. Not part of a connector's
+ * own config schema. Plain `http://` upstreams are refused by the gateway.
+ */
+export interface UpstreamTls {
+  mode: TlsMode;
+  /** PEM bundle, set when `mode === 'custom_ca'`. */
+  caPem?: string;
+  /** Lowercase hex SHA-256 of the leaf certificate (no colons), set when `mode === 'pinned'`. */
+  fingerprintSha256?: string;
+}
+
+export type ProbeFailureKind = 'network' | 'tls' | 'auth' | 'timeout' | 'unexpected';
+
+/** Result of `testConnection`. Messages are shown in the dashboard and must not contain secrets. */
+export type ProbeResult =
+  | { ok: true; message?: string; version?: string }
+  | {
+      ok: false;
+      kind: ProbeFailureKind;
+      message: string;
+      /** Lowercase hex SHA-256 of the certificate the upstream presented, for TLS failures. */
+      observedFingerprintSha256?: string;
+    };
+
+export interface ToolProgress {
+  progress: number;
+  total?: number;
+  message?: string;
+}
+
+export interface ToolContext<C> {
+  /** Built from this instance's config + secrets. */
+  client: C;
+  instance: { id: string; slug: string };
+  /** For audit only; connectors never authorize. */
+  principal: { id: string; label: string };
+  signal: AbortSignal;
+  progress(p: ToolProgress): void;
+  log: Logger;
+}
+
+export interface ToolDefinition<C, I extends z.ZodType = z.ZodType> {
+  /** Stable; grants reference it. Never rename. */
+  name: string;
+  title: string;
+  description: string;
+  risk: Risk;
+  /** zod → JSON Schema. */
+  input: I;
+  handler(args: z.infer<I>, ctx: ToolContext<C>): Promise<ToolResult>;
+}
+
+export interface ConnectorDefinition<Cfg extends z.ZodObject, Sec extends z.ZodObject, C> {
+  type: string;
+  displayName: string;
+  version: string;
+  /** Non-secret; rendered as the dashboard form via `.meta()`. */
+  configSchema: Cfg;
+  /** Encrypted; write-only in the dashboard. */
+  secretSchema: Sec;
+  createClient(cfg: z.infer<Cfg>, secrets: z.infer<Sec>, tls: UpstreamTls): Promise<C>;
+  disposeClient?(c: C): Promise<void>;
+  testConnection(c: C, signal: AbortSignal): Promise<ProbeResult>;
+  // Tool inputs differ per tool, so the list is heterogeneous by design.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  tools: ToolDefinition<C, any>[];
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type AnyConnectorDefinition = ConnectorDefinition<z.ZodObject, z.ZodObject, any>;

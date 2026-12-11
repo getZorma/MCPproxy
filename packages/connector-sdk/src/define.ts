@@ -1,0 +1,33 @@
+import type { z } from 'zod';
+import type { ConnectorDefinition, ToolDefinition } from './types.ts';
+
+const TYPE_RE = /^[a-z][a-z0-9_-]{1,63}$/;
+const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,127}$/;
+
+/**
+ * Declares a connector. Identity at runtime apart from structural checks that would otherwise
+ * surface only when the registry syncs `connector_types`/`connector_tools`.
+ */
+export function defineConnector<Cfg extends z.ZodObject, Sec extends z.ZodObject, C>(
+  def: ConnectorDefinition<Cfg, Sec, C>,
+): ConnectorDefinition<Cfg, Sec, C> {
+  if (!TYPE_RE.test(def.type)) throw new Error(`Invalid connector type "${def.type}"`);
+  const seen = new Set<string>();
+  for (const tool of def.tools) {
+    if (!TOOL_NAME_RE.test(tool.name)) {
+      throw new Error(`Invalid tool name "${tool.name}" in connector "${def.type}"`);
+    }
+    if (seen.has(tool.name)) {
+      throw new Error(`Duplicate tool "${tool.name}" in connector "${def.type}"`);
+    }
+    seen.add(tool.name);
+  }
+  return def;
+}
+
+/** Declares one tool with its handler arguments inferred from `input`. */
+export function defineTool<C, I extends z.ZodType>(
+  tool: ToolDefinition<C, I>,
+): ToolDefinition<C, I> {
+  return tool;
+}
