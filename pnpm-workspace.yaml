@@ -7,3 +7,5 @@ minimumReleaseAgeExclude:
   - eslint@10.17.0
   - postcss@8.5.35
   - lucide-react@1.90.0
+allowBuilds:
+  esbuild: false

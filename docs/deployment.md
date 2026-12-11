@@ -1,0 +1,249 @@
+# Deployment
+
+This document is for the operator. It describes what the application needs from its environment, how to run it with Docker Compose, how to back it up and upgrade it, and a checklist for going live. Design decisions are in [architecture.md](architecture.md).
+
+The project ships **no reverse proxy configuration**. You run the proxy yourself; this document lists the requirements it has to meet. The application relies on several of them for security decisions, so treat them as part of the product, not as tuning advice.
+
+## Topology
+
+```
+Internet ──TLS──▶ your reverse proxy ──HTTP──▶ app (127.0.0.1:3000) ──▶ MySQL 8.4 (private network)
+                                                       │
+                                                       └──▶ upstream systems (e.g. Proxmox VE API)
+```
+
+- One public host name serves everything: the dashboard at `/` and the MCP endpoints at `/mcp/<slug>`.
+- The application speaks plain HTTP and must only be reachable from the proxy. The example compose file publishes it on `127.0.0.1` only. MySQL is not published at all.
+- v1 is specified for a **single application replica**. Do not scale it out.
+
+## Reverse proxy requirements
+
+### TLS and headers sent to the browser
+
+1. **TLS 1.2 or newer** with a certificate valid for the public host. Disable older protocol versions.
+2. **HSTS**: send `Strict-Transport-Security` with a long `max-age` (at least one year) on every response once you are sure HTTPS works. The application does not send it, because it cannot know whether TLS is in front of it.
+3. Do not strip or rewrite the security headers the application sets on dashboard pages (`Content-Security-Policy`, `X-Content-Type-Options`, `Referrer-Policy`, `Cache-Control`, `X-Frame-Options`). Do not add a second, conflicting `Content-Security-Policy`.
+4. Leave response compression to the proxy, but never compress or buffer `/mcp/*` streams (see below).
+
+### Forwarded headers: overwrite, never append
+
+The application takes the client address and the requested host from headers your proxy sets. A client can send any header it likes, so the proxy must **replace** the value, not add to it:
+
+| Header | Requirement |
+| --- | --- |
+| `X-Forwarded-For` | Set to the address the proxy received the connection from, **discarding** any value sent by the client. With one proxy the header then has exactly one entry. |
+| `X-Forwarded-Proto` | Set to `https`, discarding the client's value. The application does not use it for security decisions (the scheme comes from `PUBLIC_BASE_URL`), but other tools in the chain may. |
+| `X-Forwarded-Host` | Set to the public host (or remove it), discarding the client's value. If present, every entry must equal the public host or the request is refused with `421`. |
+| `Host` | Forward the **public** host name unchanged. A different `Host` (including the internal upstream name) is refused with `421`. |
+| `X-Real-IP`, `Forwarded` | Ignored by the application. Remove or overwrite them anyway, so nothing else in your stack trusts a forged copy. |
+
+How the client address is derived: the application takes the entry that is `TRUSTED_PROXY_HOPS` positions from the **right** of `X-Forwarded-For`. It never takes the leftmost entry. If you run exactly one proxy (the default), that proxy overwrites the header and the single entry is the client. If your proxy sits behind another trusted proxy (for example a CDN or an external load balancer) that **appends** to the header, set `TRUSTED_PROXY_HOPS=2`. When the header has fewer entries than configured, the client address is unknown: rate limits then share one bucket and `ADMIN_ALLOWED_CIDRS` denies the request.
+
+A quick check after every proxy change, from outside:
+
+```sh
+curl -sk -H 'X-Forwarded-For: 10.9.9.9' -H 'X-Forwarded-Host: evil.example.net' \
+  -o /dev/null -w '%{http_code}\n' https://<public-host>/
+```
+
+The result must be the normal page (the proxy replaced both headers), not `421`, and the application must see your real address, not `10.9.9.9`.
+
+### `/mcp/*`: streaming, timeouts, body size
+
+- **No response buffering** for `/mcp/*`. Responses can be server-sent event streams; buffering stalls them until the end of the request.
+- **Read timeout longer than 60 seconds** for `/mcp/*` (120 seconds or more is sensible). Tool calls wait for upstream systems, and a streamed response may stay open with long gaps between events. Set the send timeout and idle connection timeout accordingly.
+- **Request body limit**: 1 MiB for `/mcp/*`. The application enforces the same limit, so the proxy limit only protects it earlier. For the dashboard, a few MiB is plenty.
+- Allow `POST` on `/mcp/*`. `GET` and `DELETE` are answered with `405` by design.
+- Do not enable response caching for anything.
+
+### What to expose
+
+**Recommended: expose only `/mcp/*` publicly** and keep the dashboard private:
+
+- Public: `POST /mcp/*` (clients authenticate with a personal access token).
+- Restricted by source IP (VPN, office range) at the proxy: `/` and every other path, including Server Actions, which are POSTs to dashboard paths.
+- Not exposed at all: `/api/health/*` (for your orchestrator and monitoring, reachable on the loopback port).
+
+If the dashboard has to be public, you still get defence in depth from `ADMIN_ALLOWED_CIDRS` (see below), but restricting it at the proxy is simpler to audit.
+
+The application also enforces, regardless of the proxy:
+
+- Dashboard: `Host` must be the public host (`421`), non-`GET` requests need an `Origin` header equal to the public origin (`403`), and `ADMIN_ALLOWED_CIDRS` is checked against the client address when set.
+- `/mcp/*`: `Host` must be the public host, an `Origin` header (only sent by browsers) must be listed in `MCP_ALLOWED_ORIGINS`, and the bearer token is checked before anything else.
+
+## Environment variables
+
+The application reads its configuration once at start-up and refuses to start with a readable message listing every problem. Empty values count as unset.
+
+| Variable | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | yes | – | `mysql://user:password@host:port/database`. URL-encode special characters in the password (or use a hex password). Query parameters are passed to the MySQL driver as connection options: use `ssl` for a database outside the private network; `allowPublicKeyRetrieval=true` is only for the private compose network. Contains a secret; never log it. |
+| `PUBLIC_BASE_URL` | yes | – | Public origin, e.g. `https://mcp.example.com`: scheme, host and optional port, no path. Must be `https://` when `NODE_ENV=production` (the container's setting). Absolute URLs, the `Secure` flag of cookies and the expected `Host`/`Origin` derive from it, never from request headers. |
+| `MASTER_KEY_FILE` | yes | – | Path to a file with exactly 32 bytes; encrypts upstream secrets with AES-256-GCM. See [Master key](#master-key). |
+| `TRUSTED_PROXY_HOPS` | no | `1` | Number of trusted reverse proxies in front of the app (0 to 10). `0` means "no trustworthy client address": rate limits share one bucket and `ADMIN_ALLOWED_CIDRS` denies everything. |
+| `MCP_ALLOWED_ORIGINS` | no | empty | Comma-separated browser origins allowed to call `/mcp/*` (e.g. `https://app.example.com`). Empty means no browser origin is allowed; non-browser clients send no `Origin` and are unaffected. No wildcards. |
+| `ADMIN_ALLOWED_CIDRS` | no | unset | Comma-separated IPv4/IPv6 addresses or CIDR ranges (`10.0.0.0/8,2001:db8::/32`) allowed to reach the dashboard. Unset means no restriction. |
+
+Container-only settings (set by the image; change only if you know why):
+
+| Variable | Value | Meaning |
+| --- | --- | --- |
+| `NODE_ENV` | `production` | Enables the HTTPS requirement for `PUBLIC_BASE_URL`. |
+| `PORT` | `3000` | Listening port inside the container. |
+| `HOSTNAME` | `0.0.0.0` | Listening address inside the container (forced by the entrypoint). |
+| `MIGRATIONS_FOLDER` | `/app/migrations` | Where the entrypoint finds the SQL migrations. |
+
+## Running with Docker Compose
+
+Requirements: Docker with Compose v2, a reverse proxy as described above.
+
+1. Copy `compose.prod.example.yaml` to `compose.prod.yaml` next to a checkout of the repository.
+2. Create the master key (see below) in `secrets/master.key`.
+3. Create `.env` next to the compose file. It is read by Compose only, not by the repository's development tooling:
+
+   ```sh
+   PUBLIC_BASE_URL=https://mcp.example.com
+   MYSQL_PASSWORD=<output of: openssl rand -hex 24>
+   # optional: APP_PORT, TRUSTED_PROXY_HOPS, MCP_ALLOWED_ORIGINS, ADMIN_ALLOWED_CIDRS
+   ```
+
+4. Build and start:
+
+   ```sh
+   docker compose -f compose.prod.yaml up -d --build
+   docker compose -f compose.prod.yaml ps      # app and mysql must be "healthy"
+   ```
+
+On every start the entrypoint validates the configuration, applies pending database migrations (serialised by a database lock, safe to repeat) and starts the server. The app container runs as a non-root user with a read-only root file system and no capabilities.
+
+Check it from the host, then through your proxy:
+
+```sh
+curl -i http://127.0.0.1:3000/api/health/live      # 200 {"status":"ok"}
+curl -i http://127.0.0.1:3000/api/health/ready     # 200 once the database answers
+curl -i -X POST https://<public-host>/mcp/example  # 401 with WWW-Authenticate: Bearer
+```
+
+`/api/health/live` only says the process is up (used by the container health check). `/api/health/ready` also queries the database.
+
+Shutdown: the compose file allows 30 seconds (`stop_grace_period`). Requests still running when the process receives `SIGTERM` are not drained in v1; clients simply retry.
+
+## Master key
+
+The master key encrypts every upstream secret (for example Proxmox API tokens) stored in the database. Anyone who has both the database and the key can read those secrets; anyone who has only one cannot.
+
+Create it once, before the first start:
+
+```sh
+mkdir -p secrets
+head -c 32 /dev/urandom > secrets/master.key
+chmod 0400 secrets/master.key
+sudo chown 1000:1000 secrets/master.key     # the container runs as uid 1000
+```
+
+The entrypoint refuses to start when the file is missing, unreadable or not exactly 32 bytes.
+
+Rules:
+
+- **Back the key up separately from the database dump** (different system, different access rights, for example a password manager or an offline medium). A backup that contains both defeats the encryption; a backup that contains neither the key nor a copy of it elsewhere is useless for the secrets.
+- **Losing the key loses the secrets.** Without it the stored upstream credentials cannot be decrypted; every instance would have to be re-entered with new tokens. Everything else (users, grants, audit log) is unaffected.
+- Never commit it, put it in an image, an environment variable, a ticket or a chat. The repository ignores `*.key`.
+- v1 has no key-rotation procedure. Replacing the key makes the stored secrets unreadable.
+
+## Backup
+
+Back up two things, and keep them apart:
+
+1. **The database.** Online dump without locking tables (the application user is enough):
+
+   ```sh
+   docker compose -f compose.prod.yaml exec -T mysql sh -c \
+     'exec mysqldump -uzorma -p"$MYSQL_PASSWORD" --single-transaction --no-tablespaces \
+        --routines --triggers --hex-blob zorma' | gzip > "zorma-$(date +%F).sql.gz"
+   ```
+
+   `--hex-blob` matters: ids are `BINARY(16)`. The dump includes the migration history table, so a restored database knows which migrations were applied.
+
+2. **The master key** (`secrets/master.key`), stored separately as described above. It does not change, so one safe copy is enough.
+
+Schedule the database dump (cron or a systemd timer on the host), keep several generations, copy them off the machine, and encrypt them if the storage is not under your control. The dump contains password hashes, token hashes and encrypted secrets, and the audit log.
+
+Also back up your reverse proxy configuration and `.env`; both are yours, not the project's.
+
+## Restore
+
+Into an empty database, for example on a new host:
+
+1. Put the original `secrets/master.key` and `.env` in place. The key must be the one that was in use when the dump was made.
+2. Start only the database and wait until it is healthy:
+
+   ```sh
+   docker compose -f compose.prod.yaml up -d mysql
+   ```
+
+3. Load the dump:
+
+   ```sh
+   gunzip -c zorma-2026-01-01.sql.gz | docker compose -f compose.prod.yaml exec -T mysql sh -c \
+     'exec mysql -uzorma -p"$MYSQL_PASSWORD" zorma'
+   ```
+
+   A dump contains `DROP TABLE IF EXISTS`, so loading it into a database that already has tables replaces them. For a clean restore of a damaged installation, stop the app first (`docker compose -f compose.prod.yaml stop app`).
+
+4. Start the application. It applies any migrations newer than the dump and comes up:
+
+   ```sh
+   docker compose -f compose.prod.yaml up -d app
+   ```
+
+5. Verify: `ps` shows both services healthy, `/api/health/ready` answers `200`, you can sign in, and an instance's connection test succeeds (this proves the key matches).
+
+Test this procedure on a spare machine before you need it.
+
+## Upgrade
+
+Migrations only move forward; there is no automatic downgrade. The only way back is to restore a backup taken before the upgrade, together with the previous image.
+
+1. **Back up the database** (see above) and confirm the key backup exists.
+2. Read the change log of the release for notes on configuration or proxy changes.
+3. Fetch the new version and rebuild:
+
+   ```sh
+   git pull
+   docker compose -f compose.prod.yaml build
+   ```
+
+4. Restart the application. The entrypoint applies the new migrations before the server starts, so expect a short interruption (a few seconds, longer if a migration is heavy):
+
+   ```sh
+   docker compose -f compose.prod.yaml up -d
+   docker compose -f compose.prod.yaml logs -f app     # "Migrations applied." then "Ready"
+   ```
+
+5. Verify the health endpoints and sign in. If the new version misbehaves: stop the app, restore the backup (see [Restore](#restore)), check out the previous version, rebuild and start.
+
+Run migrations only with one application instance. Never run two versions against the same database at the same time.
+
+## Operations notes
+
+- **Logs**: `docker compose -f compose.prod.yaml logs app`. Secrets, tokens and `Authorization` headers are never logged; keep it that way in any proxy access log (do not log request headers).
+- **Monitoring**: probe `/api/health/ready` from the host or an internal monitor, not through the public proxy.
+- **Time**: keep the host clock synchronised; TOTP codes and token expiry depend on it.
+- **MySQL**: the database uses MySQL 8.4 only (no MariaDB). Keep the volume on reliable storage, and update the MySQL image's patch version regularly (`docker compose pull mysql`, then recreate; take a backup first).
+
+## Go-live checklist
+
+Work through this list on the real host name, from outside the network.
+
+1. **DNS and certificate**: the public host resolves to the proxy, the certificate is valid and not self-signed, TLS 1.0 and 1.1 are rejected.
+2. **HSTS** is sent on responses from the proxy.
+3. **Forwarded headers are overwritten**: the check in [Forwarded headers](#forwarded-headers-overwrite-never-append) passes, and `TRUSTED_PROXY_HOPS` equals the number of proxies that really sit in front of the app.
+4. **Public Host is forwarded**: a request with a different `Host` header to the dashboard answers `421`.
+5. **`/mcp/*` streaming works**: no buffering, read timeout above 60 seconds, a request body above 1 MiB is rejected, `POST /mcp/example` without a token answers `401` with `WWW-Authenticate`, and `GET /mcp/example` answers `405`.
+6. **Dashboard access is restricted**: only `/mcp/*` is public, or the dashboard is limited by IP at the proxy and/or `ADMIN_ALLOWED_CIDRS`. `/api/health/*` is not reachable from the internet.
+7. **The application port is loopback only** and MySQL is not published; a port scan of the host shows only the proxy ports (and SSH, if you use it).
+8. **`PUBLIC_BASE_URL` is the exact public origin** (`https://`, same host and port the browser uses). In the browser's developer tools, the session cookie shows `Secure`, `HttpOnly` and `SameSite`.
+9. **Master key**: exactly 32 bytes, mode `0400`, readable by uid 1000, and a copy exists somewhere other than where the database backups are kept.
+10. **Database backups run on a schedule, are copied off the host, and a restore has been rehearsed** on another machine.
+11. **`MCP_ALLOWED_ORIGINS` is empty** unless a browser-based client really needs it, and then lists only that origin.
+12. **First-run setup is done before the dashboard is reachable by anyone else**: create the first administrator, enrol TOTP, store the recovery codes offline, then open access.
