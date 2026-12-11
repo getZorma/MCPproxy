@@ -21,9 +21,9 @@ test.describe('dashboard page', () => {
       });
     });
 
-    const response = await page.goto('/');
+    const response = await page.goto('/login');
     expect(response?.status()).toBe(200);
-    await expect(page.getByRole('heading', { name: 'zorma MCP tools' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
 
     // Hydration must work under the policy: the theme button is interactive client code.
     const toggle = page.getByRole('button', { name: /Theme:/ });
@@ -36,8 +36,8 @@ test.describe('dashboard page', () => {
   });
 
   test('sends the security headers and a fresh nonce per request', async ({ request }) => {
-    const first = await request.get(`${DIRECT}/`, { headers: proxied() });
-    const second = await request.get(`${DIRECT}/`, { headers: proxied() });
+    const first = await request.get(`${DIRECT}/login`, { headers: proxied() });
+    const second = await request.get(`${DIRECT}/login`, { headers: proxied() });
     expect(first.status()).toBe(200);
 
     const csp = first.headers()['content-security-policy'] ?? '';
@@ -102,13 +102,13 @@ test.describe('/mcp edge behaviour', () => {
 
 test.describe('dashboard request filtering', () => {
   test('a POST without Origin is rejected', async ({ request }) => {
-    const response = await request.post(`${DIRECT}/`, { headers: proxied(), data: 'a=b' });
+    const response = await request.post(`${DIRECT}/login`, { headers: proxied(), data: 'a=b' });
     expect(response.status()).toBe(403);
   });
 
   test('a POST with a foreign or opaque Origin is rejected', async ({ request }) => {
     for (const origin of ['https://evil.example.com', 'null', 'http://zorma.test:3108']) {
-      const response = await request.post(`${DIRECT}/`, {
+      const response = await request.post(`${DIRECT}/login`, {
         headers: proxied({ Origin: origin }),
         data: 'a=b',
       });
@@ -117,7 +117,7 @@ test.describe('dashboard request filtering', () => {
   });
 
   test('a POST with the public Origin passes the filter', async ({ request }) => {
-    const response = await request.post(`${DIRECT}/`, {
+    const response = await request.post(`${DIRECT}/login`, {
       headers: proxied({ Origin: PUBLIC_ORIGIN }),
       data: 'a=b',
     });
@@ -126,7 +126,7 @@ test.describe('dashboard request filtering', () => {
 
   test('a foreign Host is 421, for reads and writes', async ({ request }) => {
     for (const method of ['GET', 'POST'] as const) {
-      const response = await request.fetch(`${DIRECT}/`, {
+      const response = await request.fetch(`${DIRECT}/login`, {
         method,
         headers: { Host: 'evil.example.com', Origin: 'https://evil.example.com' },
       });
@@ -135,14 +135,14 @@ test.describe('dashboard request filtering', () => {
   });
 
   test('a spoofed X-Forwarded-Host does not help', async ({ request }) => {
-    const response = await request.get(`${DIRECT}/`, {
+    const response = await request.get(`${DIRECT}/login`, {
       headers: { Host: 'evil.example.com', 'X-Forwarded-Host': 'zorma.test:3108' },
     });
     expect(response.status()).toBe(421);
   });
 
   test('a mismatching X-Forwarded-Host next to the right Host is 421', async ({ request }) => {
-    const response = await request.get(`${DIRECT}/`, {
+    const response = await request.get(`${DIRECT}/login`, {
       headers: proxied({ 'X-Forwarded-Host': 'evil.example.com' }),
     });
     expect(response.status()).toBe(421);
