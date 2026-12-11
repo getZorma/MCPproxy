@@ -14,7 +14,10 @@ const DAY = 86_400_000;
 describe('describeExpiry', () => {
   it('counts down in the largest whole unit', () => {
     expect(describeExpiry(after(42 * DAY + 5), now)).toEqual({ text: 'in 42 days', state: 'ok' });
-    expect(describeExpiry(after(5 * 3_600_000), now)).toEqual({ text: 'in 5 hours', state: 'soon' });
+    expect(describeExpiry(after(5 * 3_600_000), now)).toEqual({
+      text: 'in 5 hours',
+      state: 'soon',
+    });
     expect(describeExpiry(after(30_000), now)).toEqual({ text: 'in 1 minute', state: 'soon' });
   });
 
@@ -51,9 +54,9 @@ describe('expiry choice', () => {
   });
 
   it('never defaults beyond the maximum', () => {
-    expect(
-      expiryChoice({ defaultLifetimeDays: 90, maxLifetimeDays: 30 }, now).defaultOn,
-    ).toBe('2027-01-10');
+    expect(expiryChoice({ defaultLifetimeDays: 90, maxLifetimeDays: 30 }, now).defaultOn).toBe(
+      '2027-01-10',
+    );
   });
 
   it('ends the chosen day, clamped to the maximum lifetime', () => {

@@ -51,9 +51,9 @@ describe('scope mapping', () => {
       sameStoredScope({ kind: 'risk', maxRisk: 'read' }, { kind: 'risk', maxRisk: 'write' }),
     ).toBe(false);
     expect(sameStoredScope({ kind: 'instance' }, { kind: 'risk', maxRisk: 'read' })).toBe(false);
-    expect(
-      sameStoredScope({ kind: 'tool', toolName: 'a' }, { kind: 'tool', toolName: 'a' }),
-    ).toBe(true);
+    expect(sameStoredScope({ kind: 'tool', toolName: 'a' }, { kind: 'tool', toolName: 'a' })).toBe(
+      true,
+    );
   });
 });
 
