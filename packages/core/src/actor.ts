@@ -1,4 +1,4 @@
-import type { UserId } from '@zorma/shared';
+import type { UserId, UserRole } from '@zorma/shared';
 
 /** Who performs a service operation; recorded in `audit_admin_events`. */
 export type Actor =
@@ -6,6 +6,7 @@ export type Actor =
       kind: 'user';
       userId: UserId;
       username: string;
+      role: UserRole;
       ip: string | null;
       requestId: string;
     }
