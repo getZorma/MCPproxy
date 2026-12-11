@@ -7,7 +7,8 @@
     "dev": "next dev",
     "build": "next build && node scripts/copy-standalone-assets.mjs",
     "start": "node --env-file-if-exists=../../.env .next/standalone/apps/web/server.js",
-    "typecheck": "next typegen && tsc --noEmit -p ."
+    "typecheck": "next typegen && tsc --noEmit -p .",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@heroui/react": "3.2.9",
@@ -21,6 +22,7 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.0",
     "@tailwindcss/postcss": "4.3.5",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
