@@ -1,5 +1,10 @@
 import type { SealedSecret, SecretBox } from '@zorma/auth';
-import type { AnyConnectorDefinition, UpstreamTls } from '@zorma/connector-sdk';
+import {
+  assertHttpsUrl,
+  isUpstreamError,
+  type AnyConnectorDefinition,
+  type UpstreamTls,
+} from '@zorma/connector-sdk';
 import { connectorTypes, instances, type Database } from '@zorma/db';
 import { ErrorCode, isUuid, Result, type InstanceId } from '@zorma/shared';
 import { eq } from 'drizzle-orm';
@@ -129,20 +134,23 @@ export function parseWithSchema(
 
 /**
  * Upstream URLs must be `https://` without embedded credentials. Connectors keep their endpoint
- * in `config.baseUrl`; a connector without that key is not checked.
+ * in `config.baseUrl`; a connector without that key is not checked. The rule itself is
+ * `assertHttpsUrl` from `@zorma/connector-sdk` (the one place that refuses plain `http://`); this
+ * applies it to dashboard input on create, update and probe, and the SDK's HTTP transport applies
+ * it again to every outgoing request.
  */
 export function checkBaseUrl(config: Record<string, unknown>): string | null {
   const value = config.baseUrl;
   if (value === undefined) return null;
   if (typeof value !== 'string') return 'Base URL must be a string';
-  let url: URL;
   try {
-    url = new URL(value);
-  } catch {
-    return 'Base URL is not a valid URL';
+    assertHttpsUrl(value);
+  } catch (error) {
+    if (!isUpstreamError(error)) throw error;
+    return error.message.startsWith('Upstream URL must use https')
+      ? 'Base URL must use https://'
+      : error.message.replace(/^Upstream URL/, 'Base URL');
   }
-  if (url.protocol !== 'https:') return 'Base URL must use https://';
-  if (url.username !== '' || url.password !== '') return 'Base URL must not contain credentials';
   return null;
 }
 
