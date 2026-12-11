@@ -539,7 +539,7 @@ export function createGrantService(deps: GrantServiceDeps) {
         else toolsByRisk[tool.risk]++;
       }
 
-      let affectedUsers = 0;
+      let affectedUsers: number;
       if (subject.value.kind === 'user') {
         const holder = await subjectName(db, subject.value);
         if (!holder) return notFound('User');
