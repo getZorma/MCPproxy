@@ -1,4 +1,5 @@
-import { handleMcpRequest, methodNotAllowedResponse } from '@zorma/gateway';
+import { methodNotAllowedResponse } from '@zorma/gateway';
+import { getGateway } from '@/lib/gateway';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -6,7 +7,8 @@ export const dynamic = 'force-dynamic';
 /** Thin adapter: all MCP logic lives in @zorma/gateway. */
 export async function POST(req: Request, ctx: RouteContext<'/mcp/[slug]'>) {
   const { slug } = await ctx.params;
-  return handleMcpRequest(req, slug);
+  const gateway = await getGateway();
+  return gateway.handle(req, slug);
 }
 
 /** Stateless transport: no SSE stream on GET, no sessions to DELETE. */

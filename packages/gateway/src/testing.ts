@@ -1,0 +1,492 @@
+/**
+ * In-memory fakes for every `GatewayDeps` member, a demo connector and a one-call test harness.
+ * For tests and the development streaming spike only; never wire these in production.
+ */
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import type {
+  Authenticator,
+  PolicyDecision,
+  PolicyEngine,
+  Principal,
+  SealedSecret,
+  SecretBox,
+  ToolPolicy,
+  ToolRef,
+} from '@zorma/auth';
+import {
+  type AnyConnectorDefinition,
+  defineConnector,
+  defineTool,
+  type Logger,
+  noopLogger,
+  ok,
+  toolError,
+} from '@zorma/connector-sdk';
+import { MemoryAuditSink } from '@zorma/core';
+import {
+  type ApiTokenId,
+  type GrantId,
+  type InstanceId,
+  newId,
+  type Risk,
+  riskWithin,
+  type UserId,
+} from '@zorma/shared';
+import { z } from 'zod';
+import { ClientCache, instanceSecretsAad } from './client-cache.ts';
+import { createGateway } from './gateway.ts';
+import type {
+  ConnectorRegistry,
+  Gateway,
+  GatewayConfig,
+  GatewayDeps,
+  GatewayInstance,
+  GatewayRateLimiter,
+  HttpGuards,
+  InstanceSource,
+} from './types.ts';
+
+// ---------------------------------------------------------------------------------------------
+// Authentication
+
+/** Accepts exactly the registered tokens; everything else is `invalid_token`. */
+export class FakeAuthenticator implements Authenticator {
+  private readonly tokens = new Map<string, Principal>();
+  readonly calls: { token: string; ip: string | null }[] = [];
+
+  add(token: string, principal: Principal): this {
+    this.tokens.set(token, principal);
+    return this;
+  }
+
+  revoke(token: string): void {
+    this.tokens.delete(token);
+  }
+
+  async authenticate(token: string, ctx: { ip: string | null }) {
+    this.calls.push({ token, ip: ctx.ip });
+    const principal = this.tokens.get(token);
+    return principal
+      ? ({ ok: true, principal } as const)
+      : ({ ok: false, error: 'invalid_token' } as const);
+  }
+}
+
+export function testPrincipal(overrides: Partial<Principal> = {}): Principal {
+  return {
+    userId: newId<UserId>(),
+    username: 'alice',
+    role: 'user',
+    tokenId: newId<ApiTokenId>(),
+    tokenMaxRisk: null,
+    tokenInstanceIds: null,
+    policyEpoch: 1,
+    ...overrides,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Authorization
+
+export type FakeGrantScope =
+  { kind: 'instance' } | { kind: 'risk'; risk: Risk } | { kind: 'tool'; name: string };
+
+export interface FakeGrant {
+  id?: GrantId;
+  userId: UserId;
+  instanceId: InstanceId;
+  scope: FakeGrantScope;
+  /** Epoch milliseconds; expired grants never match. */
+  expiresAt?: number;
+}
+
+/**
+ * Reference implementation of the policy semantics from docs/architecture.md: default deny,
+ * union of grants, caps win. Checks in the documented order after the gateway's own checks:
+ * tool enabled → instance `max_risk` → token `max_risk` → a matching, unexpired grant.
+ */
+export class FakePolicyEngine implements PolicyEngine {
+  readonly grants: (FakeGrant & { id: GrantId })[] = [];
+  readonly instanceMaxRisk = new Map<InstanceId, Risk>();
+  readonly disabledTools = new Map<InstanceId, Set<string>>();
+  readonly calls: { userId: UserId; instanceId: InstanceId }[] = [];
+  now: () => number = Date.now;
+
+  grant(grant: FakeGrant): GrantId {
+    const id = grant.id ?? newId<GrantId>();
+    this.grants.push({ ...grant, id });
+    return id;
+  }
+
+  revokeAll(userId: UserId): void {
+    for (let i = this.grants.length - 1; i >= 0; i--) {
+      if (this.grants[i]!.userId === userId) this.grants.splice(i, 1);
+    }
+  }
+
+  async forInstance(principal: Principal, instanceId: InstanceId): Promise<ToolPolicy | null> {
+    this.calls.push({ userId: principal.userId, instanceId });
+    if (principal.tokenInstanceIds !== null && !principal.tokenInstanceIds.includes(instanceId)) {
+      return null;
+    }
+    const now = this.now();
+    const grants = this.grants.filter(
+      (g) =>
+        g.userId === principal.userId &&
+        g.instanceId === instanceId &&
+        (g.expiresAt === undefined || g.expiresAt > now),
+    );
+    if (grants.length === 0) return null;
+    const instanceCap = this.instanceMaxRisk.get(instanceId);
+    const disabled = this.disabledTools.get(instanceId) ?? new Set<string>();
+    const decide = (tool: ToolRef): PolicyDecision => {
+      const deny = (denyReason: PolicyDecision['denyReason']): PolicyDecision => ({
+        allowed: false,
+        ...(denyReason !== undefined && { denyReason }),
+        matchedGrantIds: [],
+      });
+      if (disabled.has(tool.name)) return deny('tool_disabled');
+      if (!riskWithin(tool.risk, instanceCap)) return deny('instance_max_risk');
+      if (!riskWithin(tool.risk, principal.tokenMaxRisk)) return deny('token_max_risk');
+      const matched = grants.filter(
+        (g) =>
+          g.scope.kind === 'instance' ||
+          (g.scope.kind === 'risk' && riskWithin(tool.risk, g.scope.risk)) ||
+          (g.scope.kind === 'tool' && g.scope.name === tool.name),
+      );
+      if (matched.length === 0) return deny('no_grant');
+      return { allowed: true, matchedGrantIds: matched.map((g) => g.id) };
+    };
+    return { instanceId, allows: (tool) => decide(tool).allowed, decide };
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Secrets
+
+/** Real AES-256-GCM with a random in-memory key, so AAD mismatches fail like production. */
+export class FakeSecretBox implements SecretBox {
+  private readonly key = randomBytes(32);
+  readonly opened: string[] = [];
+
+  async seal(plaintext: Uint8Array, aad: string): Promise<SealedSecret> {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', this.key, iv);
+    cipher.setAAD(Buffer.from(aad));
+    const body = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+    return { keyId: 'test', ciphertext: Buffer.concat([iv, cipher.getAuthTag(), body]) };
+  }
+
+  async open(sealed: SealedSecret, aad: string): Promise<Buffer> {
+    this.opened.push(aad);
+    const iv = sealed.ciphertext.subarray(0, 12);
+    const tag = sealed.ciphertext.subarray(12, 28);
+    const decipher = createDecipheriv('aes-256-gcm', this.key, iv);
+    decipher.setAAD(Buffer.from(aad));
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(sealed.ciphertext.subarray(28)), decipher.final()]);
+  }
+
+  /** Seals a secrets object the way the instance service does (JSON, AAD = instance id). */
+  sealJson(instanceId: string, secrets: Record<string, unknown>): Promise<SealedSecret> {
+    return this.seal(Buffer.from(JSON.stringify(secrets)), instanceSecretsAad(instanceId));
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Instances, connectors, HTTP guards, rate limiting
+
+export class MemoryInstanceSource implements InstanceSource {
+  private readonly bySlug = new Map<string, GatewayInstance>();
+  lookups = 0;
+
+  put(instance: GatewayInstance): void {
+    this.bySlug.set(instance.slug, instance);
+  }
+
+  /** Applies a change; config or secret changes should also bump `revision`. */
+  update(slug: string, patch: Partial<GatewayInstance>): GatewayInstance {
+    const current = this.bySlug.get(slug);
+    if (!current) throw new Error(`no instance ${slug}`);
+    const next = { ...current, ...patch };
+    this.bySlug.set(slug, next);
+    return next;
+  }
+
+  async getBySlug(slug: string): Promise<GatewayInstance | null> {
+    this.lookups++;
+    return this.bySlug.get(slug) ?? null;
+  }
+}
+
+export function connectorRegistry(...connectors: AnyConnectorDefinition[]): ConnectorRegistry {
+  const map = new Map(connectors.map((c) => [c.type, c]));
+  return { get: (type) => map.get(type) };
+}
+
+export interface StaticHttpGuardOptions {
+  /** Allowed `Host` values (host[:port]); omitted = any host. */
+  hosts?: readonly string[];
+  /** Allowed `Origin` values; default none. */
+  origins?: readonly string[];
+  /** Fixed client IP; default `127.0.0.1`. */
+  ip?: string | null;
+}
+
+export function staticHttpGuards(options: StaticHttpGuardOptions = {}): HttpGuards {
+  return {
+    clientIp: () => (options.ip === undefined ? '127.0.0.1' : options.ip),
+    hostAllowed: (req) => {
+      if (!options.hosts) return true;
+      const host = req.headers.get('host') ?? new URL(req.url).host;
+      return options.hosts.includes(host);
+    },
+    originAllowed: (req) => (options.origins ?? []).includes(req.headers.get('origin') ?? ''),
+  };
+}
+
+/** Fixed budgets that never refill. */
+export class FakeRateLimiter implements GatewayRateLimiter {
+  authFailures = 0;
+  calls = 0;
+  authFailureBudget: number;
+  callBudget: number;
+
+  constructor(authFailureBudget = Infinity, callBudget = Infinity) {
+    this.authFailureBudget = authFailureBudget;
+    this.callBudget = callBudget;
+  }
+
+  takeAuthFailure(): boolean {
+    this.authFailures++;
+    return this.authFailures <= this.authFailureBudget;
+  }
+
+  takeCall(): boolean {
+    this.calls++;
+    return this.calls <= this.callBudget;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Demo connector
+
+export interface DemoClient {
+  label: string;
+  revision: number;
+  disposed: boolean;
+}
+
+export interface DemoEvents {
+  created: DemoClient[];
+  disposed: DemoClient[];
+  /** One entry per `demo_slow` run that observed its signal abort. */
+  aborts: { step: number; reason: string }[];
+}
+
+/**
+ * A connector without upstream: `demo_echo` (read), `demo_slow` (read, emits progress and honours
+ * the abort signal), `demo_update` (write), `demo_delete` (destructive), `demo_throw` (throws an
+ * error with a secret-looking message) and `demo_error` (returns an error result).
+ */
+export function createDemoConnector(
+  events: DemoEvents = { created: [], disposed: [], aborts: [] },
+) {
+  const config = z.object({ label: z.string(), revision: z.number().int().default(1) });
+  const secrets = z.object({ apiToken: z.string().min(1) });
+  type C = DemoClient;
+
+  const connector = defineConnector({
+    type: 'demo',
+    displayName: 'Demo',
+    version: '1.0.0',
+    configSchema: config,
+    secretSchema: secrets,
+    createClient: async (cfg) => {
+      const client: C = { label: cfg.label, revision: cfg.revision, disposed: false };
+      events.created.push(client);
+      return client;
+    },
+    disposeClient: async (client) => {
+      client.disposed = true;
+      events.disposed.push(client);
+    },
+    testConnection: async () => ({ ok: true }),
+    tools: [
+      defineTool<C, z.ZodObject<{ text: z.ZodString }>>({
+        name: 'demo_echo',
+        title: 'Echo',
+        description: 'Returns the text, prefixed with the instance label.',
+        risk: 'read',
+        input: z.object({ text: z.string().max(1000) }),
+        handler: async (args, ctx) => ok(`${ctx.client.label}: ${args.text}`),
+      }),
+      defineTool<
+        C,
+        z.ZodObject<{ steps: z.ZodDefault<z.ZodNumber>; intervalMs: z.ZodDefault<z.ZodNumber> }>
+      >({
+        name: 'demo_slow',
+        title: 'Slow task',
+        description: 'Emits one progress notification per step, then returns.',
+        risk: 'read',
+        input: z.object({
+          steps: z.number().int().min(1).max(100).default(5),
+          intervalMs: z.number().int().min(0).max(10_000).default(1000),
+        }),
+        handler: async (args, ctx) => {
+          for (let step = 1; step <= args.steps; step++) {
+            try {
+              await sleep(args.intervalMs, ctx.signal);
+            } catch {
+              const reason =
+                ctx.signal.reason instanceof Error
+                  ? ctx.signal.reason.name
+                  : String(ctx.signal.reason);
+              events.aborts.push({ step, reason });
+              ctx.log.warn('demo_slow aborted', { step, reason });
+              throw ctx.signal.reason;
+            }
+            ctx.progress({
+              progress: step,
+              total: args.steps,
+              message: `step ${step}/${args.steps}`,
+            });
+          }
+          return ok({ steps: args.steps, revision: ctx.client.revision });
+        },
+      }),
+      defineTool<C, z.ZodObject<{ name: z.ZodString }>>({
+        name: 'demo_update',
+        title: 'Update',
+        description: 'Pretends to change something.',
+        risk: 'write',
+        input: z.object({ name: z.string() }),
+        handler: async (args) => ok(`updated ${args.name}`),
+      }),
+      defineTool<C, z.ZodObject<{ id: z.ZodNumber }>>({
+        name: 'demo_delete',
+        title: 'Delete',
+        description: 'Pretends to delete something.',
+        risk: 'destructive',
+        input: z.object({ id: z.number().int() }),
+        handler: async (args) => ok(`deleted ${args.id}`),
+      }),
+      defineTool<C, z.ZodObject<Record<string, never>>>({
+        name: 'demo_throw',
+        title: 'Throw',
+        description: 'Throws an internal error.',
+        risk: 'read',
+        input: z.object({}),
+        handler: async () => {
+          throw new Error('connect ECONNREFUSED 10.0.0.1:8006 token=PVEAPIToken=leak');
+        },
+      }),
+      defineTool<C, z.ZodObject<Record<string, never>>>({
+        name: 'demo_error',
+        title: 'Error result',
+        description: 'Returns an error result.',
+        risk: 'read',
+        input: z.object({}),
+        handler: async () => toolError('upstream said no'),
+      }),
+    ],
+  });
+  return { connector, events };
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Harness
+
+export interface TestGatewayOptions {
+  config?: GatewayConfig;
+  rateLimiter?: GatewayRateLimiter;
+  http?: HttpGuards;
+  log?: Logger;
+  /** Connector client cache options (drain/idle timings). */
+  cache?: ConstructorParameters<typeof ClientCache>[0];
+}
+
+/**
+ * A gateway wired to fakes with one enabled demo instance `demo-main` and one user (`aliceToken`)
+ * holding an instance-wide grant on it.
+ */
+export async function createTestGateway(options: TestGatewayOptions = {}) {
+  const authenticator = new FakeAuthenticator();
+  const policyEngine = new FakePolicyEngine();
+  const secretBox = new FakeSecretBox();
+  const audit = new MemoryAuditSink();
+  const instances = new MemoryInstanceSource();
+  const demo = createDemoConnector();
+  const clientCache = new ClientCache(options.cache);
+
+  const instanceId = newId<InstanceId>();
+  const instance: GatewayInstance = {
+    id: instanceId,
+    slug: 'demo-main',
+    connectorType: 'demo',
+    enabled: true,
+    deleted: false,
+    revision: 1,
+    config: { label: 'main', revision: 1 },
+    sealedSecrets: await secretBox.sealJson(instanceId, { apiToken: 'secret-value' }),
+    tls: { mode: 'system' },
+    disabledTools: [],
+  };
+  instances.put(instance);
+
+  const alice = testPrincipal({ username: 'alice' });
+  const aliceToken = 'zt_alice_0123456789';
+  authenticator.add(aliceToken, alice);
+  const aliceGrant = policyEngine.grant({
+    userId: alice.userId,
+    instanceId,
+    scope: { kind: 'instance' },
+  });
+
+  const deps: GatewayDeps = {
+    authenticator,
+    policyEngine,
+    secretBox,
+    audit,
+    instances,
+    connectors: connectorRegistry(demo.connector),
+    http: options.http ?? staticHttpGuards(),
+    clientCache,
+    log: options.log ?? noopLogger,
+    ...(options.rateLimiter && { rateLimiter: options.rateLimiter }),
+    ...(options.config && { config: options.config }),
+  };
+  const gateway: Gateway = createGateway(deps);
+
+  return {
+    gateway,
+    deps,
+    authenticator,
+    policyEngine,
+    secretBox,
+    audit,
+    instances,
+    clientCache,
+    connector: demo.connector,
+    events: demo.events,
+    instance,
+    alice,
+    aliceToken,
+    aliceGrant,
+  };
+}
