@@ -1,6 +1,7 @@
 import type { GroupId, InviteId, RecoveryCodeId, UserId } from '@zorma/shared';
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
   check,
   index,
   int,
@@ -49,6 +50,8 @@ export const userTotp = mysqlTable('user_totp', {
   secretKeyId: asciiVarchar('secret_key_id', { length: 64 }).notNull(),
   confirmedAt: datetime3('confirmed_at'),
   createdAt: createdAt(),
+  /** Latest TOTP time step accepted for this user (replay guard: only later steps are valid). */
+  lastUsedStep: bigint('last_used_step', { mode: 'number', unsigned: true }),
 });
 
 export const userRecoveryCodes = mysqlTable(

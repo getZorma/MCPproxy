@@ -1,0 +1,1 @@
+ALTER TABLE `user_totp` ADD `last_used_step` bigint unsigned;
