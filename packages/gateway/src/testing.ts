@@ -187,7 +187,7 @@ export class FakeSecretBox implements SecretBox {
     return Buffer.concat([decipher.update(sealed.ciphertext.subarray(28)), decipher.final()]);
   }
 
-  /** Seals a secrets object the way the instance service does (JSON, AAD = `instanceSecretAad(id)`). */
+  /** Seals a secrets object the way the instance service does (JSON, `instanceSecretAad(id)`). */
   sealJson(instanceId: string, secrets: Record<string, unknown>): Promise<SealedSecret> {
     return this.seal(Buffer.from(JSON.stringify(secrets)), instanceSecretAad(instanceId));
   }
@@ -445,7 +445,6 @@ export async function createTestGateway(options: TestGatewayOptions = {}) {
     config: { label: 'main', revision: 1 },
     sealedSecrets: await secretBox.sealJson(instanceId, { apiToken: 'secret-value' }),
     tls: { mode: 'system' },
-    disabledTools: [],
   };
   instances.put(instance);
 

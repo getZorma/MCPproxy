@@ -358,7 +358,7 @@ describe('tools/list', () => {
     });
     expect((await listTools(h, 'zt_capped')).map((t) => t.name)).not.toContain('demo_delete');
 
-    h.instances.update('demo-main', { disabledTools: ['demo_echo'] });
+    h.policyEngine.disabledTools.set(instance.id, new Set(['demo_echo']));
     expect((await listTools(h)).map((t) => t.name)).not.toContain('demo_echo');
 
     h.policyEngine.instanceMaxRisk.set(instance.id, 'read');
@@ -392,9 +392,9 @@ describe('tools/call authorization', () => {
 
     errors.add(await expectUnknownTool(h, 'no_such_tool'));
 
-    h.instances.update('demo-main', { disabledTools: ['demo_echo'] });
+    h.policyEngine.disabledTools.set(instance.id, new Set(['demo_echo']));
     errors.add(await expectUnknownTool(h, 'demo_echo'));
-    h.instances.update('demo-main', { disabledTools: [] });
+    h.policyEngine.disabledTools.delete(instance.id);
 
     h.policyEngine.instanceMaxRisk.set(instance.id, 'write');
     errors.add(await expectUnknownTool(h, 'demo_delete'));

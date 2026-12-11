@@ -18,7 +18,6 @@ async function fixture() {
     config: { label: 'one', revision: 1 },
     sealedSecrets: await box.sealJson(id, { apiToken: 't' }),
     tls: { mode: 'system' },
-    disabledTools: [],
   };
   return { box, demo, instance };
 }

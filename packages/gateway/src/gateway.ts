@@ -172,11 +172,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
     );
 
     server.setRequestHandler('tools/list', () => {
-      const disabled = new Set(rc.instance.disabledTools);
+      // The policy applies the tool switches and the instance cap, so this is the whole filter.
       const tools = rc.connector.tools
-        .filter(
-          (t) => !disabled.has(t.name) && rc.policy.allows({ name: t.name, risk: toolRisk(t) }),
-        )
+        .filter((t) => rc.policy.allows({ name: t.name, risk: toolRisk(t) }))
         .sort(compareToolNames)
         .map(toMcpTool);
       return { tools };
@@ -228,11 +226,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
       throw new ProtocolError(UNKNOWN_TOOL_CODE, UNKNOWN_TOOL_MESSAGE);
     };
 
-    // Authorization order: tool exists → tool enabled → instance max_risk → token max_risk → grant.
+    // Authorization order: tool exists (here) → tool enabled → instance max_risk → token
+    // max_risk → grant (all in the policy, which is the single authority for them).
     const tool: AnyTool | undefined = rc.connector.tools.find((t) => t.name === name);
     if (!tool) return deny('unknown_tool', null);
     const risk = toolRisk(tool);
-    if (rc.instance.disabledTools.includes(tool.name)) return deny('tool_disabled', risk);
     const decision = rc.policy.decide({ name: tool.name, risk });
     if (!decision.allowed) return deny(decision.denyReason ?? 'no_grant', risk);
 

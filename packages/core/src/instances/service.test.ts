@@ -792,8 +792,14 @@ describe.skipIf(!hasTestDatabase())('instance service (MySQL)', () => {
       const dto = await create();
       const result = await svc.setToolsEnabledByRisk(admin, dto.id, ['destructive'], false);
       expect(result.ok && result.value.changed.sort()).toEqual(['fake_delete', 'fake_purge']);
-      const view = await svc.getGatewayView(dto.slug);
-      expect(view?.disabledTools).toEqual(['fake_delete', 'fake_purge']);
+      const tools = await svc.listInstanceTools(admin, dto.id);
+      expect(
+        tools.ok &&
+          tools.value
+            .filter((t) => !t.enabled)
+            .map((t) => t.name)
+            .sort(),
+      ).toEqual(['fake_delete', 'fake_purge']);
       const re = await svc.setToolsEnabledByRisk(admin, dto.id, ['destructive'], true);
       expect(re.ok && re.value.changed).toHaveLength(2);
       expect((await failure(svc.setToolsEnabledByRisk(admin, dto.id, [], false))).code).toBe(
@@ -855,7 +861,6 @@ describe.skipIf(!hasTestDatabase())('instance service (MySQL)', () => {
 
     it('serves the gateway view', async () => {
       const dto = await create({ tls: { mode: 'pinned', fingerprintSha256: 'ab'.repeat(32) } });
-      await svc.setToolEnabled(admin, dto.id, 'fake_restart', false);
       const view = await svc.getGatewayView(dto.slug);
       expect(view).toMatchObject({
         id: dto.id,
@@ -867,8 +872,9 @@ describe.skipIf(!hasTestDatabase())('instance service (MySQL)', () => {
         maxRisk: 'destructive',
         config: { baseUrl: URL_A, region: 'eu' },
         tls: { mode: 'pinned', fingerprintSha256: 'ab'.repeat(32) },
-        disabledTools: ['fake_restart'],
       });
+      // Tool switches are authorization state; the policy engine owns them, not the view.
+      expect(view).not.toHaveProperty('disabledTools');
       const opened = await secretBox.open(view!.sealedSecrets!, instanceSecretAad(dto.id));
       expect(JSON.parse(opened.toString())).toEqual({ token: TOKEN });
       expect(await svc.getGatewayView('no-such-slug')).toBeNull();
