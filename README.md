@@ -24,6 +24,9 @@ pnpm db:migrate                 # apply migrations and seed required rows
 pnpm --filter web dev           # http://localhost:3000
 ```
 
+On the first start the server prints a one-time setup code to its log; open
+<http://localhost:3000/setup> and enter it to create the first admin (who then enrolls TOTP).
+
 Check it works:
 
 ```sh

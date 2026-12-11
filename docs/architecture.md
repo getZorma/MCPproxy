@@ -34,7 +34,7 @@ A self-hosted MCP gateway with a web dashboard. An admin creates MCP server *ins
 5. Validation and upstream failures are tool results with `isError: true`.
 6. Every `tools/call` is written to the audit log, allowed or denied.
 
-Authorization order for one tool: token valid → instance enabled → token instance allow-list → tool exists → tool enabled on instance → instance `max_risk` → token `max_risk` → at least one matching, unexpired grant.
+Authorization order for one tool: token valid → instance enabled → token instance allow-list → tool exists → tool enabled on instance → instance `max_risk` → token `max_risk` → at least one matching, unexpired grant. The gateway checks the first four steps; everything from "tool enabled" on is decided by the `ToolPolicy` from the `PolicyEngine`, which is the single authority for tool switches, instance `max_risk`, token caps and grants (the gateway's instance view carries none of them).
 
 Cache invalidation: every policy-relevant write (grant, group membership, user status or role, token status, tool override) increments `gateway_meta.policy_epoch` in the same transaction; config or secret changes increment `instances.revision`. The MCP request reads both values in its single authentication query, in autocommit, so revocation is effective on the next request.
 
@@ -45,7 +45,9 @@ apps/web/                 Next.js app (only deployable)
   app/(setup) (auth) (app)/...   dashboard
   app/mcp/[slug]/route.ts        thin adapter → @zorma/gateway
   app/api/health/{live,ready}/route.ts
-  lib/                           action wrapper, session helpers, UI helpers
+  instrumentation.ts             boot (lib/server/boot.ts)
+  lib/server/                    composition root, sessions, auth flows (see its README)
+  lib/                           action wrapper, gateway singleton, security and UI helpers
 packages/
   shared/            zod schemas and types shared everywhere (Risk, ids, Result, DTOs)
   connector-sdk/     defineConnector, tool and context types, test helpers
@@ -53,7 +55,7 @@ packages/
   db/                Drizzle schema (mysql-core), migrations, migrate script, pool
   auth/              password hashing, TOTP, sessions, token format, SecretBox, policy resolver
   core/              services (instances, users, groups, grants, tokens, audit, settings) and their interfaces
-  gateway/           framework-free MCP request handling: handleMcpRequest(req, slug) → Response
+  gateway/           framework-free MCP request handling: createGateway(deps).handle(req, slug) → Response
   jobs/              in-process scheduler (health checks, purges, last-used flush)
 docker/              Dockerfile, entrypoint
 compose.yaml         MySQL for development and tests
@@ -147,5 +149,14 @@ Details fixed while building the skeleton. They follow from the decisions above;
 - **Where the cross-package interfaces live.** `@zorma/auth`: `Principal`, `Authenticator`, `ToolPolicy`, `PolicyEngine`, `SecretBox`. `@zorma/core`: `Actor`, `AuditSink` (`ToolCallEvent`, `AdminEvent`). `@zorma/shared`: `Risk`, branded ids, `Result`, `ErrorCode`, `DenyReason`, and `getRuntime()` for the `zorma.runtime` singleton object (packages extend `ZormaRuntime` by declaration merging).
 - **Database access.** `@zorma/db` exports `getPool()` and `getDb()` (singletons on the runtime object), the schema and the column helpers. Migrations are a separate entry point, `@zorma/db/migrate`, and are not exported from the package root so the app bundle never contains them. `runMigrations()` holds `GET_LOCK('zorma_migrate', 60)` on a dedicated connection and then seeds the single `gateway_meta` row.
 - **Database URL options.** Query parameters of `DATABASE_URL` are passed to mysql2 as connection options. The development and CI URLs use `allowPublicKeyRetrieval=true` (MySQL 8.4 `caching_sha2_password` over plain TCP on loopback); production should connect over TLS (`ssl`).
-- **Tests that need MySQL** read `TEST_DATABASE_URL` (a user that may create and drop databases). `createTestDatabase()` from `@zorma/db/testing` creates a uniquely named schema, applies all migrations and drops it again. When the variable is unset, those suites are skipped.
+- **Tests that need MySQL** read `TEST_DATABASE_URL` (a user that may create and drop databases). `createTestDatabase()` from `@zorma/db/testing` creates a uniquely named schema, applies all migrations and drops it again. When the variable is unset, those suites are skipped. The browser tests (`pnpm --filter web test:e2e`, after `pnpm build`) need it too: each run creates, migrates and seeds its own database (`apps/web/e2e/prepare-db.ts`) and drops it afterwards; `E2E_PORT` picks the port (default 3108).
+- **Composition root.** `apps/web/lib/server/container.ts` builds every service once per process (`getServices()`, on the runtime object) from `getConfig()`, the pool and the master-key SecretBox; `createServices(deps)` in `services.ts` is the pure factory that tests call with a test database. Pages, actions and route handlers never construct services. The core ports `PasswordHasher` and `SessionRevoker` are implemented there on top of `@zorma/auth`. `lib/server/gateway-deps.ts` turns the services into `GatewayDeps`.
+- **Boot.** `instrumentation.ts` → `lib/server/boot.ts` (Node runtime only, never during build): `getConfig()` (exit on `ConfigError`), connector catalogue sync, the first-run setup code printed once to stdout while no admin exists, `registerJobs()` (token-usage flush, instance health probes with a concurrency limit, purges), and graceful shutdown on SIGTERM/SIGINT (flush token usage, stop jobs, close gateway, close pool) next to Next.js's own handler, which drains HTTP and exits. Database steps are retried every 10 s until the database answers.
+- **Readiness.** `/api/health/ready` is 200 only when the database answers and the newest migration this build knows (`LATEST_MIGRATION` in `@zorma/db`, kept in sync with `drizzle/` by a test) is recorded in `__drizzle_migrations`; otherwise 503 with a generic `reason`.
+- **Dashboard sessions.** One cookie: `__Host-zorma_session` (`Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`) when `PUBLIC_BASE_URL` is https, `zorma_session` without `Secure` for plain-http development. Idle and absolute timeouts come from the settings service. A session with `mfa_at = NULL` is a pending login and only reaches the TOTP and enrollment pages. Pages call `requireUser()` / `requireAdmin()` (React `cache()`, non-admins get `notFound()`); `proxy.ts` only redirects page loads without any session cookie to `/login`.
+- **CSRF.** Every non-GET dashboard request needs `Origin` = the public origin (`proxy.ts`). In addition, every `action()`-wrapped Server Action must carry the session's CSRF token as `_csrf`; the login, TOTP and setup actions (no session yet) rely on the Origin check alone.
+- **Request ids.** `proxy.ts` generates `X-Request-Id` for every dashboard request (client values are overwritten) and returns it; `getRequestMeta()` exposes it with the client IP for `Actor`s. The gateway generates its own per MCP request.
+- **Upstream secret AAD.** Sealed instance secrets use `instanceSecretAad(id)` = `instance:<id>` from `@zorma/core`, both when sealing (instance service) and opening (gateway client cache); TOTP seeds use `totp:<userId>`.
+- **Plain `http://` upstreams** are refused by `assertHttpsUrl` in `@zorma/connector-sdk`; the instance service applies it to dashboard input and the SDK's HTTP transport to every request.
+- **Tool-call outcomes** are `ok`, `tool_error`, `upstream_error`, `timeout`, `not_executed` and `cancelled` (client cancelled); `TOOL_CALL_OUTCOMES` and the `audit_tool_calls.outcome` enum are kept equal by a test. Appending an enum value is a `MODIFY COLUMN` migration; the hand-added table options rule applies only to `CREATE TABLE`.
 
