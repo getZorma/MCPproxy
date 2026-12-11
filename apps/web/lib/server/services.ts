@@ -1,0 +1,392 @@
+/**
+ * Builds every service with its real dependencies. Pure: no environment access, no Next.js
+ * imports, so tests construct it against a test database. Application code uses `getServices()`
+ * from `./container`, which calls this once per process.
+ */
+import {
+  checkPasswordPolicy,
+  createAuthFailureLimiter,
+  createDbAuthenticator,
+  createDbPolicyEngine,
+  createDbRateLimiter,
+  createFirstAdmin,
+  createLoginService,
+  createToken,
+  explainAccess,
+  getCallRateLimiter,
+  getTokenUsageTracker,
+  hashPassword,
+  hasConfirmedTotp,
+  isSetupRequired,
+  issueSetupCode,
+  listTokens,
+  logout,
+  revokeAllSessionsForUser,
+  revokeToken,
+  rotateToken,
+  validateSession,
+  type AuthFailureLimiter,
+  type Authenticator,
+  type CallRateLimiter,
+  type CreateTokenError,
+  type CreateTokenInput,
+  type DbPolicyEngine,
+  type DbRateLimiter,
+  type LoginService,
+  type PasswordPolicyViolation,
+  type RotateTokenError,
+  type SecretBox,
+  type Session,
+  type SessionTimeouts,
+  type TokenExpirySettings,
+  type TokenUsageTracker,
+} from '@zorma/auth';
+import { noopLogger, type Logger } from '@zorma/connector-sdk';
+import {
+  AuditLogQueries,
+  createGrantService,
+  createGroupService,
+  createInstanceService,
+  createUserService,
+  DbAuditSink,
+  getConnectorRegistry,
+  SettingsService,
+  systemActor,
+  type Actor,
+  type ConnectorRegistry,
+  type GrantService,
+  type GroupService,
+  type InstanceService,
+  type PasswordHasher,
+  type SessionRevoker,
+  type UserService,
+} from '@zorma/core';
+import { instances as instancesTable, type Database } from '@zorma/db';
+import { runWithConcurrency, type JobPool } from '@zorma/jobs';
+import {
+  ErrorCode,
+  newId,
+  Result,
+  type ApiTokenId,
+  type AppConfig,
+  type UserId,
+} from '@zorma/shared';
+import { and, eq, isNull } from 'drizzle-orm';
+import { errorFields } from './logger';
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+/** Parallel connection tests in one health-check run. */
+export const HEALTH_CHECK_CONCURRENCY = 4;
+
+export interface ServiceDeps {
+  config: AppConfig;
+  db: Database;
+  pool: JobPool;
+  secretBox: SecretBox;
+  /** Default: the compiled-in connectors. */
+  connectors?: ConnectorRegistry;
+  log?: Logger;
+  /** Default: the process-wide in-memory limiter. */
+  callRateLimiter?: CallRateLimiter;
+  /** Default: the process-wide tracker that `flushTokenUsage` writes. */
+  tokenUsage?: TokenUsageTracker;
+  /** Policy cache backstop TTL; tests pass 0 to disable caching. */
+  policyCacheTtlMs?: number;
+}
+
+const PASSWORD_POLICY_MESSAGES: Record<PasswordPolicyViolation, string> = {
+  too_short: 'Use at least 12 characters.',
+  too_long: 'Use at most 1024 characters.',
+  too_common: 'This password is too common. Choose another one.',
+  contains_username: 'The password must not contain the username.',
+};
+
+/** Text to show for a password policy violation. */
+export function passwordPolicyMessage(violation: PasswordPolicyViolation): string {
+  return PASSWORD_POLICY_MESSAGES[violation];
+}
+
+/** A signed-in dashboard user acting through a service (tokens are always personal). */
+export type UserActor = Extract<Actor, { kind: 'user' }>;
+
+/** Failure of a token operation, shaped like the core services' errors (see `unwrap`). */
+export interface TokenFailure {
+  code: ErrorCode;
+  message: string;
+  fieldErrors?: Record<string, string[]>;
+}
+
+const TOKEN_ERRORS: Record<CreateTokenError | RotateTokenError, TokenFailure> = {
+  invalid_name: {
+    code: ErrorCode.ValidationFailed,
+    message: 'Invalid token name',
+    fieldErrors: { name: ['Enter a name of at most 128 characters.'] },
+  },
+  empty_instance_list: {
+    code: ErrorCode.ValidationFailed,
+    message: 'Choose at least one instance',
+    fieldErrors: { instanceIds: ['Choose at least one instance, or allow all.'] },
+  },
+  unknown_instance: {
+    code: ErrorCode.ValidationFailed,
+    message: 'Unknown instance',
+    fieldErrors: { instanceIds: ['One of the instances does not exist.'] },
+  },
+  expiry_in_past: {
+    code: ErrorCode.ValidationFailed,
+    message: 'The expiry must be in the future',
+    fieldErrors: { expiresAt: ['The expiry must be in the future.'] },
+  },
+  expiry_too_far: {
+    code: ErrorCode.ValidationFailed,
+    message: 'The expiry is beyond the maximum token lifetime',
+    fieldErrors: { expiresAt: ['The expiry is beyond the maximum token lifetime.'] },
+  },
+  not_found: { code: ErrorCode.NotFound, message: 'Token not found' },
+  no_instances_left: {
+    code: ErrorCode.Conflict,
+    message: 'None of the instances of this token exist any more; create a new token',
+  },
+};
+
+function tokenFailure(error: CreateTokenError | RotateTokenError): Result<never, TokenFailure> {
+  return Result.err(TOKEN_ERRORS[error]);
+}
+
+export function createServices(deps: ServiceDeps) {
+  const { config, db, pool, secretBox } = deps;
+  const log = deps.log ?? noopLogger;
+
+  const audit = new DbAuditSink(db, {
+    logger: { error: (message, details) => log.error(message, details) },
+  });
+  const settings = new SettingsService(db, audit);
+  const connectors = deps.connectors ?? getConnectorRegistry();
+  const instances: InstanceService = createInstanceService({ db, secretBox, audit, connectors });
+
+  // core's ports, implemented on top of @zorma/auth.
+  const passwordHasher: PasswordHasher = {
+    hash: (password) => hashPassword(password),
+    checkPolicy: (password) => {
+      const checked = checkPasswordPolicy(password);
+      return checked.ok ? Result.ok(undefined) : Result.err(passwordPolicyMessage(checked.error));
+    },
+  };
+  const sessionRevoker: SessionRevoker = {
+    async revokeAllForUser(tx, userId) {
+      // A drizzle transaction is structurally a `Database`; the revocation joins it.
+      await revokeAllSessionsForUser(tx as unknown as Database, userId);
+    },
+  };
+  const users: UserService = createUserService({
+    db,
+    audit,
+    hasher: passwordHasher,
+    sessions: sessionRevoker,
+  });
+  const groups: GroupService = createGroupService({ db, audit });
+  const grants: GrantService = createGrantService({ db, audit });
+
+  const authenticator: Authenticator = createDbAuthenticator(db, {
+    usage: deps.tokenUsage ?? getTokenUsageTracker(),
+  });
+  const policyEngine: DbPolicyEngine = createDbPolicyEngine(
+    db,
+    deps.policyCacheTtlMs === undefined ? {} : { ttlMs: deps.policyCacheTtlMs },
+  );
+  const rateCounter: DbRateLimiter = createDbRateLimiter(db);
+  const authFailures: AuthFailureLimiter = createAuthFailureLimiter(rateCounter);
+  const calls: CallRateLimiter = deps.callRateLimiter ?? getCallRateLimiter();
+  const auditLog = new AuditLogQueries(db);
+
+  /** Idle and absolute session lifetime from the settings service. */
+  async function sessionTimeouts(): Promise<SessionTimeouts> {
+    const all = await settings.getAll();
+    return {
+      idleMs: all['session.idle_timeout_minutes'] * MINUTE,
+      absoluteMs: all['session.absolute_timeout_hours'] * HOUR,
+    };
+  }
+
+  async function tokenExpirySettings(): Promise<TokenExpirySettings> {
+    const all = await settings.getAll();
+    return {
+      defaultLifetimeDays: all['token.default_lifetime_days'],
+      maxLifetimeDays: all['token.max_lifetime_days'],
+    };
+  }
+
+  const tokens = {
+    expirySettings: tokenExpirySettings,
+
+    /** Mints a personal access token for the acting user. The plaintext is returned once. */
+    async create(actor: UserActor, input: CreateTokenInput) {
+      const created = await createToken(db, actor.userId, input, {
+        settings: await tokenExpirySettings(),
+      });
+      if (!created.ok) return tokenFailure(created.error);
+      await audit.recordAdminEvent({
+        actor,
+        action: 'token.create',
+        targetType: 'token',
+        targetId: created.value.id,
+        targetLabel: input.name,
+        diff: {
+          after: {
+            name: input.name,
+            maxRisk: input.maxRisk ?? null,
+            instanceIds: input.instanceIds ?? null,
+            expiresAt: created.value.expiresAt.toISOString(),
+          },
+        },
+      });
+      return created;
+    },
+
+    /** The acting user's tokens; admins may list another user's. */
+    async list(actor: UserActor, options: { userId?: UserId; includeRevoked?: boolean } = {}) {
+      const owner = options.userId ?? actor.userId;
+      if (owner !== actor.userId && actor.role !== 'admin') {
+        return Result.err<TokenFailure>({
+          code: ErrorCode.Forbidden,
+          message: 'Administrator role required',
+        });
+      }
+      return Result.ok(
+        await listTokens(db, owner, { includeRevoked: options.includeRevoked ?? false }),
+      );
+    },
+
+    /** Revokes one of the acting user's tokens; admins may revoke any token. */
+    async revoke(actor: UserActor, tokenId: ApiTokenId) {
+      const revoked = await revokeToken(
+        db,
+        tokenId,
+        actor.role === 'admin' ? {} : { ownerId: actor.userId },
+      );
+      if (!revoked) return tokenFailure('not_found');
+      await audit.recordAdminEvent({
+        actor,
+        action: 'token.revoke',
+        targetType: 'token',
+        targetId: tokenId,
+        targetLabel: null,
+        diff: null,
+      });
+      return Result.ok(undefined);
+    },
+
+    /** Replaces one of the acting user's tokens with a new secret (same name and caps). */
+    async rotate(actor: UserActor, tokenId: ApiTokenId, options: { expiresAt?: Date } = {}) {
+      const rotated = await rotateToken(db, tokenId, {
+        ownerId: actor.userId,
+        settings: await tokenExpirySettings(),
+        ...(options.expiresAt && { expiresAt: options.expiresAt }),
+      });
+      if (!rotated.ok) return tokenFailure(rotated.error);
+      await audit.recordAdminEvent({
+        actor,
+        action: 'token.rotate',
+        targetType: 'token',
+        targetId: rotated.value.id,
+        targetLabel: null,
+        diff: { before: { tokenId }, after: { tokenId: rotated.value.id } },
+      });
+      return rotated;
+    },
+  };
+
+  const sessions = {
+    timeouts: sessionTimeouts,
+    /** Validates a session cookie value with the configured timeouts (refreshes the idle timer). */
+    async validate(token: string): Promise<Session | null> {
+      return validateSession(db, token, { timeouts: await sessionTimeouts() });
+    },
+    /** Ends one session (sign-out). */
+    revoke: (token: string) => logout(db, token),
+    /** Decides where a pending login continues: TOTP check or first enrollment. */
+    hasConfirmedTotp: (userId: UserId) => hasConfirmedTotp(db, userId),
+  };
+
+  /** Login, second factor, enrollment and re-authentication with the current settings. */
+  async function login(): Promise<LoginService> {
+    return createLoginService({
+      db,
+      secretBox,
+      sessionTimeouts: await sessionTimeouts(),
+      authFailures,
+      totpIssuer: `Zorma MCP (${config.publicHost})`,
+    });
+  }
+
+  const setup = {
+    isRequired: () => isSetupRequired(db),
+    issueCode: () => issueSetupCode(db),
+    createFirstAdmin: (code: string, username: string, password: string, ip: string | null) =>
+      createFirstAdmin(db, code, username, password, { ip, limiter: authFailures }),
+  };
+
+  /**
+   * Probes every enabled, non-deleted instance with its stored secrets (at most
+   * {@link HEALTH_CHECK_CONCURRENCY} at a time) and records `last_test_*`. For the
+   * `instances.health-check` job.
+   */
+  async function checkInstanceHealth(signal: AbortSignal): Promise<void> {
+    const rows = await db
+      .select({ id: instancesTable.id })
+      .from(instancesTable)
+      .where(and(eq(instancesTable.enabled, true), isNull(instancesTable.deletedAt)));
+    if (rows.length === 0) return;
+    const actor = systemActor(newId(), 'health-check');
+    const results = await runWithConcurrency(
+      rows,
+      HEALTH_CHECK_CONCURRENCY,
+      async ({ id }) => instances.probeExisting(actor, id),
+      signal,
+    );
+    let failing = 0;
+    results.forEach((result, i) => {
+      const id = rows[i]!.id;
+      if (result.status === 'rejected') {
+        failing++;
+        log.warn('instance health check failed to run', {
+          instanceId: id,
+          ...errorFields(result.reason),
+        });
+      } else if (!result.value.ok || !result.value.value.ok) {
+        failing++;
+      }
+    });
+    log.debug('instance health check finished', { instances: rows.length, failing });
+  }
+
+  return {
+    config,
+    db,
+    pool,
+    secretBox,
+    log,
+    audit,
+    settings,
+    connectors,
+    instances,
+    users,
+    groups,
+    grants,
+    tokens,
+    authenticator,
+    policyEngine,
+    /** Per instance: which tools the user may use and through which grants (token caps ignored). */
+    explainAccess: (userId: UserId) => explainAccess(db, userId),
+    auditLog,
+    rateLimits: { counter: rateCounter, authFailures, calls },
+    sessions,
+    login,
+    setup,
+    checkInstanceHealth,
+  };
+}
+
+export type Services = ReturnType<typeof createServices>;
