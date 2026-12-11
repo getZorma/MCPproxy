@@ -1,0 +1,329 @@
+import { apiTokenInstances, apiTokens, bumpPolicyEpoch, instances, type Database } from '@zorma/db';
+import {
+  newId,
+  Result,
+  type ApiTokenId,
+  type InstanceId,
+  type Risk,
+  type UserId,
+} from '@zorma/shared';
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
+import { addMs, DAY, systemClock, type Clock } from './clock.ts';
+import { generateToken } from './token-format.ts';
+
+/** Token lifetime limits; read from the settings service by the caller. */
+export interface TokenExpirySettings {
+  /** Lifetime when the user does not choose an expiry. */
+  defaultLifetimeDays: number;
+  /** Longest lifetime a user may choose. Tokens never live forever. */
+  maxLifetimeDays: number;
+}
+
+export const DEFAULT_TOKEN_EXPIRY_SETTINGS: TokenExpirySettings = {
+  defaultLifetimeDays: 90,
+  maxLifetimeDays: 365,
+};
+
+export const TOKEN_NAME_MAX_LENGTH = 128;
+
+export type TokenExpiryError = 'expiry_in_past' | 'expiry_too_far';
+
+/**
+ * Resolves the expiry of a new token: `undefined` → default lifetime; otherwise the requested
+ * date, which must lie in the future and within the maximum lifetime (plus one minute of slack
+ * for clock differences between the browser and the server).
+ */
+export function resolveTokenExpiry(
+  requested: Date | undefined,
+  settings: TokenExpirySettings = DEFAULT_TOKEN_EXPIRY_SETTINGS,
+  now: Date = new Date(),
+): Result<Date, TokenExpiryError> {
+  const max = addMs(now, settings.maxLifetimeDays * DAY + 60_000);
+  if (requested === undefined) {
+    const lifetime = Math.min(settings.defaultLifetimeDays, settings.maxLifetimeDays);
+    return Result.ok(addMs(now, lifetime * DAY));
+  }
+  if (Number.isNaN(requested.getTime()) || requested.getTime() <= now.getTime()) {
+    return Result.err('expiry_in_past');
+  }
+  if (requested.getTime() > max.getTime()) return Result.err('expiry_too_far');
+  return Result.ok(requested);
+}
+
+/** Latest expiry the dashboard date picker should offer. */
+export function maxTokenExpiry(
+  settings: TokenExpirySettings = DEFAULT_TOKEN_EXPIRY_SETTINGS,
+  now: Date = new Date(),
+): Date {
+  return addMs(now, settings.maxLifetimeDays * DAY);
+}
+
+export interface CreateTokenInput {
+  name: string;
+  /** `undefined` → default lifetime from the settings. */
+  expiresAt?: Date;
+  /** Per-token risk cap; `null`/`undefined` = no cap beyond the grants. */
+  maxRisk?: Risk | null;
+  /** Instance allow-list; `null`/`undefined` = every instance the user has grants for. */
+  instanceIds?: readonly InstanceId[] | null;
+}
+
+export interface TokenServiceOptions {
+  settings?: TokenExpirySettings;
+  now?: Clock;
+}
+
+export type CreateTokenError =
+  TokenExpiryError | 'invalid_name' | 'empty_instance_list' | 'unknown_instance';
+
+export interface CreatedToken {
+  id: ApiTokenId;
+  publicId: string;
+  /** Full token; returned exactly once and never stored. */
+  plaintext: string;
+  expiresAt: Date;
+}
+
+export type TokenStatus = 'active' | 'expired' | 'revoked';
+
+export interface TokenInfo {
+  id: ApiTokenId;
+  userId: UserId;
+  name: string | null;
+  publicId: string;
+  maxRisk: Risk | null;
+  instanceIds: InstanceId[] | null;
+  expiresAt: Date | null;
+  revokedAt: Date | null;
+  lastUsedAt: Date | null;
+  lastUsedIp: string | null;
+  createdAt: Date;
+  status: TokenStatus;
+}
+
+function tokenStatus(
+  row: { revokedAt: Date | null; expiresAt: Date | null },
+  now: Date,
+): TokenStatus {
+  if (row.revokedAt) return 'revoked';
+  if (row.expiresAt && row.expiresAt.getTime() <= now.getTime()) return 'expired';
+  return 'active';
+}
+
+/**
+ * Creates a personal access token and returns the plaintext once. Only the public id and the
+ * SHA-256 of the secret are stored. Runs in a (nested) transaction on `db`.
+ */
+export async function createToken(
+  db: Database,
+  userId: UserId,
+  input: CreateTokenInput,
+  options: TokenServiceOptions = {},
+): Promise<Result<CreatedToken, CreateTokenError>> {
+  const now = (options.now ?? systemClock)();
+  const name = input.name.trim();
+  if (name.length === 0 || name.length > TOKEN_NAME_MAX_LENGTH) return Result.err('invalid_name');
+  const expiry = resolveTokenExpiry(input.expiresAt, options.settings, now);
+  if (!expiry.ok) return expiry;
+
+  const instanceIds = input.instanceIds == null ? null : [...new Set(input.instanceIds)];
+  if (instanceIds && instanceIds.length === 0) return Result.err('empty_instance_list');
+
+  return db.transaction(async (tx) => {
+    if (instanceIds) {
+      const found = await tx
+        .select({ id: instances.id })
+        .from(instances)
+        .where(and(inArray(instances.id, instanceIds), isNull(instances.deletedAt)));
+      if (found.length !== instanceIds.length) return Result.err('unknown_instance' as const);
+    }
+    const id = newId<ApiTokenId>();
+    const token = generateToken();
+    await tx.insert(apiTokens).values({
+      id,
+      userId,
+      kind: 'pat',
+      name,
+      publicId: token.publicId,
+      secretSha256: token.secretSha256,
+      maxRisk: input.maxRisk ?? null,
+      expiresAt: expiry.value,
+      createdAt: now,
+    });
+    if (instanceIds) {
+      await tx
+        .insert(apiTokenInstances)
+        .values(instanceIds.map((instanceId) => ({ tokenId: id, instanceId })));
+    }
+    return Result.ok({
+      id,
+      publicId: token.publicId,
+      plaintext: token.plaintext,
+      expiresAt: expiry.value,
+    });
+  });
+}
+
+/** Lists a user's personal access tokens (never the hash). Revoked tokens only on request. */
+export async function listTokens(
+  db: Database,
+  userId: UserId,
+  options: { includeRevoked?: boolean; now?: Clock } = {},
+): Promise<TokenInfo[]> {
+  const now = (options.now ?? systemClock)();
+  const rows = await db
+    .select({
+      id: apiTokens.id,
+      userId: apiTokens.userId,
+      name: apiTokens.name,
+      publicId: apiTokens.publicId,
+      maxRisk: apiTokens.maxRisk,
+      expiresAt: apiTokens.expiresAt,
+      revokedAt: apiTokens.revokedAt,
+      lastUsedAt: apiTokens.lastUsedAt,
+      lastUsedIp: apiTokens.lastUsedIp,
+      createdAt: apiTokens.createdAt,
+    })
+    .from(apiTokens)
+    .where(
+      and(
+        eq(apiTokens.userId, userId),
+        eq(apiTokens.kind, 'pat'),
+        options.includeRevoked ? undefined : isNull(apiTokens.revokedAt),
+      ),
+    )
+    .orderBy(asc(apiTokens.createdAt), asc(apiTokens.id));
+  if (rows.length === 0) return [];
+
+  const links = await db
+    .select({ tokenId: apiTokenInstances.tokenId, instanceId: apiTokenInstances.instanceId })
+    .from(apiTokenInstances)
+    .where(
+      inArray(
+        apiTokenInstances.tokenId,
+        rows.map((r) => r.id),
+      ),
+    );
+  const byToken = new Map<string, InstanceId[]>();
+  for (const link of links) {
+    const list = byToken.get(link.tokenId) ?? [];
+    list.push(link.instanceId);
+    byToken.set(link.tokenId, list);
+  }
+  return rows.map((row) => ({
+    ...row,
+    instanceIds: byToken.get(row.id)?.sort() ?? null,
+    status: tokenStatus(row, now),
+  }));
+}
+
+/**
+ * Revokes a token. With `ownerId`, only a token of that user is revoked (self-service).
+ * Returns false if no active token matched. Bumps the policy epoch.
+ */
+export async function revokeToken(
+  db: Database,
+  tokenId: ApiTokenId,
+  options: { ownerId?: UserId; now?: Clock } = {},
+): Promise<boolean> {
+  const now = (options.now ?? systemClock)();
+  return db.transaction(async (tx) => {
+    const [result] = await tx
+      .update(apiTokens)
+      .set({ revokedAt: now })
+      .where(
+        and(
+          eq(apiTokens.id, tokenId),
+          isNull(apiTokens.revokedAt),
+          options.ownerId ? eq(apiTokens.userId, options.ownerId) : undefined,
+        ),
+      );
+    if (result.affectedRows === 0) return false;
+    await bumpPolicyEpoch(tx);
+    return true;
+  });
+}
+
+/** Revokes every active token of a user (e.g. when disabling the account). Returns the count. */
+export async function revokeAllTokensForUser(
+  db: Database,
+  userId: UserId,
+  options: { now?: Clock } = {},
+): Promise<number> {
+  const now = (options.now ?? systemClock)();
+  return db.transaction(async (tx) => {
+    const [result] = await tx
+      .update(apiTokens)
+      .set({ revokedAt: now })
+      .where(and(eq(apiTokens.userId, userId), isNull(apiTokens.revokedAt)));
+    if (result.affectedRows > 0) await bumpPolicyEpoch(tx);
+    return result.affectedRows;
+  });
+}
+
+export type RotateTokenError = 'not_found' | 'no_instances_left' | TokenExpiryError;
+
+/**
+ * Replaces a token with a new one that has the same name, risk cap and instance allow-list, and
+ * revokes the old one in the same transaction. The new token gets `expiresAt` or the default
+ * lifetime.
+ */
+export async function rotateToken(
+  db: Database,
+  tokenId: ApiTokenId,
+  options: TokenServiceOptions & { ownerId?: UserId; expiresAt?: Date } = {},
+): Promise<Result<CreatedToken, RotateTokenError>> {
+  const clock = options.now ?? systemClock;
+  const now = clock();
+  const expiry = resolveTokenExpiry(options.expiresAt, options.settings, now);
+  if (!expiry.ok) return expiry;
+
+  return db.transaction(async (tx) => {
+    const [old] = await tx
+      .select({
+        userId: apiTokens.userId,
+        name: apiTokens.name,
+        maxRisk: apiTokens.maxRisk,
+      })
+      .from(apiTokens)
+      .where(
+        and(
+          eq(apiTokens.id, tokenId),
+          eq(apiTokens.kind, 'pat'),
+          isNull(apiTokens.revokedAt),
+          options.ownerId ? eq(apiTokens.userId, options.ownerId) : undefined,
+        ),
+      )
+      .for('update');
+    if (!old) return Result.err('not_found' as const);
+
+    const links = await tx
+      .select({ instanceId: apiTokenInstances.instanceId, deletedAt: instances.deletedAt })
+      .from(apiTokenInstances)
+      .innerJoin(instances, eq(instances.id, apiTokenInstances.instanceId))
+      .where(eq(apiTokenInstances.tokenId, tokenId));
+    const hadAllowList = links.length > 0;
+    const live = links.filter((l) => l.deletedAt === null).map((l) => l.instanceId);
+    // An allow-list whose instances were all deleted must not widen into "every instance".
+    if (hadAllowList && live.length === 0) return Result.err('no_instances_left' as const);
+
+    const created = await createToken(
+      tx,
+      old.userId,
+      {
+        name: old.name ?? 'token',
+        expiresAt: expiry.value,
+        maxRisk: old.maxRisk,
+        instanceIds: hadAllowList ? live : null,
+      },
+      { settings: options.settings, now: clock },
+    );
+    if (!created.ok) {
+      // Only instance validation can fail here, and the links were just read in this transaction.
+      throw new Error(`Token rotation failed: ${created.error}`);
+    }
+    await tx.update(apiTokens).set({ revokedAt: now }).where(eq(apiTokens.id, tokenId));
+    await bumpPolicyEpoch(tx);
+    return created;
+  });
+}
