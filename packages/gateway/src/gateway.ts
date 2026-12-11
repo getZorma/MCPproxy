@@ -253,7 +253,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       return result;
     };
 
-    if (deps.rateLimiter && !deps.rateLimiter.takeCall(rc.principal.tokenId, risk)) {
+    if (deps.rateLimiter && !(await deps.rateLimiter.takeCall(rc.principal.tokenId, risk))) {
       return finish(errorResult('Rate limit exceeded. Try again later.'), 'not_executed', {
         denyReason: 'rate_limited',
       });
@@ -429,7 +429,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     if (!auth?.ok) {
       // Over the failure budget the request is refused like an edge rejection, without an audit
       // row, so a flood of bad tokens cannot flood the audit log.
-      if (deps.rateLimiter && !deps.rateLimiter.takeAuthFailure(ip))
+      if (deps.rateLimiter && !(await deps.rateLimiter.takeAuthFailure(ip)))
         return tooManyRequestsResponse();
       if (call)
         await recordEarlyDenial(call, requestId, ip, 'token_invalid', null, null, requestedSlug);

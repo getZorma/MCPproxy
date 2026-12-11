@@ -47,12 +47,15 @@ export interface HttpGuards {
   originAllowed(req: Request): boolean;
 }
 
-/** Token buckets. Each method consumes one unit and returns `false` once the budget is exhausted. */
+/**
+ * Rate limits. Each method consumes one unit and returns `false` once the budget is exhausted.
+ * Either may be asynchronous (the auth-failure counter is DB-backed in production).
+ */
 export interface GatewayRateLimiter {
   /** Called after every failed authentication from `ip`. `false` → 429 instead of 401. */
-  takeAuthFailure(ip: string | null): boolean;
+  takeAuthFailure(ip: string | null): boolean | Promise<boolean>;
   /** Called for every authorized `tools/call`. `false` → denied with reason `rate_limited`. */
-  takeCall(tokenId: ApiTokenId, risk: Risk): boolean;
+  takeCall(tokenId: ApiTokenId, risk: Risk): boolean | Promise<boolean>;
 }
 
 export interface GatewayConfig {
