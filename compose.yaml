@@ -1,0 +1,27 @@
+# Development and test database. Credentials are for local development only.
+name: zorma-mcptools
+
+services:
+  mysql:
+    image: mysql:8.4
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: zorma-dev-root
+      MYSQL_DATABASE: zorma
+      MYSQL_USER: zorma
+      MYSQL_PASSWORD: zorma-dev
+    ports:
+      - '127.0.0.1:13416:3306'
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ['CMD-SHELL', 'mysqladmin ping -h 127.0.0.1 -uroot -p"$$MYSQL_ROOT_PASSWORD" --silent']
+      interval: 2s
+      timeout: 5s
+      retries: 60
+      start_period: 10s
+
+volumes:
+  mysql-data:
