@@ -102,6 +102,8 @@ jobs:
 
     env:
       DATABASE_URL: mysql://root:ci-root@127.0.0.1:3306/zorma?allowPublicKeyRetrieval=true
+      # Each run creates, migrates, seeds and drops its own database on this server.
+      TEST_DATABASE_URL: mysql://root:ci-root@127.0.0.1:3306/zorma_test?allowPublicKeyRetrieval=true
       # The suite starts the production server itself (port 3108) with its own PUBLIC_BASE_URL.
       PUBLIC_BASE_URL: http://localhost:3000
       MASTER_KEY_FILE: ${{ github.workspace }}/.data/master.key

@@ -1,5 +1,7 @@
-import { ErrorCode, isAppError } from '@zorma/shared';
+import type { Actor } from '@zorma/core';
+import { AppError, ErrorCode, isAppError, type Result, type UserId } from '@zorma/shared';
 import type { z } from 'zod';
+import { CSRF_FIELD } from './csrf';
 import { REAUTH_WINDOW_MS, getSessionProvider, type ActionSession } from './session';
 
 export type { ActionSession, SessionProvider } from './session';
@@ -26,6 +28,75 @@ export interface ActionOptions {
 export interface ActionContext {
   session: ActionSession;
   user: ActionSession['user'];
+  /** Pass to every service call: `services.groups.createGroup(ctx.actor, input)`. */
+  actor: Extract<Actor, { kind: 'user' }>;
+  /**
+   * Password + TOTP confirmed within the last five minutes. Services that decide themselves
+   * whether an operation needs it take this as `reauthenticated` and answer `reauth_required`.
+   */
+  reauthenticated: boolean;
+}
+
+export { CSRF_FIELD };
+
+const ERROR_CODES = new Set<string>(Object.values(ErrorCode));
+
+/** The failure shape returned by the services in `@zorma/core` (and the token functions). */
+export interface ServiceFailure {
+  code: string;
+  message: string;
+  /** `InstanceError` style: messages per field. */
+  fieldErrors?: Record<string, string[] | string>;
+  /** `IdentityError` style: safe details, possibly with `fieldErrors`. */
+  details?: Record<string, unknown>;
+}
+
+/**
+ * Returns the value of a service `Result`, or throws an `AppError` that `action()` turns into the
+ * matching `{ ok: false, code, message, fieldErrors }`.
+ *
+ * ```ts
+ * const group = unwrap(await services.groups.createGroup(ctx.actor, input));
+ * ```
+ */
+export function unwrap<T>(result: Result<T, ServiceFailure>): T {
+  if (result.ok) return result.value;
+  const { code, message } = result.error;
+  const raw =
+    result.error.fieldErrors ??
+    (result.error.details?.fieldErrors as ServiceFailure['fieldErrors'] | undefined);
+  const fieldErrors = raw
+    ? Object.fromEntries(
+        Object.entries(raw).map(([k, v]) => [k, Array.isArray(v) ? v.join(' ') : String(v)]),
+      )
+    : undefined;
+  throw new AppError(ERROR_CODES.has(code) ? (code as ErrorCode) : ErrorCode.Internal, message, {
+    ...(fieldErrors && { details: { fieldErrors } }),
+  });
+}
+
+/** Constant-time string comparison without Node imports (this module is reachable from client types). */
+function sameToken(a: string, b: string): boolean {
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
+/** Takes `_csrf` out of the raw input; returns the token and the remaining input. */
+function splitCsrf(input: unknown): { token: string | null; rest: unknown } {
+  if (input instanceof FormData) {
+    const token = input.get(CSRF_FIELD);
+    const rest = new FormData();
+    for (const [name, value] of input.entries()) if (name !== CSRF_FIELD) rest.append(name, value);
+    return { token: typeof token === 'string' ? token : null, rest };
+  }
+  if (input !== null && typeof input === 'object' && !Array.isArray(input) && CSRF_FIELD in input) {
+    const { [CSRF_FIELD]: token, ...rest } = input as Record<string, unknown>;
+    return { token: typeof token === 'string' ? token : null, rest };
+  }
+  return { token: null, rest: input };
 }
 
 /** Converts a form post into a plain object; repeated names become arrays. */
@@ -72,16 +143,18 @@ function fail(
 
 /**
  * Wraps a Server Action body:
- * 1. loads the session through the registered `SessionProvider`,
- * 2. checks the role and the freshness of the re-authentication,
- * 3. parses the input with zod,
- * 4. calls `fn` with a typed context,
- * 5. returns a typed result and never leaks stack traces.
+ * 1. loads the session from the session cookie (pending second-factor sessions count as signed out),
+ * 2. verifies the CSRF token (`_csrf` field or property; see `CSRF_FIELD`),
+ * 3. checks the role and the freshness of the re-authentication,
+ * 4. parses the input (without `_csrf`) with zod,
+ * 5. calls `fn` with a typed context (`ctx.actor` for services),
+ * 6. returns a typed result and never leaks stack traces.
  *
  * ```ts
  * 'use server';
  * export const revokeToken = action(z.object({ id: z.string() }), { reauth: true }, async (input, ctx) => {
- *   await tokens.revoke(actorOf(ctx.user), input.id);
+ *   const services = await getServices();
+ *   unwrap(await services.tokens.revoke(ctx.actor, input.id as ApiTokenId));
  *   return { revoked: true };
  * });
  * ```
@@ -98,13 +171,25 @@ export function action<S extends z.ZodType, R>(
       const session = await getSessionProvider().getSession();
       if (!session) return fail(ErrorCode.Unauthenticated, 'You are not signed in.');
 
+      const { token, rest } = splitCsrf(rawInput);
+      if (session.csrfToken !== null && (token === null || !sameToken(token, session.csrfToken))) {
+        return fail(
+          ErrorCode.Forbidden,
+          'Your session has changed. Reload the page and try again.',
+        );
+      }
+
       if (options.role === 'admin' && session.user.role !== 'admin') {
         return fail(ErrorCode.Forbidden, 'You are not allowed to do this.');
       }
 
+      const reauthAt = session.reauthAt?.getTime();
+      const reauthenticated =
+        reauthAt !== undefined &&
+        Date.now() - reauthAt >= 0 &&
+        Date.now() - reauthAt < REAUTH_WINDOW_MS;
       if (options.reauth) {
-        const at = session.reauthAt?.getTime();
-        if (at === undefined || Date.now() - at > REAUTH_WINDOW_MS) {
+        if (!reauthenticated) {
           return fail(
             ErrorCode.ReauthRequired,
             'Confirm your password and authentication code to continue.',
@@ -112,9 +197,7 @@ export function action<S extends z.ZodType, R>(
         }
       }
 
-      const parsed = schema.safeParse(
-        rawInput instanceof FormData ? formDataToObject(rawInput) : rawInput,
-      );
+      const parsed = schema.safeParse(rest instanceof FormData ? formDataToObject(rest) : rest);
       if (!parsed.success) {
         return fail(
           ErrorCode.ValidationFailed,
@@ -123,7 +206,20 @@ export function action<S extends z.ZodType, R>(
         );
       }
 
-      const data = await fn(parsed.data, { session, user: session.user });
+      const actor: ActionContext['actor'] = {
+        kind: 'user',
+        userId: session.user.id as UserId,
+        username: session.user.username,
+        role: session.user.role,
+        ip: session.ip,
+        requestId: session.requestId,
+      };
+      const data = await fn(parsed.data, {
+        session,
+        user: session.user,
+        actor,
+        reauthenticated,
+      });
       return { ok: true, data };
     } catch (error) {
       if (isNextControlFlowError(error)) throw error;

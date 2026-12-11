@@ -4,7 +4,11 @@ import type { AuditSink } from '@zorma/core';
 import type { ApiTokenId, InstanceId, Risk } from '@zorma/shared';
 import type { ClientCache } from './client-cache.ts';
 
-/** What the gateway needs to know about one instance. Read once per request. */
+/**
+ * What the gateway needs to know about one instance. Read once per request. Authorization state
+ * (per-instance tool switches, instance `max_risk`, grants) is deliberately not part of it: the
+ * `ToolPolicy` from the `PolicyEngine` is the single authority for those.
+ */
 export interface GatewayInstance {
   id: InstanceId;
   slug: string;
@@ -16,13 +20,12 @@ export interface GatewayInstance {
   /** Non-secret connector config, validated against the connector's `configSchema`. */
   config: unknown;
   /**
-   * Upstream secrets sealed with AAD = instance id; the plaintext is the JSON object validated
-   * against the connector's `secretSchema`. `null` for deleted instances.
+   * Upstream secrets sealed with AAD = `instanceSecretAad(id)` from `@zorma/core`; the plaintext
+   * is the JSON object validated against the connector's `secretSchema`. `null` for deleted
+   * instances.
    */
   sealedSecrets: SealedSecret | null;
   tls: UpstreamTls;
-  /** Tools switched off on this instance (`instance_tool_overrides`). */
-  disabledTools: readonly string[];
 }
 
 export interface InstanceSource {
@@ -44,12 +47,15 @@ export interface HttpGuards {
   originAllowed(req: Request): boolean;
 }
 
-/** Token buckets. Each method consumes one unit and returns `false` once the budget is exhausted. */
+/**
+ * Rate limits. Each method consumes one unit and returns `false` once the budget is exhausted.
+ * Either may be asynchronous (the auth-failure counter is DB-backed in production).
+ */
 export interface GatewayRateLimiter {
   /** Called after every failed authentication from `ip`. `false` → 429 instead of 401. */
-  takeAuthFailure(ip: string | null): boolean;
+  takeAuthFailure(ip: string | null): boolean | Promise<boolean>;
   /** Called for every authorized `tools/call`. `false` → denied with reason `rate_limited`. */
-  takeCall(tokenId: ApiTokenId, risk: Risk): boolean;
+  takeCall(tokenId: ApiTokenId, risk: Risk): boolean | Promise<boolean>;
 }
 
 export interface GatewayConfig {

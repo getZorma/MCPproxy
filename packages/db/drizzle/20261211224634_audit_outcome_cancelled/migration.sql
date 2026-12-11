@@ -1,0 +1,1 @@
+ALTER TABLE `audit_tool_calls` MODIFY COLUMN `outcome` enum('ok','tool_error','upstream_error','timeout','not_executed','cancelled') NOT NULL;

@@ -74,7 +74,10 @@ export interface InstanceToolDto {
   enabled: boolean;
 }
 
-/** What the MCP gateway needs to serve one instance. */
+/**
+ * What the MCP gateway needs to serve one instance. Authorization state (tool switches,
+ * `max_risk`, grants) is applied by the policy engine; `maxRisk` is informational here.
+ */
 export interface GatewayInstanceView {
   id: InstanceId;
   slug: string;
@@ -87,6 +90,4 @@ export interface GatewayInstanceView {
   /** Open with `SecretBox.open(sealed, instanceSecretAad(id))`; null after soft delete. */
   sealedSecrets: SealedSecret | null;
   tls: { mode: TlsMode; caPem?: string; fingerprintSha256?: string };
-  /** Tools switched off for this instance. */
-  disabledTools: string[];
 }

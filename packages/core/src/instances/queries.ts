@@ -146,16 +146,11 @@ export function createQueries(deps: InstanceServiceDeps) {
   /**
    * For the MCP gateway (no actor; callers are request handlers that already authenticated the
    * token). Returns null for an unknown slug. Never decrypts: the sealed secret is returned as is.
+   * One primary-key lookup; tool switches and `max_risk` are applied by the policy engine.
    */
   async function getGatewayView(slug: string): Promise<GatewayInstanceView | null> {
     const [row] = await db.select().from(instances).where(eq(instances.slug, slug)).limit(1);
     if (!row) return null;
-    const off = await db
-      .select({ name: instanceToolOverrides.toolName })
-      .from(instanceToolOverrides)
-      .where(
-        and(eq(instanceToolOverrides.instanceId, row.id), eq(instanceToolOverrides.enabled, false)),
-      );
     const tls: GatewayInstanceView['tls'] = { mode: row.tlsMode };
     if (row.tlsCaPem) tls.caPem = row.tlsCaPem;
     if (row.tlsFingerprintSha256) tls.fingerprintSha256 = row.tlsFingerprintSha256.toString('hex');
@@ -173,7 +168,6 @@ export function createQueries(deps: InstanceServiceDeps) {
           ? { keyId: row.secretsKeyId, ciphertext: row.secretsCiphertext }
           : null,
       tls,
-      disabledTools: off.map((o) => o.name).sort(),
     };
   }
 

@@ -1,9 +1,9 @@
 import { encodeBase32NoPadding } from '@oslojs/encoding';
 import { createTOTPKeyURI, verifyHOTP } from '@oslojs/otp';
 import { randomBytes } from 'node:crypto';
-import { rateCounters, userRecoveryCodes, userTotp, type Database } from '@zorma/db';
+import { userRecoveryCodes, userTotp, type Database } from '@zorma/db';
 import { newId, Result, type RecoveryCodeId, type UserId } from '@zorma/shared';
-import { and, count, eq, gt, isNotNull, isNull } from 'drizzle-orm';
+import { and, count, eq, isNotNull, isNull, lt, or } from 'drizzle-orm';
 import { systemClock, type Clock } from './clock.ts';
 import { normalizeCrockford, randomCrockford, sha256 } from './crypto.ts';
 import type { SecretBox } from './secret-box.ts';
@@ -27,11 +27,6 @@ function totpAad(userId: UserId): string {
   return `totp:${userId}`;
 }
 
-/** `rate_counters` bucket holding the TOTP steps a user has already consumed (replay guard). */
-function replayBucket(userId: UserId): string {
-  return `totp-used:${userId}`;
-}
-
 function currentStep(now: Date): number {
   return Math.floor(now.getTime() / (TOTP_PERIOD_SECONDS * 1000));
 }
@@ -53,19 +48,20 @@ export function matchTotpStep(key: Uint8Array, code: string, now: Date): number 
 
 /**
  * Records `step` as used. Fails (returns false) if this step or a later one was already used,
- * so every code is accepted at most once even within its validity window. The primary key of
- * `rate_counters` makes concurrent submissions of the same code race-free.
+ * so every code is accepted at most once even within its validity window. A single conditional
+ * `UPDATE` of `user_totp.last_used_step` makes concurrent submissions of the same code race-free
+ * (the row lock serialises them; the second one no longer matches the condition).
  */
 async function consumeStep(db: Database, userId: UserId, step: number): Promise<boolean> {
-  const bucket = replayBucket(userId);
-  const windowStart = new Date(step * TOTP_PERIOD_SECONDS * 1000);
-  const later = await db
-    .select({ windowStart: rateCounters.windowStart })
-    .from(rateCounters)
-    .where(and(eq(rateCounters.bucket, bucket), gt(rateCounters.windowStart, windowStart)))
-    .limit(1);
-  if (later.length > 0) return false;
-  const [result] = await db.insert(rateCounters).ignore().values({ bucket, windowStart, hits: 1 });
+  const [result] = await db
+    .update(userTotp)
+    .set({ lastUsedStep: step })
+    .where(
+      and(
+        eq(userTotp.userId, userId),
+        or(isNull(userTotp.lastUsedStep), lt(userTotp.lastUsedStep, step)),
+      ),
+    );
   return result.affectedRows === 1;
 }
 
@@ -276,7 +272,6 @@ export async function resetTotp(db: Database, userId: UserId): Promise<void> {
   await db.transaction(async (tx) => {
     await tx.delete(userTotp).where(eq(userTotp.userId, userId));
     await tx.delete(userRecoveryCodes).where(eq(userRecoveryCodes.userId, userId));
-    await tx.delete(rateCounters).where(eq(rateCounters.bucket, replayBucket(userId)));
     await revokeAllSessionsForUser(tx, userId);
   });
 }

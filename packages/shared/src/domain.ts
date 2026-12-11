@@ -27,5 +27,7 @@ export const TOOL_CALL_OUTCOMES = [
   'upstream_error',
   'timeout',
   'not_executed',
+  /** The client cancelled the call (`notifications/cancelled` or a dropped connection). */
+  'cancelled',
 ] as const;
 export type ToolCallOutcome = (typeof TOOL_CALL_OUTCOMES)[number];
