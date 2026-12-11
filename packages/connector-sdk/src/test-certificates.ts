@@ -121,7 +121,8 @@ function buildCertificate(opts: {
 }): string {
   const now = Date.now();
   const serial = randomBytes(16);
-  serial[0]! &= 0x7f;
+  // Positive and minimally encoded: high bit clear, first byte non-zero.
+  serial[0] = (serial[0]! & 0x7f) | 0x40;
   const extensions: Buffer[] = [
     extension('2.5.29.19', true, opts.ca ? seq(bool(true)) : seq()),
     // keyUsage: CA = digitalSignature, keyCertSign, cRLSign; leaf = digitalSignature.

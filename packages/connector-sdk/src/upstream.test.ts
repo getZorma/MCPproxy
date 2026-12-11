@@ -77,6 +77,11 @@ describe('upstream TLS modes', () => {
       expect(res.status).toBe(200);
       expect(res.body).toBe('hello GET');
       expect(d.lastPeerCertificate()?.fingerprintSha256).toBe(certs.leaf.fingerprintSha256);
+      // Further connections may resume the TLS session; the observed certificate must stay.
+      await Promise.all(
+        [1, 2, 3].map(() => upstreamFetch(d, { url: `${base}/slow2`, method: 'GET' })),
+      );
+      expect(d.lastPeerCertificate()?.fingerprintSha256).toBe(certs.leaf.fingerprintSha256);
     });
     const other = createTestCertificates();
     await withDispatcher({ mode: 'custom_ca', caPem: other.ca.certPem }, async (d) => {

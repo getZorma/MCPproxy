@@ -325,7 +325,8 @@ export function createUpstreamDispatcher(
           );
           return;
         }
-        observed = described;
+        // A resumed TLS session may not expose the peer certificate; keep the last one seen.
+        if (described) observed = described;
       }
       callback(null, socket);
     });
@@ -340,7 +341,9 @@ export function createUpstreamDispatcher(
     tls,
     dispatcher: agent,
     lastPeerCertificate: () => observed,
-    close: () => agent.close(),
+    close: async () => {
+      if (!agent.closed && !agent.destroyed) await agent.close();
+    },
   };
 }
 
