@@ -25,7 +25,7 @@ export function ProbeResult({ view, showCapabilities = true, className }: ProbeR
         className={cn('text-sm', view.ok ? 'text-success' : 'text-danger')}
         data-testid="probe-summary"
       >
-        {view.message}
+        {view.ok ? view.message : 'The connection test failed.'}
       </p>
 
       {view.facts.length > 0 ? (

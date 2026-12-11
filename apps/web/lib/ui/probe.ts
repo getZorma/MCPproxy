@@ -82,7 +82,10 @@ export function toProbeView(result: ProbeResult): ProbeView {
     version: result.ok && result.version ? `Version ${result.version}` : 'Version read',
   };
 
-  const failureMessage = result.ok ? undefined : result.message;
+  // The certificate details get their own panel; do not repeat them in the row.
+  const failureMessage = result.ok
+    ? undefined
+    : result.message.replace(/\s*Presented certificate:[\s\S]*$/, '');
   const steps: ProbeStep[] = ORDER.map((id, index) => {
     const status = cells[index]!;
     const message =
@@ -99,7 +102,7 @@ export function toProbeView(result: ProbeResult): ProbeView {
 
   const view: ProbeView = {
     ok: result.ok,
-    message: result.message ?? (result.ok ? 'Connection test passed' : 'Connection test failed'),
+    message: failureMessage ?? result.message ?? 'Connection test passed',
     steps,
     tlsFailure: !result.ok && result.kind === 'tls',
     warnings,

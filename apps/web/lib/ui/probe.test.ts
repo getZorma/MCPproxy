@@ -52,7 +52,7 @@ describe('toProbeView', () => {
     const view = toProbeView({
       ok: false,
       kind: 'tls',
-      message: 'self-signed certificate',
+      message: 'self-signed certificate. Presented certificate: issuer "CN=pve", SHA-256 AB.',
       observedFingerprintSha256: FP,
       certificate: {
         fingerprintSha256: FP,
@@ -71,7 +71,7 @@ describe('toProbeView', () => {
       'skipped',
       'skipped',
     ]);
-    expect(view.steps[1]?.message).toBe('self-signed certificate');
+    expect(view.steps[1]?.message).toBe('self-signed certificate.');
     expect(view.certificate).toEqual({
       issuer: 'CN=pve',
       subject: 'CN=pve',

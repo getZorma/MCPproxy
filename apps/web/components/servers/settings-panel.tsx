@@ -20,6 +20,7 @@ import {
 } from '@/components/forms/connection-security-fieldset';
 import { SchemaForm } from '@/components/forms/schema-form';
 import { useReauthGate } from '@/components/reauth-gate';
+import { ClientOnly } from '@/components/ui/client-only';
 import { Section } from '@/components/ui/section';
 import type { ActionResult } from '@/lib/actions/action';
 import type { FieldSpec, FormPayload } from '@/lib/ui/schema-form';
@@ -218,7 +219,7 @@ function CredentialsSection({
       description="The new secret is tested against the server first. If the test fails, the current one stays in use."
     >
       <div className="space-y-4">
-        <p className="inline-flex items-center gap-2 text-sm">
+        <p className="flex items-center gap-2 text-sm">
           <KeyRound className="size-4 text-muted" aria-hidden />
           {server.secretSet ? (
             <>
@@ -302,8 +303,8 @@ function SecuritySection({ server }: Pick<SettingsPanelProps, 'server'>) {
 
   return (
     <Section
-      title="Connection security"
-      description="How the gateway verifies the certificate of this server."
+      title="TLS verification"
+      description="How the gateway verifies the certificate of this server. Changes take effect on the next request."
     >
       <div className="max-w-xl space-y-4">
         {observed && server.tls.mode !== 'pinned' ? (
@@ -327,15 +328,17 @@ function SecuritySection({ server }: Pick<SettingsPanelProps, 'server'>) {
             </p>
           </div>
         ) : null}
-        <ConnectionSecurityFieldset
-          value={tls}
-          onChange={(value) => {
-            setTls(value);
-            setErrors({});
-          }}
-          host={hostOf(typeof server.config.baseUrl === 'string' ? server.config.baseUrl : '')}
-          errors={errors}
-        />
+        <ClientOnly>
+          <ConnectionSecurityFieldset
+            value={tls}
+            onChange={(value) => {
+              setTls(value);
+              setErrors({});
+            }}
+            host={hostOf(typeof server.config.baseUrl === 'string' ? server.config.baseUrl : '')}
+            errors={errors}
+          />
+        </ClientOnly>
         {message ? (
           <Alert status={message.ok ? 'success' : 'danger'}>
             <Alert.Indicator />
