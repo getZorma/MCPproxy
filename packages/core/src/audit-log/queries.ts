@@ -1,0 +1,404 @@
+import { auditAdminEvents, auditToolCalls, type Database } from '@zorma/db';
+import {
+  Result,
+  type InstanceId,
+  type Risk,
+  type ToolCallOutcome,
+  type UserId,
+} from '@zorma/shared';
+import { and, count, desc, eq, gte, lt, or, type SQL } from 'drizzle-orm';
+import type { Actor } from '../actor.ts';
+import { csvRow } from './csv.ts';
+import {
+  clampLimit,
+  decodeCursor,
+  encodeCursor,
+  failure,
+  type AuditFailure,
+  type Page,
+  type PageRequest,
+} from './pagination.ts';
+
+export interface TimeRange {
+  /** Inclusive. */
+  from?: Date;
+  /** Exclusive. */
+  to?: Date;
+}
+
+export interface ToolCallFilter extends TimeRange {
+  userId?: UserId;
+  /** Exact username snapshot. */
+  username?: string;
+  instanceId?: InstanceId;
+  toolName?: string;
+  risk?: Risk;
+  decision?: 'allow' | 'deny';
+  outcome?: ToolCallOutcome;
+  requestId?: string;
+}
+
+/** Filter for non-admins: the user is fixed, so it cannot be widened to someone else. */
+export type OwnToolCallFilter = Omit<ToolCallFilter, 'userId' | 'username'>;
+
+export interface AdminEventFilter extends TimeRange {
+  actorUserId?: UserId;
+  actorUsername?: string;
+  /** Exact action, e.g. `grant.create`. */
+  action?: string;
+  targetType?: string;
+  targetId?: string;
+  requestId?: string;
+}
+
+export interface ToolCallRecord {
+  id: number;
+  ts: Date;
+  requestId: string;
+  userId: string | null;
+  username: string;
+  tokenId: string | null;
+  sourceIp: string | null;
+  clientName: string | null;
+  instanceId: string | null;
+  instanceSlug: string | null;
+  toolName: string | null;
+  risk: Risk | null;
+  decision: 'allow' | 'deny';
+  denyReason: string | null;
+  matchedGrantIds: string[];
+  argsRedacted: unknown;
+  /** Hex. */
+  argsSha256: string | null;
+  outcome: ToolCallOutcome;
+  upstreamStatus: number | null;
+  durationMs: number | null;
+  resultBytes: number | null;
+}
+
+export interface AdminEventRecord {
+  id: number;
+  ts: Date;
+  requestId: string;
+  actorUserId: string | null;
+  actorUsername: string;
+  sourceIp: string | null;
+  action: string;
+  targetType: string;
+  targetId: string | null;
+  targetLabel: string | null;
+  diff: unknown;
+}
+
+export const TOOL_CALL_CSV_COLUMNS = [
+  'id',
+  'ts',
+  'request_id',
+  'user_id',
+  'username',
+  'token_id',
+  'source_ip',
+  'client_name',
+  'instance_id',
+  'instance_slug',
+  'tool_name',
+  'risk',
+  'decision',
+  'deny_reason',
+  'matched_grant_ids',
+  'args_redacted',
+  'args_sha256',
+  'outcome',
+  'upstream_status',
+  'duration_ms',
+  'result_bytes',
+] as const;
+
+export const ADMIN_EVENT_CSV_COLUMNS = [
+  'id',
+  'ts',
+  'request_id',
+  'actor_user_id',
+  'actor_username',
+  'source_ip',
+  'action',
+  'target_type',
+  'target_id',
+  'target_label',
+  'diff',
+] as const;
+
+export interface ExportOptions {
+  /** Stop after this many rows (default: all matching rows). */
+  maxRows?: number;
+  /** Rows fetched per query (default 1000). */
+  batchSize?: number;
+}
+
+type Failure = Result<never, AuditFailure>;
+
+const notAdmin = (): Failure => failure('forbidden', 'Administrator access required');
+
+function isAdmin(actor: Actor): boolean {
+  return actor.kind === 'system' || actor.role === 'admin';
+}
+
+function toToolCallRecord(row: typeof auditToolCalls.$inferSelect): ToolCallRecord {
+  return {
+    ...row,
+    matchedGrantIds: row.matchedGrantIds ?? [],
+    argsSha256: row.argsSha256 ? row.argsSha256.toString('hex') : null,
+  };
+}
+
+function toolCallConditions(filter: ToolCallFilter): (SQL | undefined)[] {
+  const t = auditToolCalls;
+  return [
+    filter.userId ? eq(t.userId, filter.userId) : undefined,
+    filter.username !== undefined ? eq(t.username, filter.username) : undefined,
+    filter.instanceId ? eq(t.instanceId, filter.instanceId) : undefined,
+    filter.toolName !== undefined ? eq(t.toolName, filter.toolName) : undefined,
+    filter.risk ? eq(t.risk, filter.risk) : undefined,
+    filter.decision ? eq(t.decision, filter.decision) : undefined,
+    filter.outcome ? eq(t.outcome, filter.outcome) : undefined,
+    filter.requestId !== undefined ? eq(t.requestId, filter.requestId) : undefined,
+    filter.from ? gte(t.ts, filter.from) : undefined,
+    filter.to ? lt(t.ts, filter.to) : undefined,
+  ];
+}
+
+function adminEventConditions(filter: AdminEventFilter): (SQL | undefined)[] {
+  const t = auditAdminEvents;
+  return [
+    filter.actorUserId ? eq(t.actorUserId, filter.actorUserId) : undefined,
+    filter.actorUsername !== undefined ? eq(t.actorUsername, filter.actorUsername) : undefined,
+    filter.action !== undefined ? eq(t.action, filter.action) : undefined,
+    filter.targetType !== undefined ? eq(t.targetType, filter.targetType) : undefined,
+    filter.targetId !== undefined ? eq(t.targetId, filter.targetId) : undefined,
+    filter.requestId !== undefined ? eq(t.requestId, filter.requestId) : undefined,
+    filter.from ? gte(t.ts, filter.from) : undefined,
+    filter.to ? lt(t.ts, filter.to) : undefined,
+  ];
+}
+
+/** Read side of the audit log for the dashboard. Admin-only methods take an {@link Actor}. */
+export class AuditLogQueries {
+  readonly #db: Database;
+
+  constructor(db: Database) {
+    this.#db = db;
+  }
+
+  /** All tool calls matching `filter`, newest first. Admin only. */
+  async listToolCalls(
+    actor: Actor,
+    filter: ToolCallFilter,
+    page: PageRequest = {},
+  ): Promise<Result<Page<ToolCallRecord>, AuditFailure>> {
+    if (!isAdmin(actor)) return notAdmin();
+    return this.#pageToolCalls(filter, page);
+  }
+
+  /** The user's own tool calls, newest first. No admin role needed; the user id is fixed. */
+  async listOwnToolCalls(
+    userId: UserId,
+    filter: OwnToolCallFilter,
+    page: PageRequest = {},
+  ): Promise<Result<Page<ToolCallRecord>, AuditFailure>> {
+    // Spread order matters: a stray `userId`/`username` smuggled into `filter` must not win.
+    const { userId: _u, username: _n, ...safe } = filter as ToolCallFilter;
+    return this.#pageToolCalls({ ...safe, userId }, page);
+  }
+
+  async listAdminEvents(
+    actor: Actor,
+    filter: AdminEventFilter,
+    page: PageRequest = {},
+  ): Promise<Result<Page<AdminEventRecord>, AuditFailure>> {
+    if (!isAdmin(actor)) return notAdmin();
+    return this.#pageAdminEvents(filter, page);
+  }
+
+  /** Latest calls of one instance, newest first. `limit` is capped at 200. Admin only. */
+  async recentCallsForInstance(
+    actor: Actor,
+    instanceId: InstanceId,
+    limit = 20,
+  ): Promise<Result<ToolCallRecord[], AuditFailure>> {
+    if (!isAdmin(actor)) return notAdmin();
+    const rows = await this.#db
+      .select()
+      .from(auditToolCalls)
+      .where(eq(auditToolCalls.instanceId, instanceId))
+      .orderBy(desc(auditToolCalls.ts), desc(auditToolCalls.id))
+      .limit(clampLimit(limit, 20));
+    return Result.ok(rows.map(toToolCallRecord));
+  }
+
+  /** Number of calls (allowed and denied) to an instance at or after `since`. Admin only. */
+  async countCallsSince(
+    actor: Actor,
+    instanceId: InstanceId,
+    since: Date,
+  ): Promise<Result<number, AuditFailure>> {
+    if (!isAdmin(actor)) return notAdmin();
+    const [row] = await this.#db
+      .select({ n: count() })
+      .from(auditToolCalls)
+      .where(and(eq(auditToolCalls.instanceId, instanceId), gte(auditToolCalls.ts, since)));
+    return Result.ok(Number(row?.n ?? 0));
+  }
+
+  /**
+   * CSV of all matching tool calls (header first), newest first, read in keyset batches so
+   * memory stays flat. Admin only; the permission check happens before any row is read.
+   */
+  exportToolCallsCsv(
+    actor: Actor,
+    filter: ToolCallFilter,
+    options: ExportOptions = {},
+  ): Result<AsyncGenerator<string, void, void>, AuditFailure> {
+    if (!isAdmin(actor)) return notAdmin();
+    return Result.ok(
+      this.#csv(
+        TOOL_CALL_CSV_COLUMNS,
+        (page) => this.#pageToolCalls(filter, page),
+        (r: ToolCallRecord) => [
+          r.id,
+          r.ts,
+          r.requestId,
+          r.userId,
+          r.username,
+          r.tokenId,
+          r.sourceIp,
+          r.clientName,
+          r.instanceId,
+          r.instanceSlug,
+          r.toolName,
+          r.risk,
+          r.decision,
+          r.denyReason,
+          r.matchedGrantIds.join(' '),
+          r.argsRedacted === null || r.argsRedacted === undefined
+            ? null
+            : JSON.stringify(r.argsRedacted),
+          r.argsSha256,
+          r.outcome,
+          r.upstreamStatus,
+          r.durationMs,
+          r.resultBytes,
+        ],
+        options,
+      ),
+    );
+  }
+
+  exportAdminEventsCsv(
+    actor: Actor,
+    filter: AdminEventFilter,
+    options: ExportOptions = {},
+  ): Result<AsyncGenerator<string, void, void>, AuditFailure> {
+    if (!isAdmin(actor)) return notAdmin();
+    return Result.ok(
+      this.#csv(
+        ADMIN_EVENT_CSV_COLUMNS,
+        (page) => this.#pageAdminEvents(filter, page),
+        (r: AdminEventRecord) => [
+          r.id,
+          r.ts,
+          r.requestId,
+          r.actorUserId,
+          r.actorUsername,
+          r.sourceIp,
+          r.action,
+          r.targetType,
+          r.targetId,
+          r.targetLabel,
+          r.diff === null || r.diff === undefined ? null : JSON.stringify(r.diff),
+        ],
+        options,
+      ),
+    );
+  }
+
+  async *#csv<T>(
+    columns: readonly string[],
+    fetchPage: (page: PageRequest) => Promise<Result<Page<T>, AuditFailure>>,
+    cells: (record: T) => unknown[],
+    options: ExportOptions,
+  ): AsyncGenerator<string, void, void> {
+    const batchSize = clampLimit(options.batchSize, 1000);
+    let remaining = options.maxRows ?? Number.POSITIVE_INFINITY;
+    let cursor: string | null = null;
+    yield csvRow(columns);
+    while (remaining > 0) {
+      const result: Result<Page<T>, AuditFailure> = await fetchPage({
+        limit: Math.min(batchSize, remaining),
+        cursor,
+      });
+      if (!result.ok) throw new Error(result.error.message);
+      let chunk = '';
+      for (const item of result.value.items) chunk += csvRow(cells(item));
+      if (chunk !== '') yield chunk;
+      remaining -= result.value.items.length;
+      cursor = result.value.nextCursor;
+      if (cursor === null) return;
+    }
+  }
+
+  async #pageToolCalls(
+    filter: ToolCallFilter,
+    page: PageRequest,
+  ): Promise<Result<Page<ToolCallRecord>, AuditFailure>> {
+    const t = auditToolCalls;
+    return this.#keyset<typeof t.$inferSelect, ToolCallRecord>(
+      t,
+      toolCallConditions(filter),
+      page,
+      toToolCallRecord,
+      (limit, where) =>
+        this.#db.select().from(t).where(where).orderBy(desc(t.ts), desc(t.id)).limit(limit),
+    );
+  }
+
+  async #pageAdminEvents(
+    filter: AdminEventFilter,
+    page: PageRequest,
+  ): Promise<Result<Page<AdminEventRecord>, AuditFailure>> {
+    const t = auditAdminEvents;
+    return this.#keyset<typeof t.$inferSelect, AdminEventRecord>(
+      t,
+      adminEventConditions(filter),
+      page,
+      (row) => row,
+      (limit, where) =>
+        this.#db.select().from(t).where(where).orderBy(desc(t.ts), desc(t.id)).limit(limit),
+    );
+  }
+
+  /** Keyset pagination on `(ts, id)` descending: `ts < c OR (ts = c AND id < cid)`. */
+  async #keyset<Row extends { ts: Date; id: number }, Out>(
+    table: typeof auditToolCalls | typeof auditAdminEvents,
+    conditions: (SQL | undefined)[],
+    page: PageRequest,
+    map: (row: Row) => Out,
+    run: (limit: number, where: SQL | undefined) => PromiseLike<Row[]>,
+  ): Promise<Result<Page<Out>, AuditFailure>> {
+    const limit = clampLimit(page.limit);
+    const where = [...conditions];
+    if (page.cursor) {
+      const decoded = decodeCursor(page.cursor);
+      if (!decoded.ok) return decoded;
+      const ts = new Date(decoded.value.tsMs);
+      where.push(or(lt(table.ts, ts), and(eq(table.ts, ts), lt(table.id, decoded.value.id))));
+    }
+    const rows = await run(limit + 1, and(...where));
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const last = pageRows.at(-1);
+    return Result.ok({
+      items: pageRows.map(map),
+      nextCursor: hasMore && last ? encodeCursor({ tsMs: last.ts.getTime(), id: last.id }) : null,
+    });
+  }
+}
