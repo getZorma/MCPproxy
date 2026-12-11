@@ -1,133 +1,178 @@
-import type { SealedSecret, SecretBox } from '@zorma/auth';
+// Test helpers shared by the identity service tests. Not exported from the package.
 import {
-  defineConnector,
-  defineTool,
-  ok as okResult,
-  type ProbeResult,
-  type UpstreamTls,
-} from '@zorma/connector-sdk';
-import { z } from 'zod';
+  apiTokens,
+  connectorTools,
+  connectorTypes,
+  gatewayMeta,
+  grants,
+  groupMembers,
+  instances,
+  userGroups,
+  users,
+  type Database,
+} from '@zorma/db';
+import { Result, newId, type GroupId, type InstanceId, type UserId } from '@zorma/shared';
+import { eq } from 'drizzle-orm';
+import type { Actor } from './actor.ts';
+import type { AdminEvent } from './audit.ts';
+import { MemoryAuditSink } from './audit.ts';
+import type { PasswordHasher, SessionRevoker } from './users/ports.ts';
+import type { DbTransaction } from './users/support.ts';
 
-/** Reversible byte flip so stored test ciphertexts do not contain the plaintext. */
-function scramble(bytes: Buffer): Buffer {
-  return Buffer.from(bytes.map((b) => b ^ 0x5a));
-}
-
-/**
- * Test double for `SecretBox`: reversible, binds the AAD like the real one, and is not
- * encryption. Never use outside tests.
- */
-export class FakeSecretBox implements SecretBox {
-  readonly sealed: Array<{ aad: string; plaintext: string }> = [];
-
-  async seal(plaintext: Uint8Array, aad: string): Promise<SealedSecret> {
-    const text = Buffer.from(plaintext).toString('utf8');
-    this.sealed.push({ aad, plaintext: text });
-    return { keyId: 'test-key', ciphertext: scramble(Buffer.from(JSON.stringify({ aad, text }))) };
+export class FakeHasher implements PasswordHasher {
+  hash(password: string): Promise<string> {
+    return Promise.resolve(`fake$${password}`);
   }
-
-  async open(sealed: SealedSecret, aad: string): Promise<Buffer> {
-    const parsed = JSON.parse(scramble(sealed.ciphertext).toString('utf8')) as {
-      aad: string;
-      text: string;
-    };
-    if (parsed.aad !== aad) throw new Error('AAD mismatch');
-    return Buffer.from(parsed.text, 'utf8');
+  checkPolicy(password: string): Result<void, string> {
+    return password.length >= 8 ? Result.ok(undefined) : Result.err('Password is too short');
   }
 }
 
-export type FakeBehaviour = 'ok' | 'auth_fail' | 'throw' | 'hang' | 'tls_fail';
+export class FakeSessionRevoker implements SessionRevoker {
+  readonly revoked: UserId[] = [];
+  revokeAllForUser(_tx: DbTransaction, userId: UserId): Promise<void> {
+    this.revoked.push(userId);
+    return Promise.resolve();
+  }
+}
 
-/** A small connector with every kind of form field, for service tests. */
-export function createFakeConnector(type = 'fake') {
-  const state = {
-    behaviour: 'ok' as FakeBehaviour,
-    created: [] as Array<{ config: unknown; secrets: unknown; tls: UpstreamTls }>,
-    disposed: 0,
+/** Sink that is slow, widening the window in which concurrent transactions overlap. */
+export class SlowAuditSink extends MemoryAuditSink {
+  private readonly delayMs: number;
+  constructor(delayMs: number) {
+    super();
+    this.delayMs = delayMs;
+  }
+  override async recordAdminEvent(event: AdminEvent): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, this.delayMs));
+    await super.recordAdminEvent(event);
+  }
+}
+
+/** Sink that always fails, to prove that a failed audit write rolls the change back. */
+export class FailingAuditSink extends MemoryAuditSink {
+  override async recordAdminEvent(): Promise<void> {
+    throw new Error('audit store unavailable');
+  }
+}
+
+let counter = 0;
+
+export function actorFor(user: { id: UserId; username: string; role: 'admin' | 'user' }): Actor {
+  return {
+    kind: 'user',
+    userId: user.id,
+    username: user.username,
+    role: user.role,
+    ip: '127.0.0.1',
+    requestId: `req-${++counter}`,
   };
-
-  const connector = defineConnector({
-    type,
-    displayName: 'Fake system',
-    version: '1.0.0',
-    configSchema: z.object({
-      baseUrl: z.url().meta({
-        title: 'Base URL',
-        description: 'API origin',
-        placeholder: 'https://fake.example.test:8006',
-      }),
-      region: z.enum(['eu', 'us']).default('eu').meta({ title: 'Region' }),
-      retries: z.number().int().min(0).max(5).optional().meta({ title: 'Retries' }),
-      verbose: z.boolean().optional(),
-    }),
-    secretSchema: z.object({
-      token: z.string().min(8).meta({ title: 'Token', description: 'API token' }),
-    }),
-    async createClient(cfg, secrets, tls): Promise<{ secrets: { token: string } }> {
-      state.created.push({ config: cfg, secrets, tls });
-      return { secrets };
-    },
-    async disposeClient() {
-      state.disposed++;
-    },
-    async testConnection(client: { secrets: { token: string } }, signal): Promise<ProbeResult> {
-      switch (state.behaviour) {
-        case 'ok':
-          return { ok: true, version: '9.9' };
-        case 'auth_fail':
-          // A careless connector that echoes the secret in its message.
-          return { ok: false, kind: 'auth', message: `Rejected token ${client.secrets.token}` };
-        case 'tls_fail':
-          return {
-            ok: false,
-            kind: 'tls',
-            message: 'Untrusted certificate',
-            observedFingerprintSha256: 'ab'.repeat(32),
-          };
-        case 'throw':
-          throw new Error(`boom with ${client.secrets.token}`);
-        case 'hang':
-          await new Promise<never>((_, reject) => {
-            signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
-          });
-          throw new Error('unreachable');
-      }
-    },
-    tools: [
-      defineTool({
-        name: 'fake_list',
-        title: 'List things',
-        description: 'Lists things',
-        risk: 'read',
-        input: z.object({}),
-        handler: async () => okResult('ok'),
-      }),
-      defineTool({
-        name: 'fake_restart',
-        title: 'Restart thing',
-        description: 'Restarts a thing',
-        risk: 'write',
-        input: z.object({}),
-        handler: async () => okResult('ok'),
-      }),
-      defineTool({
-        name: 'fake_delete',
-        title: 'Delete thing',
-        description: 'Deletes a thing',
-        risk: 'destructive',
-        input: z.object({}),
-        handler: async () => okResult('ok'),
-      }),
-      defineTool({
-        name: 'fake_purge',
-        title: 'Purge things',
-        description: 'Purges everything',
-        risk: 'destructive',
-        input: z.object({}),
-        handler: async () => okResult('ok'),
-      }),
-    ],
-  });
-
-  return { connector, state };
 }
+
+export async function seedUser(
+  db: Database,
+  input: {
+    username: string;
+    role?: 'admin' | 'user';
+    kind?: 'human' | 'service';
+    status?: 'active' | 'disabled';
+    password?: boolean;
+  },
+) {
+  const id = newId<UserId>();
+  const kind = input.kind ?? 'human';
+  const role = input.role ?? 'user';
+  await db.insert(users).values({
+    id,
+    username: input.username,
+    role,
+    kind,
+    status: input.status ?? 'active',
+    passwordHash: kind === 'human' && input.password !== false ? 'fake$password' : null,
+  });
+  return { id, username: input.username, role };
+}
+
+export async function seedAdmin(db: Database, username = 'root') {
+  const user = await seedUser(db, { username, role: 'admin' });
+  return { user, actor: actorFor(user) };
+}
+
+export async function seedGroup(db: Database, name: string) {
+  const id = newId<GroupId>();
+  await db.insert(userGroups).values({ id, name });
+  return id;
+}
+
+export async function addMember(db: Database, groupId: GroupId, userId: UserId) {
+  await db.insert(groupMembers).values({ groupId, userId });
+}
+
+export const TOOLS = [
+  { name: 'pve_node_list', risk: 'read' },
+  { name: 'pve_vm_list', risk: 'read' },
+  { name: 'pve_task_status', risk: 'read' },
+  { name: 'pve_vm_start', risk: 'write' },
+  { name: 'pve_vm_stop', risk: 'write' },
+  { name: 'pve_vm_delete', risk: 'destructive' },
+] as const;
+
+/** Connector catalogue: `proxmox` (with one removed tool) and a second connector `other`. */
+export async function seedCatalogue(db: Database) {
+  await db.insert(connectorTypes).values([
+    { id: 'proxmox', displayName: 'Proxmox VE', version: '0.1.0' },
+    { id: 'other', displayName: 'Other', version: '0.1.0' },
+  ]);
+  await db.insert(connectorTools).values([
+    ...TOOLS.map((t) => ({
+      connectorTypeId: 'proxmox',
+      name: t.name,
+      title: t.name,
+      risk: t.risk,
+    })),
+    {
+      connectorTypeId: 'proxmox',
+      name: 'pve_removed',
+      title: 'removed',
+      risk: 'read' as const,
+      removedAt: new Date(),
+    },
+    { connectorTypeId: 'other', name: 'other_tool', title: 'other', risk: 'read' as const },
+  ]);
+}
+
+export async function seedInstance(
+  db: Database,
+  slug: string,
+  options: { connector?: string; deleted?: boolean } = {},
+) {
+  const id = newId<InstanceId>();
+  await db.insert(instances).values({
+    id,
+    slug,
+    connectorTypeId: options.connector ?? 'proxmox',
+    displayName: slug,
+    config: { baseUrl: 'https://pve.example.com:8006' },
+    secretsCiphertext: Buffer.from('ciphertext'),
+    secretsKeyId: 'k1',
+    deletedAt: options.deleted ? new Date() : null,
+  });
+  return id;
+}
+
+export async function policyEpoch(db: Database): Promise<number> {
+  const [row] = await db.select().from(gatewayMeta).where(eq(gatewayMeta.id, 1));
+  return row!.policyEpoch;
+}
+
+/** Empties users, groups, grants, tokens and instances between tests; the catalogue stays. */
+export async function resetIdentity(db: Database) {
+  await db.delete(grants);
+  await db.delete(instances);
+  await db.delete(groupMembers);
+  await db.delete(userGroups);
+  await db.delete(apiTokens);
+  await db.delete(users);
+}
+
+export * from './testing-instances.ts';
