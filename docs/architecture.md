@@ -1,0 +1,139 @@
+# Architecture and binding decisions
+
+This document is the shared contract for everyone working on this repository. If code and this document disagree, fix one of them in the same change.
+
+## What this is
+
+A self-hosted MCP gateway with a web dashboard. An admin creates MCP server *instances* from *connector types* (first connector: Proxmox VE) by entering a base URL and an API token. Every instance gets its own endpoint `/mcp/<slug>`. Users and groups receive grants per instance; the gateway filters `tools/list` and re-authorizes every `tools/call`.
+
+## Decisions (do not reopen without the owner)
+
+| Topic | Decision |
+|---|---|
+| Framework | One Next.js app (App Router, Node runtime, `output: 'standalone'`) serves the dashboard and `/mcp/[slug]`. |
+| Database | MySQL 8.4 LTS only. No MariaDB, no SQLite, no PostgreSQL. Drizzle ORM + `mysql2`. |
+| MCP auth | Per-user personal access token in `Authorization: Bearer`. No OAuth in v1. The URL is never a credential. |
+| MCP transport | Stateless, `POST` only (JSON or request-scoped SSE). `GET`/`DELETE` return 405. No sessions. |
+| Endpoint | `/mcp/<slug>`; the slug is readable, immutable and never reused. UUID internally. |
+| Roles | `admin` and `user`. The admin role grants dashboard administration only, never MCP access. An admin account may hold tokens and grants like any user, but only through explicit, audited grants (including self-grants). |
+| Permissions | Default deny, allow-only. Effective rights = union of the user's direct grants and the grants of all their groups. A grant is exactly one of: whole instance, up to a risk level (`read` < `write` < `destructive`), or one named tool. Caps always win: per-instance `max_risk`, per-instance tool switch, per-token `max_risk` and instance allow-list. |
+| Risk default | A tool without a declared risk is treated as `destructive`. |
+| Two-factor | TOTP is mandatory for every account, with 10 recovery codes. Sensitive actions need re-authentication (password + TOTP, valid 5 minutes). |
+| Deployment | Internet-facing behind a reverse proxy the operator runs. The project ships no proxy configuration, only requirements. One public host: dashboard at `/`, endpoints at `/mcp/*`. |
+| Upstream TLS | Per-instance `tls_mode`: `system` (default), `custom_ca`, `pinned`, `insecure`. `insecure` disables chain, hostname and expiry checks for gateway → backend only. Plain `http://` upstreams are refused. Never set `NODE_TLS_REJECT_UNAUTHORIZED`. |
+| Dashboard mutations | Server Actions calling services. No public REST API in v1. All logic lives in services, never in actions or pages. |
+| Secrets | Upstream secrets are encrypted with AES-256-GCM, key from `MASTER_KEY_FILE`, never returned to the client. Tokens and sessions are stored as SHA-256 hashes. |
+| Replicas | v1 is specified for a single app replica. |
+
+## HTTP behaviour of `/mcp/<slug>`
+
+1. Edge checks: `Host` must match `PUBLIC_BASE_URL`; an `Origin` header not listed in `MCP_ALLOWED_ORIGINS` is rejected with 403; body at most 1 MiB.
+2. Authenticate the bearer token **before** looking at the slug. Every token failure (missing, malformed, unknown, expired, revoked, disabled user) returns the same `401` with `WWW-Authenticate: Bearer error="invalid_token"`.
+3. Unknown slug, disabled or deleted instance, token not allowed for the instance, and "no grant at all" return the same `404`.
+4. `tools/list` returns only tools the caller may use. `tools/call` on a tool that is unknown or not permitted returns the same protocol error (`-32602`, "Unknown tool").
+5. Validation and upstream failures are tool results with `isError: true`.
+6. Every `tools/call` is written to the audit log, allowed or denied.
+
+Authorization order for one tool: token valid → instance enabled → token instance allow-list → tool exists → tool enabled on instance → instance `max_risk` → token `max_risk` → at least one matching, unexpired grant.
+
+Cache invalidation: every policy-relevant write (grant, group membership, user status or role, token status, tool override) increments `gateway_meta.policy_epoch` in the same transaction; config or secret changes increment `instances.revision`. The MCP request reads both values in its single authentication query, in autocommit, so revocation is effective on the next request.
+
+## Repository layout
+
+```
+apps/web/                 Next.js app (only deployable)
+  app/(setup) (auth) (app)/...   dashboard
+  app/mcp/[slug]/route.ts        thin adapter → @zorma/gateway
+  app/api/health/{live,ready}/route.ts
+  lib/                           action wrapper, session helpers, UI helpers
+packages/
+  shared/            zod schemas and types shared everywhere (Risk, ids, Result, DTOs)
+  connector-sdk/     defineConnector, tool and context types, test helpers
+  connectors/proxmox/
+  db/                Drizzle schema (mysql-core), migrations, migrate script, pool
+  auth/              password hashing, TOTP, sessions, token format, SecretBox, policy resolver
+  core/              services (instances, users, groups, grants, tokens, audit, settings) and their interfaces
+  gateway/           framework-free MCP request handling: handleMcpRequest(req, slug) → Response
+  jobs/              in-process scheduler (health checks, purges, last-used flush)
+docker/              Dockerfile, entrypoint
+compose.yaml         MySQL for development and tests
+```
+
+Package names are `@zorma/<folder>`. Dependency direction: `shared` ← `connector-sdk` ← `connectors/*`; `shared` ← `db` ← `auth` ← `core` ← `gateway` ← `apps/web`. Only `gateway` imports the MCP SDK. Only `db` imports `mysql2`.
+
+Process-wide singletons (pool, runtime registry, caches, scheduler flag) live on one `globalThis[Symbol.for('zorma.runtime')]` object, because Next.js may evaluate a module more than once.
+
+## Connector contract
+
+```ts
+export type Risk = 'read' | 'write' | 'destructive';
+
+export interface ToolDefinition<C, I extends z.ZodType = z.ZodType> {
+  name: string;            // stable; grants reference it. Never rename.
+  title: string;
+  description: string;
+  risk: Risk;
+  input: I;                // zod → JSON Schema
+  handler(args: z.infer<I>, ctx: ToolContext<C>): Promise<ToolResult>;
+}
+
+export interface ToolContext<C> {
+  client: C;                                  // built from this instance's config + secrets
+  instance: { id: string; slug: string };
+  principal: { id: string; label: string };   // for audit only; connectors never authorize
+  signal: AbortSignal;
+  progress(p: { progress: number; total?: number; message?: string }): void;
+  log: Logger;
+}
+
+export interface ConnectorDefinition<Cfg extends z.ZodObject, Sec extends z.ZodObject, C> {
+  type: string; displayName: string; version: string;
+  configSchema: Cfg;       // non-secret; rendered as the dashboard form via .meta()
+  secretSchema: Sec;       // encrypted; write-only in the dashboard
+  createClient(cfg: z.infer<Cfg>, secrets: z.infer<Sec>, tls: UpstreamTls): Promise<C>;
+  disposeClient?(c: C): Promise<void>;
+  testConnection(c: C, signal: AbortSignal): Promise<ProbeResult>;
+  tools: ToolDefinition<C, any>[];
+}
+```
+
+`UpstreamTls` (`{ mode, caPem?, fingerprintSha256? }`) is a gateway-level setting passed to the connector, not part of the connector's own config schema. Connectors are compiled in; there is no runtime plugin loading.
+
+## Proxmox connector
+
+Authentication header `Authorization: PVEAPIToken=<user@realm!name>=<secret>`. Tool names follow `pve_<object>_<verb>`; QEMU and LXC are merged into `guest` tools that resolve node and type from the `vmid`. Long-running operations wait up to about 20 seconds for the task and otherwise return the UPID; `pve_task_status` polls. Destructive tools use a two-step confirmation (preview + short-lived confirmation token). Not exposed: guest agent exec/file access, consoles, `/access/*`, node power, storage/Ceph/cluster configuration.
+
+## Database
+
+MySQL 8.4, InnoDB, `utf8mb4`. Ids are UUIDv7 generated in the application and stored as `BINARY(16)`; audit tables use `BIGINT UNSIGNED AUTO_INCREMENT`. Timestamps are `DATETIME(3)` in UTC. Slugs, tool names, connector ids and token ids use `ascii_bin`; usernames and group names use `utf8mb4_0900_as_ci`. `groups` is a reserved word, so the table is `user_groups`.
+
+Every connection sets `time_zone='+00:00'`, a strict `sql_mode` and `transaction_isolation='READ-COMMITTED'`.
+
+Tables: `connector_types`, `connector_tools`, `users`, `user_totp`, `user_recovery_codes`, `user_invites`, `user_groups`, `group_members`, `instances`, `instance_tool_overrides`, `grants`, `api_tokens`, `api_token_instances`, `sessions`, `audit_tool_calls`, `audit_admin_events`, `settings`, `gateway_meta`, `rate_counters`. The Drizzle schema in `packages/db` is authoritative for columns.
+
+Rules that are easy to get wrong:
+
+- `grants` has two stored generated columns, `subject_id` (`COALESCE(user_id, group_id)`) and `scope_key` (`t:<tool>`, `r:<risk>` or `*`), with a unique key on `(instance_id, subject_id, scope_key)`. MySQL forbids cascading foreign keys on columns used by CHECK constraints or generated columns, so services delete a user's or group's grants explicitly before deleting the user or group.
+- Instance rows are never hard-deleted; soft delete wipes the secrets and keeps the slug reserved.
+- Audit rows have no foreign keys and keep a snapshot of username and slug.
+- MySQL has no transactional DDL: one logical change per migration, forward-only, generated SQL committed. Never use `drizzle-kit push`.
+- No `RETURNING`; use the application-generated id.
+
+## Configuration (environment)
+
+| Variable | Meaning |
+|---|---|
+| `DATABASE_URL` | `mysql://user:pass@host:port/db` |
+| `PUBLIC_BASE_URL` | Required. Public origin, e.g. `https://mcp.example.com`. All absolute URLs and cookie flags derive from it, never from request headers. |
+| `MASTER_KEY_FILE` | Path to the 32-byte key for upstream secrets. |
+| `TRUSTED_PROXY_HOPS` | Number of trusted proxies in front of the app (default 1). The client IP is the Nth entry from the right of `X-Forwarded-For`. |
+| `MCP_ALLOWED_ORIGINS` | Comma-separated browser origins allowed to call `/mcp/*` (default empty). |
+| `ADMIN_ALLOWED_CIDRS` | Optional allow-list for the dashboard. |
+
+## Conventions
+
+- pnpm workspace, Node 26, TypeScript strict, ESM. Exact dependency versions (no `^`).
+- Tests with Vitest. Tests that need MySQL read `TEST_DATABASE_URL` and create their own schema; `pnpm db:up` starts the development database.
+- `pnpm lint`, `pnpm typecheck`, `pnpm test` and `pnpm build` must pass before a change is merged.
+- Commit messages follow Conventional Commits and describe the change only. No tool or assistant attribution of any kind in commit messages, pull request texts or code comments.
+- Never log secrets, tokens or `Authorization` headers. Never commit real hostnames, tokens or keys; the repository is public.
