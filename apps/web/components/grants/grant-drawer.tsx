@@ -153,7 +153,7 @@ function GrantForm({
                 setScope({ kind: 'risk', risk: scope.kind === 'risk' ? scope.risk : 'read' });
               else setScope({ kind: 'tools', tools: scope.kind === 'tools' ? scope.tools : [] });
             }}
-            className="gap-3"
+            className="gap-2"
           >
             <Label>Scope</Label>
             {SCOPE_KINDS.map((option) => (
@@ -361,7 +361,7 @@ function ToolChecklist({
       </div>
 
       <div
-        className="max-h-80 overflow-y-auto rounded-lg border border-border"
+        className="max-h-80 shrink-0 overflow-y-auto rounded-lg border border-border"
         tabIndex={0}
         role="region"
         aria-label="Tools"

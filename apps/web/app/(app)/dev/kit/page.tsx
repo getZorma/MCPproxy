@@ -97,6 +97,7 @@ export default async function KitPage({ searchParams }: { searchParams: Promise<
                   <Button size="sm">Add grant</Button>
                 </>
               }
+              as="h2"
               className="pb-0"
             />
           </Panel>

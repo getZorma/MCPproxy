@@ -1,6 +1,16 @@
 'use client';
 
-import { Alert, Button, FieldError, Form, Input, Label, Switch, TextField } from '@heroui/react';
+import {
+  Alert,
+  Button,
+  Description,
+  FieldError,
+  Form,
+  Input,
+  Label,
+  Switch,
+  TextField,
+} from '@heroui/react';
 import { inputVariants } from '@heroui/styles';
 import { Check, KeyRound } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
@@ -176,13 +186,13 @@ function FieldControl({
   if (field.kind === 'boolean') {
     return (
       <Switch isSelected={value === true} onChange={onChange} name={field.name}>
-        <Switch.Control>
-          <Switch.Thumb />
-        </Switch.Control>
         <Switch.Content>
-          <Label>{field.label}</Label>
-          {field.description ? <p className="text-xs text-muted">{field.description}</p> : null}
+          <Switch.Control>
+            <Switch.Thumb />
+          </Switch.Control>
+          {field.label}
         </Switch.Content>
+        {field.description ? <Description>{field.description}</Description> : null}
       </Switch>
     );
   }

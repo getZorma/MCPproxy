@@ -10,6 +10,8 @@ export interface PageHeaderProps {
   eyebrow?: ReactNode;
   /** Primary and secondary actions, right-aligned on wide screens. */
   actions?: ReactNode;
+  /** Heading element. Use `h2` when the page already has its own `h1`. */
+  as?: 'h1' | 'h2';
   className?: string;
 }
 
@@ -20,6 +22,7 @@ export function PageHeader({
   badge,
   eyebrow,
   actions,
+  as: Heading = 'h1',
   className,
 }: PageHeaderProps) {
   return (
@@ -32,7 +35,9 @@ export function PageHeader({
       <div className="min-w-0 space-y-1">
         {eyebrow ? <div className="text-sm text-muted">{eyebrow}</div> : null}
         <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-xl font-semibold tracking-tight text-foreground">{title}</h1>
+          <Heading className="text-xl font-semibold tracking-tight text-foreground">
+            {title}
+          </Heading>
           {badge}
         </div>
         {description ? <p className="max-w-prose text-sm text-muted">{description}</p> : null}
