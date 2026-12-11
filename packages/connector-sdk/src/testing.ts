@@ -1,3 +1,4 @@
+export * from './test-certificates.ts';
 import { noopLogger } from './logger.ts';
 import type { ToolContext, ToolProgress } from './types.ts';
 
