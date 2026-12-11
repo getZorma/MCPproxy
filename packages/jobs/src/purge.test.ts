@@ -218,15 +218,13 @@ describe.skipIf(!hasTestDatabase())('purges (MySQL)', () => {
     });
 
     it('works in batches', async () => {
-      await t.db
-        .insert(rateCounters)
-        .values(
-          Array.from({ length: 7 }, (_, i) => ({
-            bucket: `b${i}`,
-            windowStart: daysAgo(5),
-            hits: 1,
-          })),
-        );
+      await t.db.insert(rateCounters).values(
+        Array.from({ length: 7 }, (_, i) => ({
+          bucket: `b${i}`,
+          windowStart: daysAgo(5),
+          hits: 1,
+        })),
+      );
       const result = await purgeExpired(t.db, { now, batchSize: 3, pauseMs: 0 });
       expect(result.rateCounters).toEqual({ deleted: 7, batches: 3 });
     });
