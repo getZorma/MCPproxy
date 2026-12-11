@@ -1,3 +1,4 @@
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'drizzle-orm';
 import { migrate } from 'drizzle-orm/mysql2/migrator';
@@ -5,7 +6,8 @@ import mysql from 'mysql2/promise';
 import { createDb } from './client.ts';
 import { poolOptions, SESSION_INIT_SQL } from './pool.ts';
 
-export const MIGRATIONS_FOLDER = fileURLToPath(new URL('../drizzle', import.meta.url));
+// Resolved at runtime (not `new URL(..., import.meta.url)`, which bundlers treat as an asset).
+export const MIGRATIONS_FOLDER = join(dirname(fileURLToPath(import.meta.url)), '..', 'drizzle');
 
 const LOCK_NAME = 'zorma_migrate';
 const LOCK_TIMEOUT_SECONDS = 60;

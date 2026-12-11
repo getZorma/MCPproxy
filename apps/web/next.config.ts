@@ -1,0 +1,32 @@
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import type { NextConfig } from 'next';
+
+// One .env at the repository root serves the app, the migrate script and the tests. Variables
+// already set in the environment take precedence. Production gets its environment from the
+// container, not from this file.
+const rootEnv = fileURLToPath(new URL('../../.env', import.meta.url));
+if (existsSync(rootEnv)) process.loadEnvFile(rootEnv);
+
+const nextConfig: NextConfig = {
+  output: 'standalone',
+  // Trace workspace packages from the monorepo root so the standalone output is complete.
+  outputFileTracingRoot: fileURLToPath(new URL('../..', import.meta.url)),
+  // Workspace packages ship TypeScript sources.
+  transpilePackages: [
+    '@zorma/auth',
+    '@zorma/connector-proxmox',
+    '@zorma/connector-sdk',
+    '@zorma/core',
+    '@zorma/db',
+    '@zorma/gateway',
+    '@zorma/jobs',
+    '@zorma/shared',
+  ],
+  serverExternalPackages: ['mysql2'],
+  // Compression is left to the reverse proxy; it would also buffer SSE responses.
+  compress: false,
+  poweredByHeader: false,
+};
+
+export default nextConfig;

@@ -1,0 +1,6 @@
+/* Tailwind CSS v4 must come first, HeroUI v3 styles after it. */
+@import 'tailwindcss';
+@import '@heroui/styles';
+
+/* Let Tailwind's `dark:` variant follow the theme class set by next-themes. */
+@custom-variant dark (&:where(.dark, .dark *));
