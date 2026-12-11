@@ -321,7 +321,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       else signal.addEventListener('abort', aborted, { once: true });
     });
     try {
-      const running = tool.handler(parsed.data, {
+      const pending = tool.handler(parsed.data, {
         client: lease.client,
         instance: { id: rc.instance.id, slug: rc.instance.slug },
         principal: { id: rc.principal.userId, label: rc.principal.username },
@@ -329,8 +329,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
         progress,
         log: log.child({ requestId: rc.requestId, instanceId: rc.instance.id, tool: tool.name }),
       });
-      running.catch(() => {}); // the abort race may settle first
-      const result = await Promise.race([running, abortPromise]);
+      pending.catch(() => {}); // the abort race may settle first
+      const result = await Promise.race([pending, abortPromise]);
       if (!isToolResult(result)) {
         log.error('tool returned a malformed result', { requestId: rc.requestId, tool: tool.name });
         return await finish(errorResult('The tool returned an invalid result.'), 'tool_error');
