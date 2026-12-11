@@ -263,15 +263,18 @@ export function createGrantService(deps: GrantServiceDeps) {
   const now = deps.now ?? (() => new Date());
 
   /** Called inside the transaction: if the sink fails, the change rolls back with it. */
-  function record(actor: Actor, action: string, id: GrantId, label: string, diff: unknown) {
-    return audit.recordAdminEvent({
-      actor,
-      action,
-      targetType: 'grant',
-      targetId: id,
-      targetLabel: label,
-      diff,
-    });
+  function record(
+    tx: DbTransaction,
+    actor: Actor,
+    action: string,
+    id: GrantId,
+    label: string,
+    diff: unknown,
+  ) {
+    return audit.recordAdminEvent(
+      { actor, action, targetType: 'grant', targetId: id, targetLabel: label, diff },
+      tx,
+    );
   }
 
   async function subjectName(
@@ -420,7 +423,7 @@ export function createGrantService(deps: GrantServiceDeps) {
             : created
               ? 'grant.create'
               : 'grant.update_expiry';
-          await record(actor, action, grantId!, label, {
+          await record(tx, actor, action, grantId!, label, {
             before: created ? null : { expiresAt: before ?? null },
             after: {
               instance: ctx.slug,
@@ -456,6 +459,7 @@ export function createGrantService(deps: GrantServiceDeps) {
         await bumpPolicyEpoch(tx);
         const who = dto?.subject.kind === 'user' ? dto.subject.username : dto?.subject.name;
         await record(
+          tx,
           actor,
           'grant.delete',
           id,

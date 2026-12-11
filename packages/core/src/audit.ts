@@ -7,6 +7,7 @@ import type {
   ToolCallOutcome,
   UserId,
 } from '@zorma/shared';
+import type { Database } from '@zorma/db';
 import type { Actor } from './actor.ts';
 
 /** One `tools/call`, allowed or denied. Maps to `audit_tool_calls`. */
@@ -45,9 +46,24 @@ export interface AdminEvent {
   diff: unknown;
 }
 
+/**
+ * Where an admin event is written: the caller's open transaction (any Drizzle transaction is
+ * structurally a `Database` for `insert`).
+ */
+export type AuditExecutor = Pick<Database, 'insert'>;
+
 export interface AuditSink {
+  /**
+   * Records one `tools/call`. Never throws: the audit log must not take the gateway down.
+   */
   recordToolCall(event: ToolCallEvent): Promise<void>;
-  recordAdminEvent(event: AdminEvent): Promise<void>;
+  /**
+   * Records one dashboard mutation. Services pass their open transaction as `tx`, so the event
+   * commits or rolls back together with the change and needs no second pool connection. Throws
+   * when the event cannot be written, which rolls the caller's change back: an admin change
+   * without its audit row must not commit.
+   */
+  recordAdminEvent(event: AdminEvent, tx?: AuditExecutor): Promise<void>;
 }
 
 /** In-memory sink for tests. */
@@ -59,7 +75,7 @@ export class MemoryAuditSink implements AuditSink {
     this.toolCalls.push(event);
   }
 
-  async recordAdminEvent(event: AdminEvent): Promise<void> {
+  async recordAdminEvent(event: AdminEvent, _tx?: AuditExecutor): Promise<void> {
     this.adminEvents.push(event);
   }
 }
