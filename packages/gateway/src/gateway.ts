@@ -86,6 +86,15 @@ export function createGateway(deps: GatewayDeps): Gateway {
       ...(deps.config?.clientIdleMs !== undefined && { idleMs: deps.config.clientIdleMs }),
     });
 
+  /**
+   * Running tool calls by token, instance and JSON-RPC id. A 2025-era client cancels with a
+   * separate `notifications/cancelled` POST, which stateless serving hands to a fresh server
+   * instance; this map lets that request reach the call it refers to (same token only).
+   */
+  const running = new Map<string, AbortController>();
+  const callKey = (tokenId: string, instanceId: string, id: unknown) =>
+    `${tokenId}\u0000${instanceId}\u0000${JSON.stringify(id)}`;
+
   const mcp = createMcpHandler((ctx) => buildServer(contextOf(ctx)), {
     // Stateless 2025-era serving next to the 2026-07-28 per-request path; no sessions.
     legacy: 'stateless',
@@ -275,7 +284,15 @@ export function createGateway(deps: GatewayDeps): Gateway {
       () => timeout.abort(new DOMException('tool timeout', 'TimeoutError')),
       toolTimeoutMs,
     );
-    const signal = AbortSignal.any([ctx.mcpReq.signal, rc.req.signal, timeout.signal]);
+    const cancel = new AbortController();
+    const key = callKey(rc.principal.tokenId, rc.instance.id, ctx.mcpReq.id);
+    if (!running.has(key)) running.set(key, cancel);
+    const signal = AbortSignal.any([
+      ctx.mcpReq.signal,
+      rc.req.signal,
+      cancel.signal,
+      timeout.signal,
+    ]);
     const progressToken = ctx.mcpReq._meta?.progressToken;
     let lastProgress = -Infinity;
     let done = false;
@@ -335,6 +352,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     } finally {
       done = true;
       clearTimeout(timer);
+      if (running.get(key) === cancel) running.delete(key);
       if (aborted) signal.removeEventListener('abort', aborted);
       lease.release();
     }
@@ -450,6 +468,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
     const policy = await deps.policyEngine.forInstance(principal, instance.id);
     if (!policy) return denyEarly('no_grant', instance);
 
+    const cancelled = cancelledRequestId(message);
+    if (cancelled !== undefined) {
+      running
+        .get(callKey(principal.tokenId, instance.id, cancelled))
+        ?.abort(new DOMException('cancelled by client', 'AbortError'));
+    }
+
     const rc: RequestContext = { requestId, req, ip, principal, instance, connector, policy };
     return mcp.fetch(req, {
       authInfo: {
@@ -499,6 +524,14 @@ function toolCallInfo(message: unknown): ToolCallInfo | null {
     name: typeof params.name === 'string' ? params.name.slice(0, MAX_TOOL_NAME_LENGTH) : null,
     args: params.arguments ?? {},
   };
+}
+
+/** `params.requestId` of a `notifications/cancelled` message. */
+function cancelledRequestId(message: object): unknown {
+  const m = message as { method?: unknown; params?: { requestId?: unknown } };
+  if (m.method !== 'notifications/cancelled') return undefined;
+  const id = m.params?.requestId;
+  return typeof id === 'string' || typeof id === 'number' ? id : undefined;
 }
 
 function errorResult(text: string): CallToolResult {
