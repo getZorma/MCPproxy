@@ -1,0 +1,1 @@
+ALTER TABLE `instances` ADD `secrets_rotated_at` datetime(3);
