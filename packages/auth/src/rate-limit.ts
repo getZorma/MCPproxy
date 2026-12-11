@@ -1,0 +1,222 @@
+import { rateCounters, type Database } from '@zorma/db';
+import { getRuntime, riskWithin, type ApiTokenId, type Risk } from '@zorma/shared';
+import { and, eq, lt, sql } from 'drizzle-orm';
+import { MINUTE, systemClock, type Clock } from './clock.ts';
+
+declare module '@zorma/shared' {
+  interface ZormaRuntime {
+    callRateLimiter?: CallRateLimiter;
+  }
+}
+
+export interface RateDecision {
+  allowed: boolean;
+  /** Hits counted in the current window, including this one. */
+  hits: number;
+  /** When the caller may retry; 0 when allowed. */
+  retryAfterMs: number;
+}
+
+export interface FixedWindow {
+  limit: number;
+  windowMs: number;
+}
+
+/**
+ * Fixed-window counters in `rate_counters` (survive restarts). Bucket names are ASCII, at most
+ * 191 characters, and should carry a prefix, e.g. `auth-fail:ip:<ip>`.
+ */
+export interface DbRateLimiter {
+  /** Counts one hit and reports whether the bucket is still within its limit. */
+  hit(bucket: string, window: FixedWindow): Promise<RateDecision>;
+  /** Reports the bucket state without counting. */
+  peek(bucket: string, window: FixedWindow): Promise<RateDecision>;
+  /** Clears the current window of a bucket (e.g. after a successful login). */
+  reset(bucket: string, window: FixedWindow): Promise<void>;
+}
+
+function windowStart(now: Date, windowMs: number): Date {
+  return new Date(Math.floor(now.getTime() / windowMs) * windowMs);
+}
+
+function decide(hits: number, start: Date, window: FixedWindow, now: Date): RateDecision {
+  const allowed = hits <= window.limit;
+  return {
+    allowed,
+    hits,
+    retryAfterMs: allowed ? 0 : start.getTime() + window.windowMs - now.getTime(),
+  };
+}
+
+function checkBucket(bucket: string): void {
+  if (bucket.length === 0 || bucket.length > 191 || !/^[\x20-\x7e]+$/.test(bucket)) {
+    throw new RangeError('Rate limit bucket must be 1–191 printable ASCII characters');
+  }
+}
+
+export function createDbRateLimiter(db: Database, options: { now?: Clock } = {}): DbRateLimiter {
+  const clock = options.now ?? systemClock;
+  const read = async (bucket: string, start: Date) => {
+    const [row] = await db
+      .select({ hits: rateCounters.hits })
+      .from(rateCounters)
+      .where(and(eq(rateCounters.bucket, bucket), eq(rateCounters.windowStart, start)));
+    return row?.hits ?? 0;
+  };
+  return {
+    async hit(bucket, window) {
+      checkBucket(bucket);
+      const now = clock();
+      const start = windowStart(now, window.windowMs);
+      await db
+        .insert(rateCounters)
+        .values({ bucket, windowStart: start, hits: 1 })
+        .onDuplicateKeyUpdate({ set: { hits: sql`${rateCounters.hits} + 1` } });
+      return decide(await read(bucket, start), start, window, now);
+    },
+    async peek(bucket, window) {
+      checkBucket(bucket);
+      const now = clock();
+      const start = windowStart(now, window.windowMs);
+      const hits = await read(bucket, start);
+      // A peek is "would one more attempt be allowed?".
+      const decision = decide(hits + 1, start, window, now);
+      return { ...decision, hits };
+    },
+    async reset(bucket, window) {
+      checkBucket(bucket);
+      const start = windowStart(clock(), window.windowMs);
+      await db
+        .delete(rateCounters)
+        .where(and(eq(rateCounters.bucket, bucket), eq(rateCounters.windowStart, start)));
+    },
+  };
+}
+
+/** Deletes counter windows that started before `olderThan`. For a periodic purge job. */
+export async function purgeRateCounters(db: Database, olderThan: Date): Promise<number> {
+  const [result] = await db.delete(rateCounters).where(lt(rateCounters.windowStart, olderThan));
+  return result.affectedRows;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Failed authentication per IP
+
+/** Failed authentications (bearer token or dashboard login) per client IP. */
+export const AUTH_FAILURE_WINDOW: FixedWindow = { limit: 30, windowMs: 15 * MINUTE };
+/** Setup-code attempts per client IP. */
+export const SETUP_CODE_WINDOW: FixedWindow = { limit: 10, windowMs: 15 * MINUTE };
+
+export interface AuthFailureLimiter {
+  /** Records one failed authentication from `ip`; `allowed: false` once over the limit. */
+  takeAuthFailure(ip: string | null): Promise<RateDecision>;
+  /** Whether `ip` may attempt to authenticate now (does not count). */
+  checkAuthFailures(ip: string | null): Promise<RateDecision>;
+  /** Records one setup-code attempt from `ip`. */
+  takeSetupCodeAttempt(ip: string | null): Promise<RateDecision>;
+}
+
+function ipBucket(prefix: string, ip: string | null): string {
+  // IPv6 addresses are at most 45 characters; anything else is cut to keep the key bounded.
+  return `${prefix}:${(ip ?? 'unknown').slice(0, 64)}`;
+}
+
+export function createAuthFailureLimiter(
+  limiter: DbRateLimiter,
+  windows: { authFailure?: FixedWindow; setupCode?: FixedWindow } = {},
+): AuthFailureLimiter {
+  const authFailure = windows.authFailure ?? AUTH_FAILURE_WINDOW;
+  const setupCode = windows.setupCode ?? SETUP_CODE_WINDOW;
+  return {
+    takeAuthFailure: (ip) => limiter.hit(ipBucket('auth-fail:ip', ip), authFailure),
+    checkAuthFailures: (ip) => limiter.peek(ipBucket('auth-fail:ip', ip), authFailure),
+    takeSetupCodeAttempt: (ip) => limiter.hit(ipBucket('setup-code:ip', ip), setupCode),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// In-process token bucket per API token
+
+export interface CallRateLimits {
+  /** All calls per token per minute. */
+  callsPerMinute: number;
+  /** `write` and `destructive` calls per token per minute (also count towards the total). */
+  writeCallsPerMinute: number;
+}
+
+export const DEFAULT_CALL_RATE_LIMITS: CallRateLimits = {
+  callsPerMinute: 60,
+  writeCallsPerMinute: 10,
+};
+
+export interface CallDecision {
+  allowed: boolean;
+  /** When the caller may retry; 0 when allowed. */
+  retryAfterMs: number;
+}
+
+export interface CallRateLimiter {
+  /** Takes one call for the token; a call above `read` also takes from the write bucket. */
+  takeCall(tokenId: ApiTokenId, risk: Risk): CallDecision;
+}
+
+interface Bucket {
+  tokens: number;
+  updatedAt: number;
+}
+
+/**
+ * Token buckets per API token: capacity = per-minute limit, refilled continuously. In-process
+ * only (v1 runs one replica); state is lost on restart, which only ever loosens limits briefly.
+ */
+export function createCallRateLimiter(
+  limits: CallRateLimits = DEFAULT_CALL_RATE_LIMITS,
+  options: { now?: Clock; maxTrackedTokens?: number } = {},
+): CallRateLimiter {
+  const clock = options.now ?? systemClock;
+  const maxTracked = options.maxTrackedTokens ?? 100_000;
+  const all = new Map<string, Bucket>();
+  const writes = new Map<string, Bucket>();
+
+  const refill = (map: Map<string, Bucket>, key: string, capacity: number, now: number) => {
+    const bucket = map.get(key) ?? { tokens: capacity, updatedAt: now };
+    const elapsed = Math.max(0, now - bucket.updatedAt);
+    bucket.tokens = Math.min(capacity, bucket.tokens + (elapsed * capacity) / MINUTE);
+    bucket.updatedAt = now;
+    map.set(key, bucket);
+    return bucket;
+  };
+  const waitFor = (bucket: Bucket, capacity: number) =>
+    Math.ceil(((1 - bucket.tokens) * MINUTE) / capacity);
+
+  const prune = (now: number) => {
+    // Buckets idle for a full minute are full again and carry no state worth keeping.
+    for (const map of [all, writes]) {
+      for (const [key, b] of map) if (now - b.updatedAt >= MINUTE) map.delete(key);
+    }
+  };
+
+  return {
+    takeCall(tokenId, risk) {
+      const now = clock().getTime();
+      if (all.size >= maxTracked) prune(now);
+      const total = refill(all, tokenId, limits.callsPerMinute, now);
+      const isWrite = !riskWithin(risk, 'read');
+      const write = isWrite ? refill(writes, tokenId, limits.writeCallsPerMinute, now) : null;
+      if (total.tokens < 1) {
+        return { allowed: false, retryAfterMs: waitFor(total, limits.callsPerMinute) };
+      }
+      if (write && write.tokens < 1) {
+        return { allowed: false, retryAfterMs: waitFor(write, limits.writeCallsPerMinute) };
+      }
+      total.tokens -= 1;
+      if (write) write.tokens -= 1;
+      return { allowed: true, retryAfterMs: 0 };
+    },
+  };
+}
+
+/** Process-wide call limiter with the default limits (stored on the runtime object). */
+export function getCallRateLimiter(): CallRateLimiter {
+  return (getRuntime().callRateLimiter ??= createCallRateLimiter());
+}
