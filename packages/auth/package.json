@@ -10,7 +10,11 @@
     "typecheck": "tsc --noEmit -p ."
   },
   "dependencies": {
+    "@node-rs/argon2": "2.2.2",
+    "@oslojs/encoding": "1.1.0",
+    "@oslojs/otp": "1.1.0",
     "@zorma/db": "workspace:*",
-    "@zorma/shared": "workspace:*"
+    "@zorma/shared": "workspace:*",
+    "drizzle-orm": "1.0.0-rc.6"
   }
 }
