@@ -32,3 +32,32 @@ export function toolError(message: string, details?: Record<string, unknown>): T
   const text = details === undefined ? message : `${message}\n${JSON.stringify(details, null, 2)}`;
   return { content: [{ type: 'text', text }], isError: true };
 }
+
+/** Machine-readable error payload of a failed tool call. */
+export interface ToolErrorPayload {
+  /** Stable, snake_case, e.g. `invalid_argument`, `permission_denied`, `not_found`, `conflict`. */
+  code: string;
+  /** Safe to show to the model and the user; never contains secrets. */
+  message: string;
+  /** Whether repeating the same call later can succeed. */
+  retryable: boolean;
+  details?: Record<string, unknown>;
+}
+
+/**
+ * Failed result with a structured payload: `{ code, message, retryable, details }` as JSON text
+ * and as `structuredContent`, with `isError: true`.
+ */
+export function toolFailure(payload: ToolErrorPayload): ToolResult {
+  const body: Record<string, unknown> = {
+    code: payload.code,
+    message: payload.message,
+    retryable: payload.retryable,
+  };
+  if (payload.details !== undefined) body.details = payload.details;
+  return {
+    content: [{ type: 'text', text: JSON.stringify(body, null, 2) }],
+    structuredContent: body,
+    isError: true,
+  };
+}
