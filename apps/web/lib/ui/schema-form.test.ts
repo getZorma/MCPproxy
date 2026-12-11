@@ -96,13 +96,11 @@ describe('toPayload', () => {
 describe('fieldsFromZodObject', () => {
   it('maps schema types, wrappers and metadata', () => {
     const schema = z.object({
-      baseUrl: z
-        .url()
-        .meta({
-          label: 'Base URL',
-          description: 'API root',
-          placeholder: 'https://pve.example.test:8006',
-        }),
+      baseUrl: z.url().meta({
+        label: 'Base URL',
+        description: 'API root',
+        placeholder: 'https://pve.example.test:8006',
+      }),
       verifyTasks: z.boolean().default(true),
       realm: z.enum(['pam', 'pve']).default('pam'),
       timeoutSeconds: z.number().optional(),

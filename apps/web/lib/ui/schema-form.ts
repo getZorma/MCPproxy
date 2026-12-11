@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import type { z } from 'zod';
 
 /** Serialisable description of one form field; safe to pass from Server to Client Components. */
 export type FieldKind = 'string' | 'url' | 'number' | 'boolean' | 'enum';
@@ -47,6 +47,14 @@ export function initialValues(
   return values;
 }
 
+function isHttpsUrl(text: string): boolean {
+  try {
+    return new URL(text).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function isBlank(value: FieldValue | undefined): boolean {
   return value === undefined || (typeof value === 'string' && value.trim() === '');
 }
@@ -71,13 +79,7 @@ export function validateValues(
     if (field.kind === 'number' && !Number.isFinite(Number(text))) {
       errors[field.name] = `${field.label} must be a number.`;
     } else if (field.kind === 'url') {
-      let ok = false;
-      try {
-        ok = new URL(text).protocol === 'https:';
-      } catch {
-        ok = false;
-      }
-      if (!ok) errors[field.name] = `${field.label} must be a valid https:// URL.`;
+      if (!isHttpsUrl(text)) errors[field.name] = `${field.label} must be a valid https:// URL.`;
     } else if (field.kind === 'enum' && !field.options?.some((o) => o.value === text)) {
       errors[field.name] = `Choose one of the listed values for ${field.label}.`;
     }
