@@ -344,7 +344,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         );
       }
       if (signal.aborted) {
-        return await finish(errorResult('The request was cancelled.'), 'tool_error');
+        return await finish(errorResult('The request was cancelled.'), 'cancelled');
       }
       return await finish(...mapThrown(error, rc, tool.name));
     } finally {

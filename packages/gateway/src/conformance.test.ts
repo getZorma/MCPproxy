@@ -243,6 +243,8 @@ describe.each<Era>(['legacy', 'auto'])('official client, %s era', (era) => {
     );
     await expect(pending).rejects.toThrow();
     await expect.poll(() => h.events.aborts.length, { timeout: 2000 }).toBe(1);
+    await expect.poll(() => h.audit.toolCalls.length, { timeout: 2000 }).toBe(1);
+    expect(h.audit.toolCalls[0]).toMatchObject({ decision: 'allow', outcome: 'cancelled' });
   });
 
   it('swaps the connector client when the instance revision changes', async () => {
