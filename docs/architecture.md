@@ -59,7 +59,7 @@ docker/              Dockerfile, entrypoint
 compose.yaml         MySQL for development and tests
 ```
 
-Package names are `@zorma/<folder>`. Dependency direction: `shared` ← `connector-sdk` ← `connectors/*`; `shared` ← `db` ← `auth` ← `core` ← `gateway` ← `apps/web`. Only `gateway` imports the MCP SDK. Only `db` imports `mysql2`.
+Package names are `@zorma/<folder>`; connectors are `@zorma/connector-<folder>` (e.g. `@zorma/connector-proxmox`). Dependency direction: `shared` ← `connector-sdk` ← `connectors/*`; `shared` ← `db` ← `auth` ← `core` ← `gateway` ← `apps/web`. Only `gateway` imports the MCP SDK. Only `db` imports `mysql2`.
 
 Process-wide singletons (pool, runtime registry, caches, scheduler flag) live on one `globalThis[Symbol.for('zorma.runtime')]` object, because Next.js may evaluate a module more than once.
 
@@ -137,3 +137,15 @@ Rules that are easy to get wrong:
 - `pnpm lint`, `pnpm typecheck`, `pnpm test` and `pnpm build` must pass before a change is merged.
 - Commit messages follow Conventional Commits and describe the change only. No tool or assistant attribution of any kind in commit messages, pull request texts or code comments.
 - Never log secrets, tokens or `Authorization` headers. Never commit real hostnames, tokens or keys; the repository is public.
+
+## Implementation notes
+
+Details fixed while building the skeleton. They follow from the decisions above; change them in the same way as the rest of this document.
+
+- **Source-only packages.** Workspace packages export their TypeScript sources (`"exports": { ".": "./src/index.ts" }`); there is no build step. Relative imports use the `.ts` extension, and only erasable TypeScript syntax is allowed (`erasableSyntaxOnly`), so Node 26 runs scripts such as `packages/db/src/migrate-cli.ts` directly and Next.js compiles the packages through `transpilePackages`.
+- **TypeScript 7 next to TypeScript 6.** `tsc` is TypeScript 7 (`typescript7` alias in the root `package.json`) and does `pnpm typecheck`. The `typescript` package name points at `@typescript/typescript6`, because typescript-eslint and the Next.js build need the JavaScript compiler API, which TypeScript 7 does not ship. Remove the alias once typescript-eslint supports TypeScript 7.
+- **Where the cross-package interfaces live.** `@zorma/auth`: `Principal`, `Authenticator`, `ToolPolicy`, `PolicyEngine`, `SecretBox`. `@zorma/core`: `Actor`, `AuditSink` (`ToolCallEvent`, `AdminEvent`). `@zorma/shared`: `Risk`, branded ids, `Result`, `ErrorCode`, `DenyReason`, and `getRuntime()` for the `zorma.runtime` singleton object (packages extend `ZormaRuntime` by declaration merging).
+- **Database access.** `@zorma/db` exports `getPool()` and `getDb()` (singletons on the runtime object), the schema and the column helpers. Migrations are a separate entry point, `@zorma/db/migrate`, and are not exported from the package root so the app bundle never contains them. `runMigrations()` holds `GET_LOCK('zorma_migrate', 60)` on a dedicated connection and then seeds the single `gateway_meta` row.
+- **Database URL options.** Query parameters of `DATABASE_URL` are passed to mysql2 as connection options. The development and CI URLs use `allowPublicKeyRetrieval=true` (MySQL 8.4 `caching_sha2_password` over plain TCP on loopback); production should connect over TLS (`ssl`).
+- **Tests that need MySQL** read `TEST_DATABASE_URL` (a user that may create and drop databases). `createTestDatabase()` from `@zorma/db/testing` creates a uniquely named schema, applies all migrations and drops it again. When the variable is unset, those suites are skipped.
+
