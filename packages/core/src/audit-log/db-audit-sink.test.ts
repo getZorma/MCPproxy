@@ -4,7 +4,7 @@ import { newId, type GrantId, type InstanceId, type UserId } from '@zorma/shared
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { systemActor, type Actor } from '../actor.ts';
 import type { ToolCallEvent } from '../audit.ts';
-import { DbAuditSink } from './db-audit-sink.ts';
+import { AuditWriteError, DbAuditSink } from './db-audit-sink.ts';
 import { REDACTED } from './redact.ts';
 
 function toolCallEvent(overrides: Partial<ToolCallEvent> = {}): ToolCallEvent {
@@ -139,7 +139,7 @@ describe.skipIf(!hasTestDatabase())('DbAuditSink (MySQL)', () => {
     expect(rows.find((r) => r.requestId === 'req-long')?.clientName).toHaveLength(255);
   });
 
-  it('swallows write failures, logs without parameters and counts them', async () => {
+  it('swallows tool call write failures but rethrows admin event failures, logging without parameters', async () => {
     const logger = { error: vi.fn() };
     const broken = {
       insert() {
@@ -152,16 +152,22 @@ describe.skipIf(!hasTestDatabase())('DbAuditSink (MySQL)', () => {
     const sink = new DbAuditSink(broken, { logger });
 
     await expect(sink.recordToolCall(toolCallEvent())).resolves.toBeUndefined();
-    await expect(
-      sink.recordAdminEvent({
+    // An admin event that cannot be written must fail the caller's transaction.
+    const adminFailure = await sink
+      .recordAdminEvent({
         actor: systemActor('r'),
         action: 'x',
         targetType: 'x',
         targetId: null,
         targetLabel: null,
         diff: null,
-      }),
-    ).resolves.toBeUndefined();
+      })
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    expect(adminFailure).toBeInstanceOf(AuditWriteError);
+    expect((adminFailure as Error).message).not.toContain('hunter2');
 
     expect(sink.failedWrites).toBe(2);
     expect(sink.writtenEvents).toBe(0);

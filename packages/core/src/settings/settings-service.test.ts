@@ -26,9 +26,10 @@ describe('setting definitions', () => {
       'token.default_lifetime_days': 90,
       'token.max_lifetime_days': 365,
       'audit.retention_days': 90,
-      'auth.require_totp_for_all': true,
     });
-    expect(SETTING_KEYS).toHaveLength(6);
+    expect(SETTING_KEYS).toHaveLength(5);
+    // TOTP is mandatory by design, not a setting.
+    expect(isSettingKey('auth.require_totp_for_all')).toBe(false);
   });
 
   it('recognises only own keys', () => {
@@ -64,7 +65,7 @@ describe.skipIf(!hasTestDatabase())('SettingsService (MySQL)', () => {
   });
 
   it('stores a valid value, returns it and records before/after', async () => {
-    const res = await service.set(admin, 'audit.retention_days', 30);
+    const res = await service.set(admin, 'audit.retention_days', 30, { reauthenticated: true });
     expect(res).toEqual({
       ok: true,
       value: { key: 'audit.retention_days', before: 90, after: 30, changed: true },
@@ -88,12 +89,41 @@ describe.skipIf(!hasTestDatabase())('SettingsService (MySQL)', () => {
     ]);
   });
 
-  it('handles booleans and updates existing rows', async () => {
-    await service.set(admin, 'auth.require_totp_for_all', false);
-    expect(await service.get('auth.require_totp_for_all')).toBe(false);
-    await service.set(admin, 'auth.require_totp_for_all', true);
-    expect(await service.get('auth.require_totp_for_all')).toBe(true);
+  it('updates existing rows', async () => {
+    await service.set(admin, 'token.default_lifetime_days', 60);
+    expect(await service.get('token.default_lifetime_days')).toBe(60);
+    await service.set(admin, 'token.default_lifetime_days', 90);
+    expect(await service.get('token.default_lifetime_days')).toBe(90);
     expect(await t.db.select().from(settingsTable)).toHaveLength(1);
+  });
+
+  it('keeps at least 30 days of audit retention and needs re-authentication to lower it', async () => {
+    const tooShort = await service.set(admin, 'audit.retention_days', 29, {
+      reauthenticated: true,
+    });
+    expect(tooShort).toMatchObject({ ok: false, error: { code: 'validation_failed' } });
+
+    // Raising never needs re-authentication.
+    expect((await service.set(admin, 'audit.retention_days', 120)).ok).toBe(true);
+    for (const actor of [admin, systemActor('req')]) {
+      const lowered = await service.set(actor, 'audit.retention_days', 60);
+      expect(lowered).toMatchObject({ ok: false, error: { code: 'reauth_required' } });
+    }
+    expect(await service.get('audit.retention_days')).toBe(120);
+    expect(sink.adminEvents).toHaveLength(1);
+
+    const confirmed = await service.set(admin, 'audit.retention_days', 30, {
+      reauthenticated: true,
+    });
+    expect(confirmed).toMatchObject({ ok: true, value: { before: 120, after: 30 } });
+    expect(await service.get('audit.retention_days')).toBe(30);
+  });
+
+  it('no longer knows auth.require_totp_for_all and ignores a stored row of it', async () => {
+    const res = await service.set(admin, 'auth.require_totp_for_all' as never, false);
+    expect(res).toMatchObject({ ok: false, error: { code: 'validation_failed' } });
+    await t.db.insert(settingsTable).values({ name: 'auth.require_totp_for_all', value: false });
+    expect(await service.getAll()).not.toHaveProperty('auth.require_totp_for_all');
   });
 
   it('does not write or audit an unchanged value', async () => {
@@ -109,8 +139,8 @@ describe.skipIf(!hasTestDatabase())('SettingsService (MySQL)', () => {
     ['audit.retention_days', 1.5],
     ['audit.retention_days', '30'],
     ['audit.retention_days', null],
+    ['audit.retention_days', 29],
     ['session.idle_timeout_minutes', 100000],
-    ['auth.require_totp_for_all', 'yes'],
     ['token.max_lifetime_days', Number.NaN],
   ] as const)('rejects %s = %j', async (key, value) => {
     const res = await service.set(admin, key, value);
@@ -137,12 +167,12 @@ describe.skipIf(!hasTestDatabase())('SettingsService (MySQL)', () => {
   });
 
   it('refuses non-admins and accepts the system actor', async () => {
-    const denied = await service.set(userActor('user'), 'audit.retention_days', 7);
+    const denied = await service.set(userActor('user'), 'audit.retention_days', 120);
     expect(denied).toMatchObject({ ok: false, error: { code: 'forbidden' } });
     expect(await service.get('audit.retention_days')).toBe(90);
     expect(sink.adminEvents).toHaveLength(0);
 
-    const system = await service.set(systemActor('req'), 'audit.retention_days', 7);
+    const system = await service.set(systemActor('req'), 'audit.retention_days', 120);
     expect(system.ok).toBe(true);
     const [row] = await t.db.select().from(settingsTable);
     expect(row?.updatedBy).toBeNull();
@@ -166,18 +196,18 @@ describe.skipIf(!hasTestDatabase())('SettingsService (MySQL)', () => {
     expect(await cached.get('audit.retention_days')).toBe(90);
 
     // Out-of-band change is not seen until the TTL passes …
-    await t.db.insert(settingsTable).values({ name: 'audit.retention_days', value: 10 });
+    await t.db.insert(settingsTable).values({ name: 'audit.retention_days', value: 100 });
     expect(await cached.get('audit.retention_days')).toBe(90);
     now += 5_001;
-    expect(await cached.get('audit.retention_days')).toBe(10);
+    expect(await cached.get('audit.retention_days')).toBe(100);
 
     // … but a write through any service instance on this database is visible at once.
-    await cached.set(admin, 'audit.retention_days', 20);
-    expect(await cached.get('audit.retention_days')).toBe(20);
+    await cached.set(admin, 'audit.retention_days', 200);
+    expect(await cached.get('audit.retention_days')).toBe(200);
     const other = new SettingsService(t.db, sink, { cacheTtlMs: 5_000, now: () => now });
-    expect(await other.get('audit.retention_days')).toBe(20);
-    await other.set(admin, 'audit.retention_days', 25);
-    expect(await cached.get('audit.retention_days')).toBe(25);
+    expect(await other.get('audit.retention_days')).toBe(200);
+    await other.set(admin, 'audit.retention_days', 250);
+    expect(await cached.get('audit.retention_days')).toBe(250);
   });
 
   it('does not hand out the cached object for mutation', async () => {
