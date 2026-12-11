@@ -1,9 +1,9 @@
 import { users, type Database } from '@zorma/db';
 import type { UserId } from '@zorma/shared';
 import { eq } from 'drizzle-orm';
-import { addMs, MINUTE, SECOND, systemClock, type Clock } from './clock.ts';
+import { addMs, HOUR, MINUTE, SECOND, systemClock, type Clock } from './clock.ts';
 import { hashPassword, verifyPassword } from './password.ts';
-import type { AuthFailureLimiter } from './rate-limit.ts';
+import { createDbRateLimiter, type AuthFailureLimiter, type FixedWindow } from './rate-limit.ts';
 import type { SecretBox } from './secret-box.ts';
 import {
   createSession,
@@ -26,16 +26,46 @@ import {
   type TotpEnrollment,
 } from './totp.ts';
 
-/** First lockout after one failure; doubles per further failure. */
+/*
+ * Per-account throttling, and why it is not a lockout.
+ *
+ * A lock that grows with every wrong password (the earlier design: 1 s doubling to 15 minutes,
+ * reset only by a successful login) lets anyone who knows a username keep that account locked
+ * with one request every 15 minutes. So the per-account part is only a short throttle: after
+ * `n` consecutive failures, attempts for the account are refused (with the same generic failure)
+ * for 1 s · 2^(n−1), capped at {@link LOGIN_BACKOFF_MAX_MS}. Refused attempts do not extend the
+ * throttle, and once it has passed the correct password works again, whatever happened before.
+ *
+ * Brute force is bounded elsewhere:
+ * - the per-IP failure limit (`AuthFailureLimiter`, keyed by IPv4 address or IPv6 /64), checked
+ *   before the account is even looked at, so a blocked IP no longer touches the account;
+ * - a per-account ceiling of {@link ACCOUNT_FAILURE_WINDOW} failures per hour, counted from every
+ *   IP. Above it the throttle stays at its maximum for every further failure (it no longer starts
+ *   again at 1 s after a successful login) instead of locking the account. With the cap at 8 s
+ *   this keeps guessing on one account to about one attempt per 8 s, from any number of
+ *   addresses;
+ * - Argon2id on every password step.
+ * An attacker who keeps sending wrong passwords at least every 8 s (which the per-IP limit forces
+ * to come from several addresses) can delay a login, but the account is usable again at most 8 s
+ * after they stop. Every refusal returns the same `{ status: 'failure' }`.
+ */
+
+/** Throttle after the first failure; doubles per further consecutive failure. */
 export const LOGIN_BACKOFF_BASE_MS = SECOND;
-/** Upper bound of the per-account delay. There is no permanent lockout. */
-export const LOGIN_BACKOFF_MAX_MS = 15 * MINUTE;
+/** Upper bound of the per-account throttle. There is no lockout beyond it. */
+export const LOGIN_BACKOFF_MAX_MS = 8 * SECOND;
+/** Failed attempts per account and hour above which the throttle stays at its maximum. */
+export const ACCOUNT_FAILURE_WINDOW: FixedWindow = { limit: 20, windowMs: HOUR };
 /** A login that passed the password step must finish the second factor within this time. */
 export const PENDING_LOGIN_MS = 10 * MINUTE;
 
-/** Per-account delay after `failedLogins` consecutive failures: 1 s, 2 s, 4 s, … up to 15 min. */
-export function loginBackoffMs(failedLogins: number): number {
+/**
+ * Per-account throttle after `failedLogins` consecutive failures: 1 s, 2 s, 4 s, 8 s, 8 s, …
+ * With `overHourlyCeiling` it is always the maximum.
+ */
+export function loginBackoffMs(failedLogins: number, overHourlyCeiling = false): number {
   if (failedLogins <= 0) return 0;
+  if (overHourlyCeiling) return LOGIN_BACKOFF_MAX_MS;
   const exponent = Math.min(failedLogins - 1, 30);
   return Math.min(LOGIN_BACKOFF_BASE_MS * 2 ** exponent, LOGIN_BACKOFF_MAX_MS);
 }
@@ -71,7 +101,7 @@ export type CompleteEnrollmentResult =
 export interface LoginService {
   /**
    * Password step. Always performs exactly one Argon2 verification (a dummy one for unknown,
-   * service, disabled or locked accounts) and returns the same `failure` for every reason.
+   * service, disabled or throttled accounts) and returns the same `failure` for every reason.
    */
   beginLogin(
     username: string,
@@ -95,7 +125,7 @@ export interface LoginService {
   ): Promise<CompleteEnrollmentResult>;
   /**
    * Re-authentication (password + TOTP or recovery code) for sensitive actions; valid for
-   * five minutes, see `isReauthFresh`. Failures count towards the account backoff.
+   * five minutes, see `isReauthFresh`. Failures count towards the account throttle.
    */
   reauthenticate(
     sessionToken: string,
@@ -115,6 +145,7 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
   const timeouts = deps.sessionTimeouts ?? DEFAULT_SESSION_TIMEOUTS;
   const issuer = deps.totpIssuer ?? 'Zorma MCP';
   const totpDeps = { secretBox, now: clock };
+  const accountFailures = createDbRateLimiter(db, { now: clock });
 
   async function ipBlocked(ip: string | null): Promise<Limited | null> {
     if (!deps.authFailures) return null;
@@ -145,12 +176,20 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
     return row;
   }
 
-  function isLocked(user: { lockedUntil: Date | null }, now: Date): boolean {
-    return user.lockedUntil !== null && user.lockedUntil.getTime() > now.getTime();
+  /** Inside the short per-account throttle (at most {@link LOGIN_BACKOFF_MAX_MS}). */
+  function isThrottled(user: { lockedUntil: Date | null }, now: Date): boolean {
+    if (user.lockedUntil === null) return false;
+    const left = user.lockedUntil.getTime() - now.getTime();
+    // A longer value can only be a lock written by the earlier design; it is not honoured.
+    return left > 0 && left <= LOGIN_BACKOFF_MAX_MS;
   }
 
-  /** Increments `failed_logins` and sets `locked_until` atomically (row lock). */
+  /**
+   * Increments `failed_logins` and sets the short throttle in `locked_until` atomically (row
+   * lock). The hourly per-account count keeps the throttle at its maximum once over the ceiling.
+   */
   async function recordAccountFailure(userId: UserId): Promise<void> {
+    const hourly = await accountFailures.hit(`login-fail:user:${userId}`, ACCOUNT_FAILURE_WINDOW);
     await db.transaction(async (tx) => {
       const [row] = await tx
         .select({ failedLogins: users.failedLogins })
@@ -161,7 +200,10 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
       const failed = row.failedLogins + 1;
       await tx
         .update(users)
-        .set({ failedLogins: failed, lockedUntil: addMs(clock(), loginBackoffMs(failed)) })
+        .set({
+          failedLogins: failed,
+          lockedUntil: addMs(clock(), loginBackoffMs(failed, !hourly.allowed)),
+        })
         .where(eq(users.id, userId));
     });
   }
@@ -173,7 +215,7 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
       .where(eq(users.id, userId));
   }
 
-  /** Validates a pending (pre-MFA) session and returns it with the user's lock state. */
+  /** Validates a pending (pre-MFA) session and returns it with the user's throttle state. */
   async function loadPending(pendingToken: string) {
     const session = await validateSession(db, pendingToken, { now: clock, timeouts, touch: false });
     if (!session || session.mfaAt !== null) return null;
@@ -216,12 +258,12 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
         user !== undefined &&
         user.kind === 'human' &&
         user.status === 'active' &&
-        !isLocked(user, now);
+        !isThrottled(user, now);
       const result = await verifyPassword(usable ? user.passwordHash : null, password);
 
       if (!usable || !result.ok) {
         await countIpFailure(ip);
-        // Locked accounts are not extended by further attempts; there is no permanent lockout.
+        // Attempts during the throttle do not extend it; there is no lockout.
         if (user && usable) await recordAccountFailure(user.id);
         return { status: 'failure' };
       }
@@ -247,7 +289,7 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
       const limited = await ipBlocked(ip);
       if (limited) return limited;
       const pending = await loadPending(pendingToken);
-      if (!pending || isLocked(pending.user, clock())) {
+      if (!pending || isThrottled(pending.user, clock())) {
         await countIpFailure(ip);
         return { status: 'failure' };
       }
@@ -278,7 +320,7 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
       const limited = await ipBlocked(ip);
       if (limited) return limited;
       const pending = await loadPending(pendingToken);
-      if (!pending || isLocked(pending.user, clock())) {
+      if (!pending || isThrottled(pending.user, clock())) {
         await countIpFailure(ip);
         return { status: 'failure' };
       }
@@ -301,7 +343,7 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
         timeouts,
       });
       const user = session?.mfaAt ? await loadUser({ id: session.userId }) : undefined;
-      const usable = user !== undefined && user.status === 'active' && !isLocked(user, clock());
+      const usable = user !== undefined && user.status === 'active' && !isThrottled(user, clock());
       const pw = await verifyPassword(usable ? user.passwordHash : null, password);
       const factor = usable && pw.ok ? await verifySecondFactor(user.id, code) : { ok: false };
       if (!usable || !pw.ok || !factor.ok) {
