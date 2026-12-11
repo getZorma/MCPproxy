@@ -8,6 +8,11 @@ import {
 } from '@zorma/connector-sdk';
 import { z } from 'zod';
 
+/** Reversible byte flip so stored test ciphertexts do not contain the plaintext. */
+function scramble(bytes: Buffer): Buffer {
+  return Buffer.from(bytes.map((b) => b ^ 0x5a));
+}
+
 /**
  * Test double for `SecretBox`: reversible, binds the AAD like the real one, and is not
  * encryption. Never use outside tests.
@@ -18,11 +23,14 @@ export class FakeSecretBox implements SecretBox {
   async seal(plaintext: Uint8Array, aad: string): Promise<SealedSecret> {
     const text = Buffer.from(plaintext).toString('utf8');
     this.sealed.push({ aad, plaintext: text });
-    return { keyId: 'test-key', ciphertext: Buffer.from(JSON.stringify({ aad, text }), 'utf8') };
+    return { keyId: 'test-key', ciphertext: scramble(Buffer.from(JSON.stringify({ aad, text }))) };
   }
 
   async open(sealed: SealedSecret, aad: string): Promise<Buffer> {
-    const parsed = JSON.parse(sealed.ciphertext.toString('utf8')) as { aad: string; text: string };
+    const parsed = JSON.parse(scramble(sealed.ciphertext).toString('utf8')) as {
+      aad: string;
+      text: string;
+    };
     if (parsed.aad !== aad) throw new Error('AAD mismatch');
     return Buffer.from(parsed.text, 'utf8');
   }
@@ -55,14 +63,14 @@ export function createFakeConnector(type = 'fake') {
     secretSchema: z.object({
       token: z.string().min(8).meta({ title: 'Token', description: 'API token' }),
     }),
-    async createClient(cfg, secrets, tls) {
+    async createClient(cfg, secrets, tls): Promise<{ secrets: { token: string } }> {
       state.created.push({ config: cfg, secrets, tls });
-      return { cfg, secrets };
+      return { secrets };
     },
     async disposeClient() {
       state.disposed++;
     },
-    async testConnection(client, signal): Promise<ProbeResult> {
+    async testConnection(client: { secrets: { token: string } }, signal): Promise<ProbeResult> {
       switch (state.behaviour) {
         case 'ok':
           return { ok: true, version: '9.9' };

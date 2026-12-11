@@ -20,7 +20,11 @@ export async function syncConnectorCatalogue(
   connectors: readonly AnyConnectorDefinition[] = compiledInConnectors,
 ): Promise<CatalogueSyncResult> {
   return db.transaction(async (tx) => {
-    const result: CatalogueSyncResult = { types: connectors.length, toolsUpserted: 0, toolsRemoved: 0 };
+    const result: CatalogueSyncResult = {
+      types: connectors.length,
+      toolsUpserted: 0,
+      toolsRemoved: 0,
+    };
 
     for (const def of connectors) {
       await tx

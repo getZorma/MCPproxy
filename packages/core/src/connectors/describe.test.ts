@@ -36,7 +36,12 @@ describe('describeConnector', () => {
     });
     expect(byName.retries).toMatchObject({ kind: 'number', integer: true, min: 0, max: 5 });
     expect(byName.verbose).toMatchObject({ kind: 'boolean', required: false, title: 'verbose' });
-    expect(byName.token).toMatchObject({ kind: 'string', required: true, secret: true, minLength: 8 });
+    expect(byName.token).toMatchObject({
+      kind: 'string',
+      required: true,
+      secret: true,
+      minLength: 8,
+    });
   });
 
   it('is plain JSON', () => {
