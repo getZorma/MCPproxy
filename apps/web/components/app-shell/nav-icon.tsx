@@ -1,4 +1,5 @@
 import {
+  Activity,
   FileClock,
   KeyRound,
   Plug,
@@ -23,6 +24,7 @@ const ICONS: Record<NavIcon, LucideIcon> = {
   connect: Plug,
   security: ShieldCheck,
   profile: UserRound,
+  activity: Activity,
 };
 
 export function NavIconView({ name, className }: { name: NavIcon; className?: string }) {
