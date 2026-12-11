@@ -1,0 +1,172 @@
+import type { ProbeCapability, ProbeWarning } from '@zorma/connector-sdk';
+
+/**
+ * Maps the token's effective privileges (from `GET /access/permissions`) to the tool catalogue.
+ * Privileges and paths follow the PVE API schema of each endpoint a tool calls; guest tools also
+ * need VM.Audit because the guest is looked up through `/cluster/resources`, which only lists
+ * guests the token can audit.
+ */
+
+/** `path → privilege → propagate (0/1)`. */
+export type PermissionMap = Record<string, Record<string, number | boolean>>;
+
+/** Where a privilege must be held. `root` = `/`; the others accept the subtree. */
+export type Scope = 'root' | 'vms' | 'nodes' | 'storage' | 'none';
+
+export interface Need {
+  scope: Scope;
+  /** Any of these privileges satisfies the need. */
+  anyOf: string[];
+}
+
+const AUDIT: Need = { scope: 'vms', anyOf: ['VM.Audit'] };
+const vm = (...anyOf: string[]): Need => ({ scope: 'vms', anyOf });
+
+/** All needs must be met. An empty list means "any valid token". */
+export function toolRequirements(pveMajor: number | undefined): Record<string, Need[]> {
+  const agent =
+    pveMajor !== undefined && pveMajor < 9
+      ? vm('VM.Monitor')
+      : vm('VM.GuestAgent.Audit', 'VM.GuestAgent.Unrestricted');
+  return {
+    pve_cluster_status: [{ scope: 'root', anyOf: ['Sys.Audit'] }],
+    pve_node_list: [],
+    pve_node_status: [{ scope: 'nodes', anyOf: ['Sys.Audit'] }],
+    pve_resource_list: [],
+    pve_guest_list: [AUDIT],
+    pve_guest_status: [AUDIT],
+    pve_guest_config: [AUDIT],
+    pve_guest_agent_info: [AUDIT, agent],
+    pve_snapshot_list: [AUDIT],
+    pve_storage_list: [{ scope: 'storage', anyOf: ['Datastore.Audit', 'Datastore.AllocateSpace'] }],
+    pve_storage_content: [
+      { scope: 'storage', anyOf: ['Datastore.Audit', 'Datastore.AllocateSpace'] },
+    ],
+    pve_backup_list: [{ scope: 'storage', anyOf: ['Datastore.Audit', 'Datastore.AllocateSpace'] }],
+    pve_backup_job_list: [{ scope: 'root', anyOf: ['Sys.Audit'] }],
+    pve_task_list: [],
+    pve_task_status: [],
+    pve_task_log: [],
+    pve_network_list: [],
+    pve_firewall_rules: [AUDIT],
+    pve_guest_migrate_check: [AUDIT, vm('VM.Migrate')],
+    pve_guest_start: [AUDIT, vm('VM.PowerMgmt')],
+    pve_guest_shutdown: [AUDIT, vm('VM.PowerMgmt')],
+    pve_guest_reboot: [AUDIT, vm('VM.PowerMgmt')],
+    pve_snapshot_create: [AUDIT, vm('VM.Snapshot')],
+    pve_backup_create: [
+      AUDIT,
+      vm('VM.Backup'),
+      { scope: 'storage', anyOf: ['Datastore.AllocateSpace'] },
+    ],
+    pve_guest_clone: [AUDIT, vm('VM.Clone'), vm('VM.Allocate')],
+    pve_guest_migrate: [AUDIT, vm('VM.Migrate')],
+    pve_guest_config_update: [AUDIT, vm('VM.Config.CPU', 'VM.Config.Memory', 'VM.Config.Options')],
+    pve_guest_stop: [AUDIT, vm('VM.PowerMgmt')],
+    pve_snapshot_rollback: [AUDIT, vm('VM.Snapshot', 'VM.Snapshot.Rollback')],
+    pve_snapshot_delete: [AUDIT, vm('VM.Snapshot')],
+    pve_guest_delete: [AUDIT, vm('VM.Allocate')],
+  };
+}
+
+const has = (privs: Record<string, unknown> | undefined, anyOf: string[]) =>
+  privs !== undefined && anyOf.some((p) => privs[p] !== undefined && privs[p] !== false);
+
+const SUBTREE: Record<Exclude<Scope, 'root' | 'none'>, { base: string; partial: RegExp }> = {
+  vms: { base: '/vms', partial: /^\/(vms|pool)\// },
+  nodes: { base: '/nodes', partial: /^\/nodes\// },
+  storage: { base: '/storage', partial: /^\/(storage|pool)\// },
+};
+
+/** `allowed` everywhere in the scope, `partial` on some objects only, or `denied`. */
+export function evaluateNeed(perms: PermissionMap, need: Need): 'allowed' | 'partial' | 'denied' {
+  if (need.scope === 'none') return 'allowed';
+  if (need.scope === 'root') return has(perms['/'], need.anyOf) ? 'allowed' : 'denied';
+  const { base, partial } = SUBTREE[need.scope];
+  if (has(perms[base], need.anyOf)) return 'allowed';
+  for (const [path, privs] of Object.entries(perms)) {
+    if (partial.test(path) && has(privs, need.anyOf)) return 'partial';
+  }
+  return 'denied';
+}
+
+const SCOPE_PATH: Record<Scope, string> = {
+  root: '/',
+  vms: '/vms',
+  nodes: '/nodes',
+  storage: '/storage',
+  none: '',
+};
+
+export function capabilityMatrix(
+  perms: PermissionMap,
+  toolNames: string[],
+  pveMajor: number | undefined,
+): ProbeCapability[] {
+  const reqs = toolRequirements(pveMajor);
+  return toolNames.map((tool) => {
+    const needs = reqs[tool] ?? [];
+    const missing: string[] = [];
+    let status: ProbeCapability['status'] = 'allowed';
+    for (const need of needs) {
+      const r = evaluateNeed(perms, need);
+      if (r === 'denied') {
+        status = 'denied';
+        missing.push(`${need.anyOf.join(' or ')} on ${SCOPE_PATH[need.scope]}`);
+      } else if (r === 'partial' && status === 'allowed') {
+        status = 'partial';
+      }
+    }
+    return missing.length ? { tool, status, missing } : { tool, status };
+  });
+}
+
+function anywhere(perms: PermissionMap, priv: string): string[] {
+  return Object.entries(perms)
+    .filter(([, privs]) => has(privs, [priv]))
+    .map(([path]) => path)
+    .sort();
+}
+
+/** Warnings for a token with more power than this gateway needs. */
+export function privilegeWarnings(
+  perms: PermissionMap,
+  tokenId: string,
+  pveMajor: number | undefined,
+): ProbeWarning[] {
+  const warnings: ProbeWarning[] = [];
+  if (tokenId.startsWith('root@pam!')) {
+    warnings.push({
+      code: 'root_token',
+      message:
+        'The API token belongs to root@pam. Create a dedicated user with only the roles the granted tools need, and use a privilege-separated token.',
+    });
+  }
+  const risky: [string, string, string][] = [
+    ['Permissions.Modify', 'permissions_modify', 'can change ACLs and grant itself any privilege'],
+    ['User.Modify', 'user_modify', 'can modify users and their tokens'],
+    ['Sys.Console', 'sys_console', 'grants shell access to nodes'],
+    [
+      'VM.GuestAgent.Unrestricted',
+      'guest_agent_unrestricted',
+      'allows arbitrary guest agent commands (exec, file access) inside VMs',
+    ],
+  ];
+  if (pveMajor !== undefined && pveMajor < 9) {
+    risky.push([
+      'VM.Monitor',
+      'vm_monitor',
+      'allows QEMU monitor and guest agent commands (exec, file access) on PVE 8',
+    ]);
+  }
+  for (const [priv, code, why] of risky) {
+    const paths = anywhere(perms, priv);
+    if (paths.length) {
+      warnings.push({
+        code,
+        message: `The token holds ${priv} on ${paths.slice(0, 5).join(', ')}${paths.length > 5 ? ', …' : ''}: it ${why}. This gateway never needs it.`,
+      });
+    }
+  }
+  return warnings;
+}
