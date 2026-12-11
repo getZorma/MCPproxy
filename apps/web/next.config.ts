@@ -27,6 +27,9 @@ const nextConfig: NextConfig = {
   // Compression is left to the reverse proxy; it would also buffer SSE responses.
   compress: false,
   poweredByHeader: false,
+  // Keep `next dev` from writing generated AGENTS.md files into the repository.
+  agentRules: false,
+  experimental: { agentUpgrade: false },
 };
 
 export default nextConfig;
