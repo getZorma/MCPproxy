@@ -172,19 +172,23 @@ export function createUserService(deps: UserServiceDeps) {
 
   /** Called inside the transaction: if the sink fails, the change rolls back with it. */
   function record(
+    tx: DbTransaction,
     actor: Actor,
     action: string,
     target: { id: UserId; username: string },
     diff: unknown,
   ) {
-    return audit.recordAdminEvent({
-      actor,
-      action,
-      targetType: 'user',
-      targetId: target.id,
-      targetLabel: target.username,
-      diff,
-    });
+    return audit.recordAdminEvent(
+      {
+        actor,
+        action,
+        targetType: 'user',
+        targetId: target.id,
+        targetLabel: target.username,
+        diff,
+      },
+      tx,
+    );
   }
 
   /** Replaces any outstanding invite of the user with a fresh one. */
@@ -258,7 +262,7 @@ export function createUserService(deps: UserServiceDeps) {
         const invite =
           input.kind === 'human' ? await issueInvite(tx, id, actorUserId(actor)) : null;
         const user = await dtoOf(tx, id);
-        await record(actor, 'user.create', user, {
+        await record(tx, actor, 'user.create', user, {
           before: null,
           after: { username: user.username, email: user.email, kind: user.kind, role: user.role },
         });
@@ -331,7 +335,7 @@ export function createUserService(deps: UserServiceDeps) {
           ip: meta.ip ?? null,
           requestId: meta.requestId ?? `invite-${invite.id}`,
         };
-        await record(actor, 'user.invite_accepted', user, {
+        await record(tx, actor, 'user.invite_accepted', user, {
           before: { passwordSet: user.passwordHash !== null },
           after: { passwordSet: true },
         });
@@ -372,6 +376,7 @@ export function createUserService(deps: UserServiceDeps) {
         if (user.email !== normalized.value) {
           await tx.update(users).set({ email: normalized.value }).where(eq(users.id, id));
           await record(
+            tx,
             actor,
             'user.update_email',
             user,
@@ -408,6 +413,7 @@ export function createUserService(deps: UserServiceDeps) {
         if (status === 'disabled') await sessions.revokeAllForUser(tx, id);
         await bumpPolicyEpoch(tx);
         await record(
+          tx,
           actor,
           status === 'disabled' ? 'user.disable' : 'user.enable',
           target,
@@ -447,7 +453,7 @@ export function createUserService(deps: UserServiceDeps) {
         // A demoted administrator must not keep an admin session.
         if (role === 'user') await sessions.revokeAllForUser(tx, id);
         await bumpPolicyEpoch(tx);
-        await record(actor, 'user.set_role', target, diffOf({ role: target.role }, { role }));
+        await record(tx, actor, 'user.set_role', target, diffOf({ role: target.role }, { role }));
         return Result.ok(await dtoOf(tx, id));
       });
     },
@@ -475,7 +481,7 @@ export function createUserService(deps: UserServiceDeps) {
         // Memberships, sessions, tokens, invites and TOTP cascade.
         await tx.delete(users).where(eq(users.id, id));
         await bumpPolicyEpoch(tx);
-        await record(actor, 'user.delete', target, {
+        await record(tx, actor, 'user.delete', target, {
           before: {
             username: target.username,
             email: target.email,
@@ -510,7 +516,7 @@ export function createUserService(deps: UserServiceDeps) {
           );
         }
         const invite = await issueInvite(tx, id, actorUserId(actor));
-        await record(actor, 'user.password_reset', user, {
+        await record(tx, actor, 'user.password_reset', user, {
           before: null,
           after: { inviteExpiresAt: invite.expiresAt },
         });

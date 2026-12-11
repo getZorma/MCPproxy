@@ -177,6 +177,7 @@ export function createMutations(deps: InstanceServiceDeps) {
 
       await recordInstanceEvent(
         deps,
+        tx,
         actor,
         'instance.create',
         { id, slug: slug.value },
@@ -280,7 +281,7 @@ export function createMutations(deps: InstanceServiceDeps) {
       }
       await tx.update(instances).set(set).where(eq(instances.id, id));
       if (set.config || secretsReplaced) await bumpInstanceRevision(tx, id);
-      await recordInstanceEvent(deps, actor, 'instance.update', row, { before, after });
+      await recordInstanceEvent(deps, tx, actor, 'instance.update', row, { before, after });
       return loadDto(tx, id);
     });
   }
@@ -332,7 +333,7 @@ export function createMutations(deps: InstanceServiceDeps) {
         })
         .where(eq(instances.id, id));
       await bumpInstanceRevision(tx, id);
-      await recordInstanceEvent(deps, actor, 'instance.rotate_secrets', current, {
+      await recordInstanceEvent(deps, tx, actor, 'instance.rotate_secrets', current, {
         after: { secrets: 'rotated' },
       });
       return loadDto(tx, id);
@@ -371,7 +372,7 @@ export function createMutations(deps: InstanceServiceDeps) {
         .set({ ...next, lastTestAt: null, lastTestOk: null, lastTestError: null })
         .where(eq(instances.id, id));
       await bumpInstanceRevision(tx, id);
-      await recordInstanceEvent(deps, actor, 'instance.set_tls', row, { before, after });
+      await recordInstanceEvent(deps, tx, actor, 'instance.set_tls', row, { before, after });
       return loadDto(tx, id);
     });
   }
@@ -391,6 +392,7 @@ export function createMutations(deps: InstanceServiceDeps) {
       await bumpPolicyEpoch(tx);
       await recordInstanceEvent(
         deps,
+        tx,
         actor,
         enabled ? 'instance.enable' : 'instance.disable',
         row,
@@ -417,7 +419,7 @@ export function createMutations(deps: InstanceServiceDeps) {
       if (row.maxRisk === maxRisk) return loadDto(tx, id);
       await tx.update(instances).set({ maxRisk }).where(eq(instances.id, id));
       await bumpPolicyEpoch(tx);
-      await recordInstanceEvent(deps, actor, 'instance.set_max_risk', row, {
+      await recordInstanceEvent(deps, tx, actor, 'instance.set_max_risk', row, {
         before: { maxRisk: row.maxRisk },
         after: { maxRisk },
       });
@@ -447,7 +449,7 @@ export function createMutations(deps: InstanceServiceDeps) {
         .where(eq(instances.id, id));
       await bumpInstanceRevision(tx, id);
       await bumpPolicyEpoch(tx);
-      await recordInstanceEvent(deps, actor, 'instance.delete', row, {
+      await recordInstanceEvent(deps, tx, actor, 'instance.delete', row, {
         before: { enabled: row.enabled, secretSet: true },
         after: { deleted: true, enabled: false, secretSet: false },
       });

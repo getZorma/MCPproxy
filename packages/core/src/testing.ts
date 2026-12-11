@@ -14,7 +14,7 @@ import {
 import { Result, newId, type GroupId, type InstanceId, type UserId } from '@zorma/shared';
 import { eq } from 'drizzle-orm';
 import type { Actor } from './actor.ts';
-import type { AdminEvent } from './audit.ts';
+import type { AdminEvent, AuditExecutor } from './audit.ts';
 import { MemoryAuditSink } from './audit.ts';
 import type { PasswordHasher, SessionRevoker } from './users/ports.ts';
 import type { DbTransaction } from './users/support.ts';
@@ -43,9 +43,9 @@ export class SlowAuditSink extends MemoryAuditSink {
     super();
     this.delayMs = delayMs;
   }
-  override async recordAdminEvent(event: AdminEvent): Promise<void> {
+  override async recordAdminEvent(event: AdminEvent, tx?: AuditExecutor): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, this.delayMs));
-    await super.recordAdminEvent(event);
+    await super.recordAdminEvent(event, tx);
   }
 }
 
@@ -53,6 +53,18 @@ export class SlowAuditSink extends MemoryAuditSink {
 export class FailingAuditSink extends MemoryAuditSink {
   override async recordAdminEvent(): Promise<void> {
     throw new Error('audit store unavailable');
+  }
+}
+
+/**
+ * Memory sink that also remembers the executor each admin event was recorded with, so tests can
+ * assert that services pass their transaction.
+ */
+export class TxRecordingAuditSink extends MemoryAuditSink {
+  readonly executors: (AuditExecutor | undefined)[] = [];
+  override async recordAdminEvent(event: AdminEvent, tx?: AuditExecutor): Promise<void> {
+    this.executors.push(tx);
+    await super.recordAdminEvent(event, tx);
   }
 }
 

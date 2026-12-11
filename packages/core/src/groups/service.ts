@@ -89,19 +89,23 @@ export function createGroupService(deps: GroupServiceDeps) {
 
   /** Called inside the transaction: if the sink fails, the change rolls back with it. */
   function record(
+    tx: DbTransaction,
     actor: Actor,
     action: string,
     target: { id: GroupId; name: string },
     diff: unknown,
   ) {
-    return audit.recordAdminEvent({
-      actor,
-      action,
-      targetType: 'group',
-      targetId: target.id,
-      targetLabel: target.name,
-      diff,
-    });
+    return audit.recordAdminEvent(
+      {
+        actor,
+        action,
+        targetType: 'group',
+        targetId: target.id,
+        targetLabel: target.name,
+        diff,
+      },
+      tx,
+    );
   }
 
   async function lockGroup(tx: DbTransaction, id: GroupId) {
@@ -143,6 +147,7 @@ export function createGroupService(deps: GroupServiceDeps) {
           throw error;
         }
         await record(
+          tx,
           actor,
           'group.create',
           { id, name: name.data },
@@ -180,6 +185,7 @@ export function createGroupService(deps: GroupServiceDeps) {
             throw error;
           }
           await record(
+            tx,
             actor,
             'group.rename',
             { id, name: name.data },
@@ -209,6 +215,7 @@ export function createGroupService(deps: GroupServiceDeps) {
         if (group.description !== next) {
           await tx.update(userGroups).set({ description: next }).where(eq(userGroups.id, id));
           await record(
+            tx,
             actor,
             'group.describe',
             group,
@@ -241,7 +248,7 @@ export function createGroupService(deps: GroupServiceDeps) {
         const deletedGrants = removed.affectedRows;
         await tx.delete(userGroups).where(eq(userGroups.id, id));
         await bumpPolicyEpoch(tx);
-        await record(actor, 'group.delete', group, {
+        await record(tx, actor, 'group.delete', group, {
           before: {
             name: group.name,
             description: group.description,
@@ -288,7 +295,7 @@ export function createGroupService(deps: GroupServiceDeps) {
           throw error;
         }
         await bumpPolicyEpoch(tx);
-        await record(actor, 'group.add_member', group, {
+        await record(tx, actor, 'group.add_member', group, {
           before: null,
           after: { userId: uid, username: user.username },
         });
@@ -318,7 +325,7 @@ export function createGroupService(deps: GroupServiceDeps) {
           .where(and(eq(groupMembers.groupId, gid), eq(groupMembers.userId, uid)));
         if (result.affectedRows === 0) return Result.ok({ removed: false });
         await bumpPolicyEpoch(tx);
-        await record(actor, 'group.remove_member', group, {
+        await record(tx, actor, 'group.remove_member', group, {
           before: { userId: uid, username: user?.username ?? null },
           after: null,
         });

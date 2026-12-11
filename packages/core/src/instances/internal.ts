@@ -197,22 +197,19 @@ export async function loadDto(db: Database, id: InstanceId): Promise<InstanceDto
   return toDto(found.instance, found.connectorDisplayName);
 }
 
-/** Records an admin event for an instance; call it inside the transaction so a failure rolls back. */
+/** Records an admin event for an instance with the open transaction, so a failure rolls back. */
 export function recordInstanceEvent(
   deps: InstanceServiceDeps,
+  tx: Database,
   actor: Actor,
   action: string,
   row: Pick<InstanceRow, 'id' | 'slug'>,
   diff: unknown,
 ): Promise<void> {
-  return deps.audit.recordAdminEvent({
-    actor,
-    action,
-    targetType: 'instance',
-    targetId: row.id,
-    targetLabel: row.slug,
-    diff,
-  });
+  return deps.audit.recordAdminEvent(
+    { actor, action, targetType: 'instance', targetId: row.id, targetLabel: row.slug, diff },
+    tx,
+  );
 }
 
 /** Admin check and id parsing shared by every mutation of an existing instance. */

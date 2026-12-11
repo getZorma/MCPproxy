@@ -119,20 +119,22 @@ export class SettingsService {
         .onDuplicateKeyUpdate({
           set: { value: next, updatedBy: actor.kind === 'user' ? actor.userId : null },
         });
+      // Same transaction: a failed audit write rolls the change back.
+      await this.#audit.recordAdminEvent(
+        {
+          actor,
+          action: 'settings.update',
+          targetType: 'setting',
+          targetId: key,
+          targetLabel: key,
+          diff: { before, after: next },
+        },
+        tx,
+      );
       return Result.ok({ key, before, after: next, changed: true });
     });
 
-    if (outcome.ok && outcome.value.changed) {
-      getRuntime().settingsCache?.delete(this.#db);
-      await this.#audit.recordAdminEvent({
-        actor,
-        action: 'settings.update',
-        targetType: 'setting',
-        targetId: key,
-        targetLabel: key,
-        diff: { before: outcome.value.before, after: outcome.value.after },
-      });
-    }
+    if (outcome.ok && outcome.value.changed) getRuntime().settingsCache?.delete(this.#db);
     return outcome;
   }
 
