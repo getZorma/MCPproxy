@@ -19,6 +19,8 @@ import {
   type Risk,
   type UserId,
 } from '@zorma/shared';
+import { decodeBase32IgnorePadding } from '@oslojs/encoding';
+import { generateHOTP } from '@oslojs/otp';
 import { eq } from 'drizzle-orm';
 import type { Clock } from './clock.ts';
 import { createSecretBox } from './secret-box-aes.ts';
@@ -169,4 +171,10 @@ export async function policyEpoch(db: Database): Promise<number> {
     .from(gatewayMeta)
     .where(eq(gatewayMeta.id, 1));
   return Number(row!.e);
+}
+
+/** The TOTP code an authenticator app would show at `at` (optionally some steps off). */
+export function totpCode(secretBase32: string, at: Date, offsetSteps = 0): string {
+  const step = BigInt(Math.floor(at.getTime() / 30_000) + offsetSteps);
+  return generateHOTP(decodeBase32IgnorePadding(secretBase32), step, 6);
 }
