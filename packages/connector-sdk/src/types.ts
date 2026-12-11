@@ -17,16 +17,60 @@ export interface UpstreamTls {
 
 export type ProbeFailureKind = 'network' | 'tls' | 'auth' | 'timeout' | 'unexpected';
 
+/** One step of a connection test, in execution order. */
+export interface ProbeStep {
+  /** Stable identifier, e.g. `version`, `permissions`. */
+  name: string;
+  status: 'ok' | 'failed' | 'skipped';
+  durationMs?: number;
+  message?: string;
+}
+
+/** Something the admin should look at even though the test passed (e.g. an over-privileged token). */
+export interface ProbeWarning {
+  code: string;
+  message: string;
+}
+
+/** Whether the configured credentials can run one tool of the connector's catalogue. */
+export interface ProbeCapability {
+  tool: string;
+  /** `partial`: allowed on some objects only (e.g. a few VMs or one pool). */
+  status: 'allowed' | 'partial' | 'denied';
+  /** Privileges that are missing, in the upstream's terms. */
+  missing?: string[];
+}
+
+/** Certificate the upstream presented (see `ObservedCertificate`). */
+export interface ProbeCertificate {
+  fingerprintSha256: string;
+  subject: string;
+  issuer: string;
+  validFrom: string;
+  validTo: string;
+  selfIssued: boolean;
+}
+
+/** Optional detail shared by both probe outcomes. All fields are safe to show in the dashboard. */
+export interface ProbeDetails {
+  steps?: ProbeStep[];
+  warnings?: ProbeWarning[];
+  capabilities?: ProbeCapability[];
+  /** Small facts such as node count, keyed by a stable name. */
+  facts?: Record<string, string | number | boolean | null>;
+  certificate?: ProbeCertificate;
+}
+
 /** Result of `testConnection`. Messages are shown in the dashboard and must not contain secrets. */
 export type ProbeResult =
-  | { ok: true; message?: string; version?: string }
-  | {
+  | ({ ok: true; message?: string; version?: string } & ProbeDetails)
+  | ({
       ok: false;
       kind: ProbeFailureKind;
       message: string;
       /** Lowercase hex SHA-256 of the certificate the upstream presented, for TLS failures. */
       observedFingerprintSha256?: string;
-    };
+    } & ProbeDetails);
 
 export interface ToolProgress {
   progress: number;

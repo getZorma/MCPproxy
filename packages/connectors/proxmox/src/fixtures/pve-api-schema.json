@@ -1,0 +1,2154 @@
+{
+  "source": "https://pve.proxmox.com/pve-docs/api-viewer/apidoc.js",
+  "retrieved": "2026-12-11",
+  "note": "Trimmed to the endpoints in src/api.ts. Regenerate with scripts/update-api-schema.ts.",
+  "endpoints": {
+    "/access/permissions": {
+      "GET": {
+        "permissions": {
+          "description": "Each user/token is allowed to dump their own permissions (or that of owned tokens). A user can dump the permissions of another user or their tokens if they have 'Sys.Audit' permission on /access.",
+          "user": "all"
+        },
+        "allowtoken": 1,
+        "parameters": {
+          "path": {
+            "type": "string",
+            "optional": 1
+          },
+          "userid": {
+            "type": "string",
+            "optional": 1
+          }
+        }
+      }
+    },
+    "/cluster/backup": {
+      "GET": {
+        "permissions": {
+          "check": ["perm", "/", ["Sys.Audit"]]
+        },
+        "allowtoken": 1,
+        "parameters": {}
+      }
+    },
+    "/cluster/firewall/rules": {
+      "GET": {
+        "permissions": {
+          "check": ["perm", "/", ["Sys.Audit"]]
+        },
+        "allowtoken": 1,
+        "parameters": {}
+      }
+    },
+    "/cluster/nextid": {
+      "GET": {
+        "permissions": {
+          "user": "all"
+        },
+        "allowtoken": 1,
+        "parameters": {
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "optional": 1,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/cluster/resources": {
+      "GET": {
+        "permissions": {
+          "user": "all"
+        },
+        "allowtoken": 1,
+        "parameters": {
+          "type": {
+            "enum": ["vm", "storage", "node", "sdn"],
+            "optional": 1,
+            "type": "string"
+          }
+        }
+      }
+    },
+    "/cluster/status": {
+      "GET": {
+        "permissions": {
+          "check": ["perm", "/", ["Sys.Audit"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {}
+      }
+    },
+    "/cluster/tasks": {
+      "GET": {
+        "permissions": {
+          "user": "all"
+        },
+        "allowtoken": 1,
+        "parameters": {}
+      }
+    },
+    "/nodes": {
+      "GET": {
+        "permissions": {
+          "user": "all"
+        },
+        "allowtoken": 1,
+        "parameters": {}
+      }
+    },
+    "/nodes/{node}/firewall/rules": {
+      "GET": {
+        "permissions": {
+          "check": ["perm", "/nodes/{node}", ["Sys.Audit"]]
+        },
+        "allowtoken": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/lxc/{vmid}": {
+      "DELETE": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Allocate"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "destroy-unreferenced-disks": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "force": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "purge": {
+            "optional": 1,
+            "type": "boolean"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/lxc/{vmid}/clone": {
+      "POST": {
+        "permissions": {
+          "check": [
+            "and",
+            ["perm", "/vms/{vmid}", ["VM.Clone"]],
+            [
+              "or",
+              ["perm", "/vms/{newid}", ["VM.Allocate"]],
+              ["perm", "/pool/{pool}", ["VM.Allocate"], "require_param", "pool"]
+            ]
+          ],
+          "description": "You need 'VM.Clone' permissions on /vms/{vmid}, and 'VM.Allocate' permissions on /vms/{newid} (or on the VM pool /pool/{pool}). You also need 'Datastore.AllocateSpace' on any used storage, and 'SDN.Use' on any bridge."
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "bwlimit": {
+            "type": "number",
+            "optional": 1
+          },
+          "description": {
+            "optional": 1,
+            "type": "string"
+          },
+          "full": {
+            "optional": 1,
+            "type": "boolean"
+          },
+          "hostname": {
+            "format": "dns-name",
+            "optional": 1,
+            "type": "string"
+          },
+          "newid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "pool": {
+            "format": "pve-poolid",
+            "optional": 1,
+            "type": "string"
+          },
+          "snapname": {
+            "format": "pve-configid",
+            "optional": 1,
+            "type": "string"
+          },
+          "storage": {
+            "format": "pve-storage-id",
+            "optional": 1,
+            "type": "string"
+          },
+          "target": {
+            "format": "pve-node",
+            "optional": 1,
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/lxc/{vmid}/config": {
+      "GET": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Audit"]]
+        },
+        "allowtoken": 1,
+        "parameters": {
+          "current": {
+            "optional": 1,
+            "type": "boolean"
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "snapshot": {
+            "format": "pve-configid",
+            "optional": 1,
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      },
+      "PUT": {
+        "permissions": {
+          "check": [
+            "perm",
+            "/vms/{vmid}",
+            [
+              "VM.Config.Disk",
+              "VM.Config.CPU",
+              "VM.Config.Memory",
+              "VM.Config.Network",
+              "VM.Config.Options"
+            ],
+            "any",
+            1
+          ],
+          "description": "non-volume mount points in rootfs and mp[n] are restricted to root@pam"
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "arch": {
+            "type": "string",
+            "optional": 1
+          },
+          "cmode": {
+            "type": "string",
+            "optional": 1
+          },
+          "console": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "cores": {
+            "maximum": 8192,
+            "minimum": 1,
+            "optional": 1,
+            "type": "integer"
+          },
+          "cpulimit": {
+            "maximum": 8192,
+            "minimum": 0,
+            "optional": 1,
+            "type": "number"
+          },
+          "cpuunits": {
+            "type": "integer",
+            "optional": 1
+          },
+          "debug": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "delete": {
+            "format": "pve-configid-list",
+            "optional": 1,
+            "type": "string"
+          },
+          "description": {
+            "optional": 1,
+            "type": "string"
+          },
+          "dev[n]": {
+            "type": "string",
+            "optional": 1
+          },
+          "digest": {
+            "optional": 1,
+            "type": "string"
+          },
+          "entrypoint": {
+            "type": "string",
+            "optional": 1
+          },
+          "env": {
+            "type": "string",
+            "optional": 1
+          },
+          "features": {
+            "type": "string",
+            "optional": 1
+          },
+          "hookscript": {
+            "type": "string",
+            "optional": 1
+          },
+          "hostname": {
+            "format": "dns-name",
+            "optional": 1,
+            "type": "string"
+          },
+          "lock": {
+            "type": "string",
+            "optional": 1
+          },
+          "memory": {
+            "minimum": 16,
+            "optional": 1,
+            "type": "integer"
+          },
+          "mp[n]": {
+            "type": "string",
+            "optional": 1
+          },
+          "nameserver": {
+            "type": "string",
+            "optional": 1
+          },
+          "net[n]": {
+            "type": "string",
+            "optional": 1
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "onboot": {
+            "optional": 1,
+            "type": "boolean"
+          },
+          "ostype": {
+            "type": "string",
+            "optional": 1
+          },
+          "protection": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "revert": {
+            "type": "string",
+            "optional": 1
+          },
+          "rootfs": {
+            "type": "string",
+            "optional": 1
+          },
+          "searchdomain": {
+            "type": "string",
+            "optional": 1
+          },
+          "startup": {
+            "type": "string",
+            "optional": 1
+          },
+          "swap": {
+            "type": "integer",
+            "optional": 1
+          },
+          "tags": {
+            "format": "pve-tag-list",
+            "optional": 1,
+            "type": "string"
+          },
+          "template": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "timezone": {
+            "type": "string",
+            "optional": 1
+          },
+          "tty": {
+            "type": "integer",
+            "optional": 1
+          },
+          "unprivileged": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "unused[n]": {
+            "type": "string",
+            "optional": 1
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/lxc/{vmid}/firewall/rules": {
+      "GET": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Audit"]]
+        },
+        "allowtoken": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/lxc/{vmid}/migrate": {
+      "GET": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Migrate"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "target": {
+            "format": "pve-node",
+            "optional": 1,
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      },
+      "POST": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Migrate"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "bwlimit": {
+            "type": "number",
+            "optional": 1
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "online": {
+            "optional": 1,
+            "type": "boolean"
+          },
+          "restart": {
+            "optional": 1,
+            "type": "boolean"
+          },
+          "skip-config-check": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "target": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "target-storage": {
+            "format": "storage-pair-list",
+            "optional": 1,
+            "type": "string"
+          },
+          "timeout": {
+            "type": "integer",
+            "optional": 1
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/lxc/{vmid}/snapshot": {
+      "GET": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Audit"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      },
+      "POST": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Snapshot"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "description": {
+            "optional": 1,
+            "type": "string"
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "snapname": {
+            "format": "pve-configid",
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/lxc/{vmid}/snapshot/{snapname}": {
+      "DELETE": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Snapshot"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "force": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "snapname": {
+            "format": "pve-configid",
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/lxc/{vmid}/snapshot/{snapname}/rollback": {
+      "POST": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Snapshot", "VM.Snapshot.Rollback"], "any", 1]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "snapname": {
+            "format": "pve-configid",
+            "type": "string"
+          },
+          "start": {
+            "optional": 1,
+            "type": "boolean"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/lxc/{vmid}/status/current": {
+      "GET": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Audit"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/lxc/{vmid}/status/reboot": {
+      "POST": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.PowerMgmt"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "timeout": {
+            "minimum": 0,
+            "optional": 1,
+            "type": "integer"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/lxc/{vmid}/status/shutdown": {
+      "POST": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.PowerMgmt"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "forceStop": {
+            "optional": 1,
+            "type": "boolean"
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "timeout": {
+            "minimum": 0,
+            "optional": 1,
+            "type": "integer"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/lxc/{vmid}/status/start": {
+      "POST": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.PowerMgmt"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "debug": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "skiplock": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/lxc/{vmid}/status/stop": {
+      "POST": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.PowerMgmt"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "overrule-shutdown": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "skiplock": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/network": {
+      "GET": {
+        "permissions": {
+          "user": "all"
+        },
+        "allowtoken": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "bridge",
+              "bond",
+              "eth",
+              "alias",
+              "vlan",
+              "fabric",
+              "OVSBridge",
+              "OVSBond",
+              "OVSPort",
+              "OVSIntPort",
+              "vnet",
+              "any_bridge",
+              "any_local_bridge",
+              "include_sdn"
+            ],
+            "optional": 1,
+            "type": "string"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/qemu/{vmid}": {
+      "DELETE": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Allocate"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "destroy-unreferenced-disks": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "purge": {
+            "optional": 1,
+            "type": "boolean"
+          },
+          "skiplock": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/qemu/{vmid}/agent/get-osinfo": {
+      "GET": {
+        "permissions": {
+          "check": [
+            "perm",
+            "/vms/{vmid}",
+            ["VM.GuestAgent.Audit", "VM.GuestAgent.Unrestricted"],
+            "any",
+            1
+          ]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/qemu/{vmid}/agent/network-get-interfaces": {
+      "GET": {
+        "permissions": {
+          "check": [
+            "perm",
+            "/vms/{vmid}",
+            ["VM.GuestAgent.Audit", "VM.GuestAgent.Unrestricted"],
+            "any",
+            1
+          ]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/qemu/{vmid}/clone": {
+      "POST": {
+        "permissions": {
+          "check": [
+            "and",
+            ["perm", "/vms/{vmid}", ["VM.Clone"]],
+            [
+              "or",
+              ["perm", "/vms/{newid}", ["VM.Allocate"]],
+              ["perm", "/pool/{pool}", ["VM.Allocate"], "require_param", "pool"]
+            ]
+          ],
+          "description": "You need 'VM.Clone' permissions on /vms/{vmid}, and 'VM.Allocate' permissions on /vms/{newid} (or on the VM pool /pool/{pool}). You also need 'Datastore.AllocateSpace' on any used storage and 'SDN.Use' on any used bridge/vnet"
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "bwlimit": {
+            "type": "integer",
+            "optional": 1
+          },
+          "description": {
+            "optional": 1,
+            "type": "string"
+          },
+          "format": {
+            "type": "string",
+            "optional": 1
+          },
+          "full": {
+            "optional": 1,
+            "type": "boolean"
+          },
+          "name": {
+            "format": "dns-name",
+            "optional": 1,
+            "type": "string"
+          },
+          "newid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "pool": {
+            "format": "pve-poolid",
+            "optional": 1,
+            "type": "string"
+          },
+          "snapname": {
+            "format": "pve-configid",
+            "optional": 1,
+            "type": "string"
+          },
+          "storage": {
+            "format": "pve-storage-id",
+            "optional": 1,
+            "type": "string"
+          },
+          "target": {
+            "format": "pve-node",
+            "optional": 1,
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/qemu/{vmid}/config": {
+      "GET": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Audit"]]
+        },
+        "allowtoken": 1,
+        "parameters": {
+          "current": {
+            "optional": 1,
+            "type": "boolean"
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "snapshot": {
+            "format": "pve-configid",
+            "optional": 1,
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      },
+      "PUT": {
+        "permissions": {
+          "check": [
+            "perm",
+            "/vms/{vmid}",
+            [
+              "VM.Config.Disk",
+              "VM.Config.CDROM",
+              "VM.Config.CPU",
+              "VM.Config.Memory",
+              "VM.Config.Network",
+              "VM.Config.HWType",
+              "VM.Config.Options",
+              "VM.Config.Cloudinit"
+            ],
+            "any",
+            1
+          ]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "acpi": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "affinity": {
+            "type": "string",
+            "optional": 1
+          },
+          "agent": {
+            "type": "string",
+            "optional": 1
+          },
+          "allow-ksm": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "amd-sev": {
+            "type": "string",
+            "optional": 1
+          },
+          "arch": {
+            "type": "string",
+            "optional": 1
+          },
+          "args": {
+            "type": "string",
+            "optional": 1
+          },
+          "audio0": {
+            "type": "string",
+            "optional": 1
+          },
+          "autostart": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "balloon": {
+            "minimum": 0,
+            "optional": 1,
+            "type": "integer"
+          },
+          "bios": {
+            "type": "string",
+            "optional": 1
+          },
+          "boot": {
+            "type": "string",
+            "optional": 1
+          },
+          "bootdisk": {
+            "type": "string",
+            "optional": 1
+          },
+          "cdrom": {
+            "type": "string",
+            "optional": 1
+          },
+          "cicustom": {
+            "type": "string",
+            "optional": 1
+          },
+          "cipassword": {
+            "type": "string",
+            "optional": 1
+          },
+          "citype": {
+            "type": "string",
+            "optional": 1
+          },
+          "ciupgrade": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "ciuser": {
+            "type": "string",
+            "optional": 1
+          },
+          "cores": {
+            "minimum": 1,
+            "optional": 1,
+            "type": "integer"
+          },
+          "cpu": {
+            "type": "string",
+            "optional": 1
+          },
+          "cpulimit": {
+            "maximum": 128,
+            "minimum": 0,
+            "optional": 1,
+            "type": "number"
+          },
+          "cpuunits": {
+            "type": "integer",
+            "optional": 1
+          },
+          "delete": {
+            "format": "pve-configid-list",
+            "optional": 1,
+            "type": "string"
+          },
+          "description": {
+            "optional": 1,
+            "type": "string"
+          },
+          "digest": {
+            "optional": 1,
+            "type": "string"
+          },
+          "efidisk0": {
+            "type": "string",
+            "optional": 1
+          },
+          "force": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "freeze": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "hookscript": {
+            "type": "string",
+            "optional": 1
+          },
+          "hostpci[n]": {
+            "type": "string",
+            "optional": 1
+          },
+          "hotplug": {
+            "type": "string",
+            "optional": 1
+          },
+          "hugepages": {
+            "type": "string",
+            "optional": 1
+          },
+          "ide[n]": {
+            "type": "string",
+            "optional": 1
+          },
+          "intel-tdx": {
+            "type": "string",
+            "optional": 1
+          },
+          "ipconfig[n]": {
+            "type": "string",
+            "optional": 1
+          },
+          "ivshmem": {
+            "type": "string",
+            "optional": 1
+          },
+          "keephugepages": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "keyboard": {
+            "type": "string",
+            "optional": 1
+          },
+          "kvm": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "localtime": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "lock": {
+            "type": "string",
+            "optional": 1
+          },
+          "machine": {
+            "type": "string",
+            "optional": 1
+          },
+          "memory": {
+            "optional": 1,
+            "type": "string"
+          },
+          "migrate_downtime": {
+            "type": "number",
+            "optional": 1
+          },
+          "migrate_speed": {
+            "type": "integer",
+            "optional": 1
+          },
+          "name": {
+            "format": "dns-name",
+            "optional": 1,
+            "type": "string"
+          },
+          "nameserver": {
+            "type": "string",
+            "optional": 1
+          },
+          "net[n]": {
+            "type": "string",
+            "optional": 1
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "numa": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "numa[n]": {
+            "type": "string",
+            "optional": 1
+          },
+          "onboot": {
+            "optional": 1,
+            "type": "boolean"
+          },
+          "ostype": {
+            "type": "string",
+            "optional": 1
+          },
+          "parallel[n]": {
+            "type": "string",
+            "optional": 1
+          },
+          "protection": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "reboot": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "revert": {
+            "type": "string",
+            "optional": 1
+          },
+          "rng0": {
+            "type": "string",
+            "optional": 1
+          },
+          "sata[n]": {
+            "type": "string",
+            "optional": 1
+          },
+          "scsi[n]": {
+            "type": "string",
+            "optional": 1
+          },
+          "scsihw": {
+            "type": "string",
+            "optional": 1
+          },
+          "searchdomain": {
+            "type": "string",
+            "optional": 1
+          },
+          "serial[n]": {
+            "type": "string",
+            "optional": 1
+          },
+          "shares": {
+            "type": "integer",
+            "optional": 1
+          },
+          "skiplock": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "smbios1": {
+            "type": "string",
+            "optional": 1
+          },
+          "smp": {
+            "type": "integer",
+            "optional": 1
+          },
+          "sockets": {
+            "type": "integer",
+            "optional": 1
+          },
+          "spice_enhancements": {
+            "type": "string",
+            "optional": 1
+          },
+          "sshkeys": {
+            "type": "string",
+            "optional": 1
+          },
+          "startdate": {
+            "type": "string",
+            "optional": 1
+          },
+          "startup": {
+            "type": "string",
+            "optional": 1
+          },
+          "tablet": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "tags": {
+            "format": "pve-tag-list",
+            "optional": 1,
+            "type": "string"
+          },
+          "tdf": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "template": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "tpmstate0": {
+            "type": "string",
+            "optional": 1
+          },
+          "unused[n]": {
+            "type": "string",
+            "optional": 1
+          },
+          "usb[n]": {
+            "type": "string",
+            "optional": 1
+          },
+          "vcpus": {
+            "type": "integer",
+            "optional": 1
+          },
+          "vga": {
+            "type": "string",
+            "optional": 1
+          },
+          "virtio[n]": {
+            "type": "string",
+            "optional": 1
+          },
+          "virtiofs[n]": {
+            "type": "string",
+            "optional": 1
+          },
+          "vmgenid": {
+            "type": "string",
+            "optional": 1
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          },
+          "vmstatestorage": {
+            "type": "string",
+            "optional": 1
+          },
+          "watchdog": {
+            "type": "string",
+            "optional": 1
+          }
+        }
+      }
+    },
+    "/nodes/{node}/qemu/{vmid}/firewall/rules": {
+      "GET": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Audit"]]
+        },
+        "allowtoken": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/qemu/{vmid}/migrate": {
+      "GET": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Migrate"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "target": {
+            "format": "pve-node",
+            "optional": 1,
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      },
+      "POST": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Migrate"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "bwlimit": {
+            "type": "integer",
+            "optional": 1
+          },
+          "force": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "migration_network": {
+            "type": "string",
+            "optional": 1
+          },
+          "migration_type": {
+            "type": "string",
+            "optional": 1
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "online": {
+            "optional": 1,
+            "type": "boolean"
+          },
+          "skip-config-check": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "target": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "targetstorage": {
+            "format": "storage-pair-list",
+            "optional": 1,
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          },
+          "with-conntrack-state": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "with-local-disks": {
+            "optional": 1,
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/qemu/{vmid}/snapshot": {
+      "GET": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Audit"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      },
+      "POST": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Snapshot"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "description": {
+            "optional": 1,
+            "type": "string"
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "snapname": {
+            "format": "pve-configid",
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          },
+          "vmstate": {
+            "optional": 1,
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/qemu/{vmid}/snapshot/{snapname}": {
+      "DELETE": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Snapshot"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "force": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "snapname": {
+            "format": "pve-configid",
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/qemu/{vmid}/snapshot/{snapname}/rollback": {
+      "POST": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Snapshot", "VM.Snapshot.Rollback"], "any", 1]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "snapname": {
+            "format": "pve-configid",
+            "type": "string"
+          },
+          "start": {
+            "optional": 1,
+            "type": "boolean"
+          },
+          "sync-time-on-resume": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/qemu/{vmid}/status/current": {
+      "GET": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.Audit"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/qemu/{vmid}/status/reboot": {
+      "POST": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.PowerMgmt"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "timeout": {
+            "minimum": 0,
+            "optional": 1,
+            "type": "integer"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/qemu/{vmid}/status/shutdown": {
+      "POST": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.PowerMgmt"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "forceStop": {
+            "optional": 1,
+            "type": "boolean"
+          },
+          "keepActive": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "skiplock": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "timeout": {
+            "minimum": 0,
+            "optional": 1,
+            "type": "integer"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/qemu/{vmid}/status/start": {
+      "POST": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.PowerMgmt"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "force-cpu": {
+            "type": "string",
+            "optional": 1
+          },
+          "machine": {
+            "type": "string",
+            "optional": 1
+          },
+          "migratedfrom": {
+            "type": "string",
+            "optional": 1
+          },
+          "migration_network": {
+            "type": "string",
+            "optional": 1
+          },
+          "migration_type": {
+            "type": "string",
+            "optional": 1
+          },
+          "nets-host-mtu": {
+            "type": "string",
+            "optional": 1
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "skiplock": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "stateuri": {
+            "type": "string",
+            "optional": 1
+          },
+          "sync-time-on-resume": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "targetstorage": {
+            "type": "string",
+            "optional": 1
+          },
+          "timeout": {
+            "type": "integer",
+            "optional": 1
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          },
+          "with-conntrack-state": {
+            "type": "boolean",
+            "optional": 1
+          }
+        }
+      }
+    },
+    "/nodes/{node}/qemu/{vmid}/status/stop": {
+      "POST": {
+        "permissions": {
+          "check": ["perm", "/vms/{vmid}", ["VM.PowerMgmt"]]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "keepActive": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "migratedfrom": {
+            "type": "string",
+            "optional": 1
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "overrule-shutdown": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "skiplock": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "timeout": {
+            "type": "integer",
+            "optional": 1
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/status": {
+      "GET": {
+        "permissions": {
+          "check": ["perm", "/nodes/{node}", ["Sys.Audit"]]
+        },
+        "allowtoken": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/storage": {
+      "GET": {
+        "permissions": {
+          "description": "Only list entries where you have 'Datastore.Audit' or 'Datastore.AllocateSpace' permissions on '/storage/<storage>'",
+          "user": "all"
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "content": {
+            "format": "pve-storage-content-list",
+            "optional": 1,
+            "type": "string"
+          },
+          "enabled": {
+            "optional": 1,
+            "type": "boolean"
+          },
+          "format": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "storage": {
+            "type": "string",
+            "optional": 1
+          },
+          "target": {
+            "type": "string",
+            "optional": 1
+          }
+        }
+      }
+    },
+    "/nodes/{node}/storage/{storage}/content": {
+      "GET": {
+        "permissions": {
+          "check": [
+            "perm",
+            "/storage/{storage}",
+            ["Datastore.Audit", "Datastore.AllocateSpace"],
+            "any",
+            1
+          ]
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "content": {
+            "format": "pve-storage-content",
+            "optional": 1,
+            "type": "string"
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "storage": {
+            "format": "pve-storage-id",
+            "type": "string"
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "optional": 1,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/tasks": {
+      "GET": {
+        "permissions": {
+          "description": "List task associated with the current user, or all task the user has 'Sys.Audit' permissions on /nodes/<node> (the <node> the task runs on).",
+          "user": "all"
+        },
+        "allowtoken": 1,
+        "parameters": {
+          "errors": {
+            "optional": 1,
+            "type": "boolean"
+          },
+          "limit": {
+            "minimum": 0,
+            "optional": 1,
+            "type": "integer"
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "since": {
+            "optional": 1,
+            "type": "integer"
+          },
+          "source": {
+            "enum": ["archive", "active", "all"],
+            "optional": 1,
+            "type": "string"
+          },
+          "start": {
+            "minimum": 0,
+            "optional": 1,
+            "type": "integer"
+          },
+          "statusfilter": {
+            "type": "string",
+            "optional": 1
+          },
+          "typefilter": {
+            "optional": 1,
+            "type": "string"
+          },
+          "until": {
+            "type": "integer",
+            "optional": 1
+          },
+          "userfilter": {
+            "type": "string",
+            "optional": 1
+          },
+          "vmid": {
+            "format": "pve-vmid",
+            "maximum": 999999999,
+            "minimum": 100,
+            "optional": 1,
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/tasks/{upid}/log": {
+      "GET": {
+        "permissions": {
+          "description": "The user needs 'Sys.Audit' permissions on '/nodes/<node>' if they aren't the owner of the task.",
+          "user": "all"
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "download": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "limit": {
+            "minimum": 0,
+            "optional": 1,
+            "type": "integer"
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "start": {
+            "minimum": 0,
+            "optional": 1,
+            "type": "integer"
+          },
+          "upid": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/tasks/{upid}/status": {
+      "GET": {
+        "permissions": {
+          "description": "The user needs 'Sys.Audit' permissions on '/nodes/<node>' if they are not the owner of the task.",
+          "user": "all"
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "upid": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "/nodes/{node}/vzdump": {
+      "POST": {
+        "permissions": {
+          "description": "The user needs 'VM.Backup' permissions on any VM, and 'Datastore.AllocateSpace' on the backup storage (and fleecing storage when fleecing is used). The 'tmpdir', 'dumpdir', 'script' and 'job-id' parameters are restricted to the 'root@pam' user. The 'prune-backups' setting requires 'Datastore.Allocate' on the backup storage. The 'bwlimit', 'performance' and 'ionice' parameters require 'Sys.Modify' on '/'. The 'stop' parameter requires 'Sys.Modify' on '/nodes/{node}'",
+          "user": "all"
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "all": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "bwlimit": {
+            "type": "integer",
+            "optional": 1
+          },
+          "compress": {
+            "enum": ["0", "1", "gzip", "lzo", "zstd"],
+            "optional": 1,
+            "type": "string"
+          },
+          "dumpdir": {
+            "type": "string",
+            "optional": 1
+          },
+          "exclude": {
+            "type": "string",
+            "optional": 1
+          },
+          "exclude-path": {
+            "type": "array",
+            "optional": 1
+          },
+          "fleecing": {
+            "type": "string",
+            "optional": 1
+          },
+          "ionice": {
+            "type": "integer",
+            "optional": 1
+          },
+          "job-id": {
+            "type": "string",
+            "optional": 1
+          },
+          "lockwait": {
+            "type": "integer",
+            "optional": 1
+          },
+          "mailnotification": {
+            "type": "string",
+            "optional": 1
+          },
+          "mailto": {
+            "type": "string",
+            "optional": 1
+          },
+          "mode": {
+            "enum": ["snapshot", "suspend", "stop"],
+            "optional": 1,
+            "type": "string"
+          },
+          "node": {
+            "format": "pve-node",
+            "optional": 1,
+            "type": "string"
+          },
+          "notes-template": {
+            "optional": 1,
+            "type": "string"
+          },
+          "notification-mode": {
+            "type": "string",
+            "optional": 1
+          },
+          "pbs-change-detection-mode": {
+            "type": "string",
+            "optional": 1
+          },
+          "performance": {
+            "type": "string",
+            "optional": 1
+          },
+          "pigz": {
+            "type": "integer",
+            "optional": 1
+          },
+          "pool": {
+            "type": "string",
+            "optional": 1
+          },
+          "protected": {
+            "optional": 1,
+            "type": "boolean"
+          },
+          "prune-backups": {
+            "type": "string",
+            "optional": 1
+          },
+          "quiet": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "remove": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "script": {
+            "type": "string",
+            "optional": 1
+          },
+          "stdexcludes": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "stdout": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "stop": {
+            "type": "boolean",
+            "optional": 1
+          },
+          "stopwait": {
+            "type": "integer",
+            "optional": 1
+          },
+          "storage": {
+            "format": "pve-storage-id",
+            "optional": 1,
+            "type": "string"
+          },
+          "tmpdir": {
+            "type": "string",
+            "optional": 1
+          },
+          "vmid": {
+            "format": "pve-vmid-list",
+            "optional": 1,
+            "type": "string"
+          },
+          "zstd": {
+            "type": "integer",
+            "optional": 1
+          }
+        }
+      }
+    },
+    "/version": {
+      "GET": {
+        "permissions": {
+          "user": "all"
+        },
+        "allowtoken": 1,
+        "parameters": {}
+      }
+    }
+  }
+}
