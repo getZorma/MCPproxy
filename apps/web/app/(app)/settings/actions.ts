@@ -1,0 +1,43 @@
+'use server';
+
+import { AppError, ErrorCode, Result } from '@zorma/shared';
+import { z } from 'zod';
+import { action, unwrap } from '@/lib/actions/action';
+import { getServices } from '@/lib/server/container';
+import { applyInDependencyOrder } from '@/lib/server/settings-apply';
+import { parseSettingsForm } from '@/lib/ui/settings-parse';
+
+const field = z.string().max(12);
+
+const schema = z.object({
+  sessionIdleMinutes: field,
+  sessionAbsoluteHours: field,
+  tokenDefaultDays: field,
+  tokenMaxDays: field,
+  auditRetentionDays: field,
+});
+
+/**
+ * Saves the settings form. Validation (ranges, rules across settings) uses the settings
+ * service's own definitions; the service validates again on every write and records one
+ * `settings.update` admin event per changed value. Answers `reauth_required` as soon as the
+ * service does, so the dialog can ask and the form can send the same values again.
+ */
+export const saveSettings = action(schema, { role: 'admin' }, async (input, ctx) => {
+  const services = await getServices();
+  const parsed = parseSettingsForm(input, await services.settings.getAll());
+  if (!parsed.ok) {
+    throw new AppError(ErrorCode.ValidationFailed, 'Some settings are invalid.', {
+      details: { fieldErrors: parsed.fieldErrors },
+    });
+  }
+
+  const changes = parsed.changed.map((key) => [key, parsed.values[key] as number] as const);
+  const failure = await applyInDependencyOrder(changes, async (key, value) => {
+    const result = await services.settings.set(ctx.actor, key, value);
+    return result.ok ? { ok: true } : { ok: false, error: result.error };
+  });
+  if (failure) unwrap(Result.err(failure));
+
+  return { changed: parsed.changed };
+});
