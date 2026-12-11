@@ -1,0 +1,19 @@
+{
+  "name": "@zorma/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@zorma/auth": "workspace:*",
+    "@zorma/connector-sdk": "workspace:*",
+    "@zorma/db": "workspace:*",
+    "@zorma/shared": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

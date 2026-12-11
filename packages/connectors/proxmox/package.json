@@ -1,0 +1,18 @@
+{
+  "name": "@zorma/connector-proxmox",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@zorma/connector-sdk": "workspace:*",
+    "@zorma/shared": "workspace:*",
+    "undici": "8.14.1",
+    "zod": "4.6.7"
+  }
+}

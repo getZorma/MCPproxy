@@ -1,0 +1,24 @@
+{
+  "name": "@zorma/db",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./src/schema/index.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "generate": "drizzle-kit generate",
+    "migrate": "node src/migrate-cli.ts"
+  },
+  "dependencies": {
+    "@zorma/shared": "workspace:*",
+    "drizzle-orm": "1.0.0-rc.6",
+    "mysql2": "3.26.6"
+  },
+  "devDependencies": {
+    "drizzle-kit": "1.0.0-rc.6"
+  }
+}

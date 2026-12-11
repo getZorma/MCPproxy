@@ -1,0 +1,17 @@
+{
+  "name": "@zorma/jobs",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@zorma/core": "workspace:*",
+    "@zorma/db": "workspace:*",
+    "@zorma/shared": "workspace:*"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "@zorma/gateway",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.5.0",
+    "@zorma/auth": "workspace:*",
+    "@zorma/connector-sdk": "workspace:*",
+    "@zorma/core": "workspace:*",
+    "@zorma/shared": "workspace:*",
+    "zod": "4.6.7"
+  }
+}
