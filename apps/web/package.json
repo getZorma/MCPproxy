@@ -26,6 +26,7 @@
     "@tailwindcss/postcss": "4.3.5",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
+    "esbuild": "0.28.2",
     "postcss": "8.5.35",
     "tailwindcss": "4.3.5"
   }

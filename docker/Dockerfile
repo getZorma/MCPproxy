@@ -1,0 +1,65 @@
+# syntax=docker/dockerfile:1
+# Build from the repository root:  docker build -f docker/Dockerfile -t zorma-mcptools .
+
+ARG NODE_IMAGE=node:26-slim
+
+# ---------------------------------------------------------------------------------------------
+FROM ${NODE_IMAGE} AS build
+ENV NEXT_TELEMETRY_DISABLED=1 CI=1
+RUN npm install --global --no-fund --no-audit pnpm@12.8.1
+WORKDIR /repo
+
+# Dependencies first, so source changes do not invalidate this layer. Every workspace manifest
+# is needed for the frozen lockfile check.
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/web/package.json apps/web/
+COPY packages/auth/package.json packages/auth/
+COPY packages/connector-sdk/package.json packages/connector-sdk/
+COPY packages/connectors/proxmox/package.json packages/connectors/proxmox/
+COPY packages/core/package.json packages/core/
+COPY packages/db/package.json packages/db/
+COPY packages/gateway/package.json packages/gateway/
+COPY packages/jobs/package.json packages/jobs/
+COPY packages/shared/package.json packages/shared/
+RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+    pnpm install --frozen-lockfile
+
+COPY . .
+# `public` may not exist in the repository; the runtime stage copies it unconditionally.
+RUN mkdir -p apps/web/public \
+    && pnpm build \
+    # One self-contained file for the migration step: the standalone output only contains what the
+    # server imports, and the workspace packages are TypeScript sources.
+    && pnpm --filter web exec esbuild ../../docker/migrate.mjs \
+        --bundle --platform=node --format=esm --target=node26 --minify \
+        --banner:js="import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" \
+        --outfile=/repo/dist/migrate.mjs
+
+# ---------------------------------------------------------------------------------------------
+FROM ${NODE_IMAGE} AS runtime
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    PORT=3000 \
+    HOSTNAME=0.0.0.0 \
+    MIGRATIONS_FOLDER=/app/migrations
+WORKDIR /app
+
+# Next.js standalone server (traced production dependencies only), then the assets it does not copy.
+COPY --from=build --chown=root:root /repo/apps/web/.next/standalone ./
+COPY --from=build --chown=root:root /repo/apps/web/.next/static ./apps/web/.next/static
+COPY --from=build --chown=root:root /repo/apps/web/public ./apps/web/public
+COPY --from=build --chown=root:root /repo/packages/db/drizzle ./migrations
+COPY --from=build --chown=root:root /repo/dist/migrate.mjs ./migrate.mjs
+COPY --chown=root:root docker/entrypoint.sh docker/healthcheck.mjs ./
+# Next.js may write its runtime cache here; everything else is read-only for the runtime user.
+RUN chmod 0555 entrypoint.sh \
+    && mkdir -p apps/web/.next/cache \
+    && chown node:node apps/web/.next/cache
+
+USER node
+EXPOSE 3000
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=40s --retries=3 \
+    CMD ["node", "/app/healthcheck.mjs"]
+
+ENTRYPOINT ["/app/entrypoint.sh"]
