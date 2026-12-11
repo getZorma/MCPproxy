@@ -42,7 +42,7 @@ curl -i -X POST http://localhost:3000/mcp/example   # 401 without a bearer token
 | `pnpm test`        | Vitest; MySQL integration tests run when `TEST_DATABASE_URL` is set        |
 | `pnpm build`       | Production build of `apps/web` (standalone output)                         |
 | `pnpm db:up`       | Start the development database and wait until it is healthy                |
-| `pnpm db:down`     | Stop it (data stays in the `mysql-data` volume; add `-v` to delete it)     |
+| `pnpm db:down`     | Stop it (data stays in the `mysql-data` volume; `docker compose down -v` deletes it) |
 | `pnpm db:generate` | Generate a SQL migration from schema changes in `packages/db/src/schema`   |
 | `pnpm db:migrate`  | Apply pending migrations to `DATABASE_URL`                                 |
 
