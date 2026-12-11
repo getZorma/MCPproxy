@@ -2,6 +2,9 @@ import { z } from 'zod';
 
 const days = (min: number, max: number) => z.number().int().min(min).max(max);
 
+/** Shortest audit retention that can be configured. */
+export const MIN_AUDIT_RETENTION_DAYS = 30;
+
 /**
  * All known settings: name → schema, default and optional cross-field check.
  * Names are the keys of the `settings` table; values are stored as JSON.
@@ -27,15 +30,14 @@ export const SETTING_DEFINITIONS = {
     schema: days(1, 3650),
     default: 365,
   },
-  /** Audit rows older than this are purged by the daily job. */
+  /**
+   * Audit rows older than this are purged by the daily job. At least 30 days, so the trail cannot
+   * be wiped quietly; lowering it needs a recent re-authentication (see `SettingsService.set`).
+   * TOTP is mandatory by design and therefore not a setting.
+   */
   'audit.retention_days': {
-    schema: days(1, 3650),
+    schema: days(MIN_AUDIT_RETENTION_DAYS, 3650),
     default: 90,
-  },
-  /** Every account must enrol and use TOTP. */
-  'auth.require_totp_for_all': {
-    schema: z.boolean(),
-    default: true,
   },
 } as const satisfies Record<string, { schema: z.ZodType; default: unknown }>;
 
@@ -55,6 +57,16 @@ export function defaultSettings(): Settings {
   return Object.fromEntries(
     SETTING_KEYS.map((key) => [key, SETTING_DEFINITIONS[key].default]),
   ) as Settings;
+}
+
+/** Changes that remove protection and therefore need a recent re-authentication. */
+export function changeNeedsReauth<K extends SettingKey>(
+  key: K,
+  before: SettingValue<K>,
+  after: SettingValue<K>,
+): boolean {
+  if (key === 'audit.retention_days') return (after as number) < (before as number);
+  return false;
 }
 
 /** Rules spanning several settings. Returns an error message, or `null` if consistent. */
