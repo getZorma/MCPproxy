@@ -48,9 +48,11 @@ already a transaction. Every time-dependent function accepts a `now` clock for t
   entropy makes a slow hash unnecessary and keeps verification a single indexed `UPDATE`.
 - **Pending login.** After the password step, `beginLogin` creates a real session with
   `mfa_at = NULL` that lives 10 minutes. Completing the second factor rotates it into a full
-  session (new id and CSRF secret, `mfa_at` set, absolute timeout restarted). The app must treat
-  a session with `mfaAt === null` as "second factor pending" and allow only the TOTP and
-  enrollment pages.
+  session (new id and CSRF secret, `mfa_at` set, absolute timeout restarted). `validateSession`
+  returns `null` for such a pending session, so a non-null result always means "signed in with
+  password and TOTP". Only the login flow passes `{ allowPending: true }` to see pending sessions
+  (the app's TOTP and enrollment pages go through `completeLogin`, `startTotpEnrollment` and
+  `completeTotpEnrollment`, which do this internally).
 - **Login throttle, not lockout.** Each failed password or second-factor attempt increments
   `users.failed_logins` and sets `locked_until` to now + 1 s · 2^(n−1), capped at 8 s. Attempts
   during the throttle fail without extending it; once it has passed the correct password works,

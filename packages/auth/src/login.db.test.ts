@@ -93,7 +93,12 @@ describe.skipIf(!hasTestDatabase())('login, bootstrap and rate limits (MySQL)', 
       expect(begun.status).toBe('totp_required');
       if (begun.status !== 'totp_required') return;
 
-      const pending = await validateSession(t.db, begun.pendingToken, { now: clock.now });
+      // Not signed in yet: only the login flow sees the pending session.
+      expect(await validateSession(t.db, begun.pendingToken, { now: clock.now })).toBeNull();
+      const pending = await validateSession(t.db, begun.pendingToken, {
+        now: clock.now,
+        allowPending: true,
+      });
       expect(pending!.mfaAt).toBeNull();
       expect(pending!.expiresAt).toEqual(new Date(clock.current().getTime() + 10 * MINUTE));
 

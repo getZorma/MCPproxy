@@ -217,7 +217,12 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
 
   /** Validates a pending (pre-MFA) session and returns it with the user's throttle state. */
   async function loadPending(pendingToken: string) {
-    const session = await validateSession(db, pendingToken, { now: clock, timeouts, touch: false });
+    const session = await validateSession(db, pendingToken, {
+      now: clock,
+      timeouts,
+      touch: false,
+      allowPending: true,
+    });
     if (!session || session.mfaAt !== null) return null;
     const user = await loadUser({ id: session.userId });
     if (!user || user.status !== 'active') return null;
