@@ -12,6 +12,7 @@
   "dependencies": {
     "@zorma/core": "workspace:*",
     "@zorma/db": "workspace:*",
-    "@zorma/shared": "workspace:*"
+    "@zorma/shared": "workspace:*",
+    "drizzle-orm": "1.0.0-rc.6"
   }
 }
