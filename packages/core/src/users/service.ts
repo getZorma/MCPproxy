@@ -219,9 +219,11 @@ export function createUserService(deps: UserServiceDeps) {
   }
 
   return {
+    /** Creating an administrator needs a recent re-authentication, like promoting one. */
     async createUser(
       actor: Actor,
       input: CreateUserInput,
+      reauthenticated = false,
     ): Promise<IdentityResult<CreateUserOutput>> {
       const admin = requireAdmin(actor);
       if (!admin.ok) return admin;
@@ -243,6 +245,10 @@ export function createUserService(deps: UserServiceDeps) {
       }
       if (input.kind !== 'human' && input.kind !== 'service') {
         return fail(ErrorCode.ValidationFailed, 'Invalid kind');
+      }
+      if (input.role === 'admin') {
+        const reauth = requireReauth(reauthenticated);
+        if (!reauth.ok) return reauth;
       }
 
       return transact(db, async (tx) => {
@@ -387,11 +393,15 @@ export function createUserService(deps: UserServiceDeps) {
       });
     },
 
-    /** Disabling also ends all sessions of the user. */
+    /**
+     * Disabling also ends all sessions of the user. Changing the status of an administrator
+     * (disabling one, or bringing one back) needs a recent re-authentication.
+     */
     async setStatus(
       actor: Actor,
       userId: string,
       status: UserStatus,
+      reauthenticated = false,
     ): Promise<IdentityResult<UserDto>> {
       const admin = requireAdmin(actor);
       if (!admin.ok) return admin;
@@ -405,6 +415,10 @@ export function createUserService(deps: UserServiceDeps) {
         const { target, otherActiveAdmins } = await lockAdminsAndTarget(tx, id);
         if (!target) return notFound('User');
         if (target.status === status) return Result.ok(await dtoOf(tx, id));
+        if (target.role === 'admin') {
+          const reauth = requireReauth(reauthenticated);
+          if (!reauth.ok) return reauth;
+        }
         if (status === 'disabled' && isActiveAdmin(target) && otherActiveAdmins === 0) {
           return lastAdminError();
         }
@@ -496,8 +510,16 @@ export function createUserService(deps: UserServiceDeps) {
       });
     },
 
-    /** Admin-triggered password reset: a new invite link (replaces any outstanding one). */
-    async resetPassword(actor: Actor, userId: string): Promise<IdentityResult<InviteLink>> {
+    /**
+     * Admin-triggered password reset: a new invite link (replaces any outstanding one). Whoever
+     * holds the link can take the account over, so resetting an administrator's password needs a
+     * recent re-authentication.
+     */
+    async resetPassword(
+      actor: Actor,
+      userId: string,
+      reauthenticated = false,
+    ): Promise<IdentityResult<InviteLink>> {
       const admin = requireAdmin(actor);
       if (!admin.ok) return admin;
       const id = parseId(userId);
@@ -514,6 +536,10 @@ export function createUserService(deps: UserServiceDeps) {
             ErrorCode.ValidationFailed,
             'Enable the account before resetting its password',
           );
+        }
+        if (user.role === 'admin') {
+          const reauth = requireReauth(reauthenticated);
+          if (!reauth.ok) return reauth;
         }
         const invite = await issueInvite(tx, id, actorUserId(actor));
         await record(tx, actor, 'user.password_reset', user, {
