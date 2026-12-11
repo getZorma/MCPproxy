@@ -138,33 +138,51 @@ async function loadUserDtos(q: Queryable, now: Date, ids?: UserId[]): Promise<Us
 }
 
 type UserRow = typeof users.$inferSelect;
+type LockedUser = UserRow & { totpConfirmed: boolean };
+
+/**
+ * An administrator who can actually sign in and administer: active, with a password and a
+ * confirmed TOTP enrolment (TOTP is mandatory). Invited admins who never set a password, and
+ * admins whose TOTP was reset, cannot sign in and must not count as "another admin".
+ */
+const isUsableAdmin = (u: LockedUser) =>
+  u.role === 'admin' && u.status === 'active' && u.passwordHash !== null && u.totpConfirmed;
 
 /**
  * Locks every active admin plus the target in one statement, in primary-key order, so that two
  * transactions demoting, disabling or deleting admins serialise instead of both passing the guard
- * (and cannot deadlock on each other).
+ * (and cannot deadlock on each other). Their `user_totp` rows are locked by the same statement, so
+ * a concurrent TOTP reset cannot slip past the guard either.
  */
 async function lockAdminsAndTarget(
   tx: DbTransaction,
   targetId: UserId,
-): Promise<{ target: UserRow | undefined; otherActiveAdmins: number }> {
+): Promise<{ target: LockedUser | undefined; otherUsableAdmins: number }> {
   const rows = await tx
-    .select()
+    .select({ user: users, totpConfirmedAt: userTotp.confirmedAt })
     .from(users)
+    .leftJoin(userTotp, eq(userTotp.userId, users.id))
     .where(or(and(eq(users.role, 'admin'), eq(users.status, 'active')), eq(users.id, targetId)))
     .orderBy(users.id)
     .for('update');
-  const target = rows.find((r) => r.id === targetId);
-  const otherActiveAdmins = rows.filter(
-    (r) => r.id !== targetId && r.role === 'admin' && r.status === 'active',
-  ).length;
-  return { target, otherActiveAdmins };
+  const locked = rows.map((r) => ({ ...r.user, totpConfirmed: r.totpConfirmedAt !== null }));
+  const target = locked.find((r) => r.id === targetId);
+  const otherUsableAdmins = locked.filter((r) => r.id !== targetId && isUsableAdmin(r)).length;
+  return { target, otherUsableAdmins };
 }
 
-const isActiveAdmin = (u: UserRow) => u.role === 'admin' && u.status === 'active';
+/**
+ * True when taking admin rights from `target` would leave nobody able to administer. Only a
+ * usable admin is protected, so an admin who cannot sign in (for example the bootstrap admin before
+ * the first sign-in, or an invited one) never blocks anything.
+ */
+const wouldRemoveLastAdmin = (target: LockedUser, otherUsableAdmins: number) =>
+  isUsableAdmin(target) && otherUsableAdmins === 0;
 
 const lastAdminError = () =>
-  fail(ErrorCode.Conflict, 'This is the last active administrator', { reason: 'last_admin' });
+  fail(ErrorCode.Conflict, 'This is the last administrator who can sign in', {
+    reason: 'last_admin',
+  });
 
 export function createUserService(deps: UserServiceDeps) {
   const { db, audit, hasher, sessions } = deps;
@@ -412,14 +430,14 @@ export function createUserService(deps: UserServiceDeps) {
       }
 
       return transact(db, async (tx) => {
-        const { target, otherActiveAdmins } = await lockAdminsAndTarget(tx, id);
+        const { target, otherUsableAdmins } = await lockAdminsAndTarget(tx, id);
         if (!target) return notFound('User');
         if (target.status === status) return Result.ok(await dtoOf(tx, id));
         if (target.role === 'admin') {
           const reauth = requireReauth(reauthenticated);
           if (!reauth.ok) return reauth;
         }
-        if (status === 'disabled' && isActiveAdmin(target) && otherActiveAdmins === 0) {
+        if (status === 'disabled' && wouldRemoveLastAdmin(target, otherUsableAdmins)) {
           return lastAdminError();
         }
 
@@ -453,13 +471,13 @@ export function createUserService(deps: UserServiceDeps) {
         return fail(ErrorCode.ValidationFailed, 'Invalid role');
 
       return transact(db, async (tx) => {
-        const { target, otherActiveAdmins } = await lockAdminsAndTarget(tx, id);
+        const { target, otherUsableAdmins } = await lockAdminsAndTarget(tx, id);
         if (!target) return notFound('User');
         if (target.role === role) return Result.ok(await dtoOf(tx, id));
         if (role === 'admin' && target.kind === 'service') {
           return fail(ErrorCode.ValidationFailed, 'A service account cannot be an administrator');
         }
-        if (role === 'user' && isActiveAdmin(target) && otherActiveAdmins === 0) {
+        if (role === 'user' && wouldRemoveLastAdmin(target, otherUsableAdmins)) {
           return lastAdminError();
         }
 
@@ -486,9 +504,9 @@ export function createUserService(deps: UserServiceDeps) {
       if (!id) return notFound('User');
 
       return transact(db, async (tx) => {
-        const { target, otherActiveAdmins } = await lockAdminsAndTarget(tx, id);
+        const { target, otherUsableAdmins } = await lockAdminsAndTarget(tx, id);
         if (!target) return notFound('User');
-        if (isActiveAdmin(target) && otherActiveAdmins === 0) return lastAdminError();
+        if (wouldRemoveLastAdmin(target, otherUsableAdmins)) return lastAdminError();
 
         const [removed] = await tx.delete(grants).where(eq(grants.userId, id));
         const deletedGrants = removed.affectedRows;

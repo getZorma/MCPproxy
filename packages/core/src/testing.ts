@@ -8,6 +8,7 @@ import {
   groupMembers,
   instances,
   userGroups,
+  userTotp,
   users,
   type Database,
 } from '@zorma/db';
@@ -89,6 +90,8 @@ export async function seedUser(
     kind?: 'human' | 'service';
     status?: 'active' | 'disabled';
     password?: boolean;
+    /** Confirmed TOTP enrolment; default true for administrators, so they can sign in. */
+    totp?: boolean;
   },
 ) {
   const id = newId<UserId>();
@@ -102,7 +105,18 @@ export async function seedUser(
     status: input.status ?? 'active',
     passwordHash: kind === 'human' && input.password !== false ? 'fake$password' : null,
   });
+  if (input.totp ?? (role === 'admin' && kind === 'human')) await confirmTotp(db, id);
   return { id, username: input.username, role };
+}
+
+/** Stores a confirmed TOTP enrolment, as completing the first sign-in does. */
+export async function confirmTotp(db: Database, userId: UserId) {
+  await db.insert(userTotp).values({
+    userId,
+    secretCiphertext: Buffer.from('test-totp-secret'),
+    secretKeyId: 'test-key',
+    confirmedAt: new Date(),
+  });
 }
 
 export async function seedAdmin(db: Database, username = 'root') {

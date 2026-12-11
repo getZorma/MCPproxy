@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createFirstAdmin, issueSetupCode } from '@zorma/auth';
 import {
   apiTokens,
   grants,
@@ -21,6 +22,7 @@ import {
   SlowAuditSink,
   actorFor,
   addMember,
+  confirmTotp,
   policyEpoch,
   resetIdentity,
   seedAdmin,
@@ -493,6 +495,64 @@ describe.skipIf(!hasTestDatabase())('user service (MySQL)', () => {
       expect((await svc.setRole(actor, old.id, 'user', true)).ok).toBe(true);
       const old2 = await seedUser(db, { username: 'old2', role: 'admin', status: 'disabled' });
       expect((await svc.deleteUser(actor, old2.id, true)).ok).toBe(true);
+    });
+
+    it('does not count admins who cannot sign in (no password, no confirmed TOTP)', async () => {
+      const { user, actor } = await seedAdmin(db);
+      // Invited (no password yet), never finished TOTP enrolment, and enrolment not confirmed.
+      await seedUser(db, { username: 'invited-admin', role: 'admin', password: false });
+      await seedUser(db, { username: 'no-totp-admin', role: 'admin', totp: false });
+      const pending = await seedUser(db, { username: 'pending-totp', role: 'admin', totp: false });
+      await db.insert(userTotp).values({
+        userId: pending.id,
+        secretCiphertext: Buffer.from('x'),
+        secretKeyId: 'k',
+      });
+      const expected = { ok: false, error: { details: { reason: 'last_admin' } } };
+      expect(await svc.setRole(actor, user.id, 'user', true)).toMatchObject(expected);
+      expect(await svc.setStatus(actor, user.id, 'disabled', true)).toMatchObject(expected);
+      expect(await svc.deleteUser(actor, user.id, true)).toMatchObject(expected);
+
+      // Once one of them can sign in, the guard lets go.
+      await confirmTotp(
+        db,
+        (await seedUser(db, { username: 'real', role: 'admin', totp: false })).id,
+      );
+      expect((await svc.setRole(actor, user.id, 'user', true)).ok).toBe(true);
+    });
+
+    it('lets the bootstrap admin work normally and protects it until a second admin can sign in', async () => {
+      const setup = await issueSetupCode(db);
+      if (!setup.ok) throw new Error(setup.error);
+      const created = await createFirstAdmin(db, setup.value.code, 'founder', 'amber-falcon-rises');
+      if (!created.ok) throw new Error(created.error.kind);
+      const founder = { id: created.value.userId, username: 'founder', role: 'admin' as const };
+      // The first sign-in forces TOTP enrolment.
+      await confirmTotp(db, founder.id);
+      const actor = actorFor(founder);
+
+      const second = await svc.createUser(
+        actor,
+        { username: 'second', role: 'admin', kind: 'human' },
+        true,
+      );
+      if (!second.ok) throw new Error(second.error.message);
+      const secondId = second.value.user.id;
+      // Managing the not-yet-usable admin is not blocked by the guard.
+      expect((await svc.setStatus(actor, secondId, 'disabled', true)).ok).toBe(true);
+      expect((await svc.setStatus(actor, secondId, 'active', true)).ok).toBe(true);
+      const invite = await svc.resetPassword(actor, secondId, true);
+      if (!invite.ok) throw new Error(invite.error.message);
+      // But the founder cannot give up admin rights while the invited admin cannot sign in.
+      expect(await svc.setRole(actor, founder.id, 'user', true)).toMatchObject({
+        ok: false,
+        error: { details: { reason: 'last_admin' } },
+      });
+
+      expect((await svc.acceptInvite(invite.value.token, 'a-long-password')).ok).toBe(true);
+      expect(await svc.setRole(actor, founder.id, 'user', true)).toMatchObject({ ok: false });
+      await confirmTotp(db, secondId);
+      expect((await svc.setRole(actor, founder.id, 'user', true)).ok).toBe(true);
     });
 
     const operations = {
