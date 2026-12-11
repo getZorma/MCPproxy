@@ -62,6 +62,31 @@ test.describe('dashboard page', () => {
   });
 });
 
+test.describe('sessions', () => {
+  test('a protected page without a session cookie redirects to /login', async ({ request }) => {
+    const response = await request.get(`${DIRECT}/`, { headers: proxied(), maxRedirects: 0 });
+    expect(response.status()).toBe(303);
+    expect(response.headers()['location']).toBe(`${PUBLIC_ORIGIN}/login`);
+    expect(response.headers()['cache-control']).toBe('no-store');
+  });
+
+  test('an invalid session cookie still ends on the login page', async ({ request }) => {
+    const response = await request.get(`${DIRECT}/`, {
+      headers: proxied({ Cookie: `__Host-zorma_session=${'x'.repeat(43)}` }),
+      maxRedirects: 0,
+    });
+    expect(response.status()).toBe(307);
+    expect(response.headers()['location']).toMatch(/\/login$/);
+  });
+
+  test('every dashboard response carries a server-generated request id', async ({ request }) => {
+    const response = await request.get(`${DIRECT}/login`, {
+      headers: proxied({ 'X-Request-Id': 'client-chosen' }),
+    });
+    expect(response.headers()['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
+  });
+});
+
 test.describe('health', () => {
   test('live answers without a database', async ({ request }) => {
     const response = await request.get(`${DIRECT}/api/health/live`);

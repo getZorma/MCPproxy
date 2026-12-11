@@ -3,6 +3,8 @@
 import { Button, FieldError, Input, InputOTP, Label, Modal, TextField } from '@heroui/react';
 import { useState } from 'react';
 import type { ActionResult } from '@/lib/actions/action';
+import { reauthAction } from '@/lib/server/actions';
+import { useOptionalCsrfToken } from '../csrf';
 
 export interface ReauthInput {
   password: string;
@@ -13,8 +15,11 @@ export interface ReauthInput {
 export interface ReauthDialogProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Server Action that verifies password and TOTP code and refreshes the re-authentication. */
-  onReauth: (input: ReauthInput) => Promise<ActionResult<unknown>>;
+  /**
+   * Verifies password and TOTP code and refreshes the re-authentication. Defaults to the shared
+   * `reauthAction` (with the session's CSRF token), which is what pages normally want.
+   */
+  onReauth?: (input: ReauthInput) => Promise<ActionResult<unknown>>;
   /** Called after a successful confirmation, e.g. to retry the action that needed it. */
   onSuccess?: () => void;
   /** What the user is about to do, shown under the title. */
@@ -37,6 +42,9 @@ export function ReauthDialog({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const csrf = useOptionalCsrfToken();
+  const verify =
+    onReauth ?? ((input: ReauthInput) => reauthAction({ ...input, _csrf: csrf ?? '' }));
 
   function reset() {
     setPassword('');
@@ -61,7 +69,7 @@ export function ReauthDialog({
     setPending(true);
     setError(null);
     try {
-      const result = await onReauth({ password, code });
+      const result = await verify({ password, code });
       if (!result.ok) {
         setFieldErrors(result.fieldErrors ?? {});
         setError(result.message);

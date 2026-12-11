@@ -33,12 +33,14 @@ export const auditToolCalls = mysqlTable(
     matchedGrantIds: json('matched_grant_ids').$type<string[]>(),
     argsRedacted: json('args_redacted').$type<unknown>(),
     argsSha256: binaryBytes('args_sha256', { length: 32 }),
+    // Same values, same order as TOOL_CALL_OUTCOMES in @zorma/shared (asserted in schema.test.ts).
     outcome: mysqlEnum('outcome', [
       'ok',
       'tool_error',
       'upstream_error',
       'timeout',
       'not_executed',
+      'cancelled',
     ]).notNull(),
     upstreamStatus: smallint('upstream_status'),
     durationMs: int('duration_ms', { unsigned: true }),

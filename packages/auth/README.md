@@ -38,11 +38,11 @@ already a transaction. Every time-dependent function accepts a `now` clock for t
   characters = 130 bits, valid 30 minutes). The row is deleted on success, on expiry and after the
   fifth wrong code; `issueSetupCode` replaces it. The startup code that calls `issueSetupCode`
   prints the code to the server log.
-- **TOTP replay protection.** `user_totp` has no "last used step" column, so consumed steps are
-  rows in `rate_counters` with bucket `totp-used:<userId>` and `window_start` = start of the step.
-  The primary key makes concurrent submissions of one code race-free; a step at or before the
-  latest used one is rejected. `purgeRateCounters` must only delete windows older than a few
-  minutes (an hour or more is a sensible cutoff).
+- **TOTP replay protection.** `user_totp.last_used_step` holds the latest accepted time step. A
+  code is accepted only if its step is later than that value, written with one conditional
+  `UPDATE`, so concurrent submissions of one code are race-free and every code works at most
+  once. `rate_counters` holds only rate-limit windows, so `purgeRateCounters` may use any cutoff
+  longer than the longest window (15 minutes).
 - **Recovery codes.** 10 codes of 16 Crockford base32 characters (80 bits), shown as
   `XXXX-XXXX-XXXX-XXXX`, stored as `sha256:<hex>` of a user-bound, domain-separated input. The
   entropy makes a slow hash unnecessary and keeps verification a single indexed `UPDATE`.

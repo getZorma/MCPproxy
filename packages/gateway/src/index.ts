@@ -5,7 +5,7 @@ export {
   UNKNOWN_TOOL_CODE,
   UNKNOWN_TOOL_MESSAGE,
 } from './gateway.ts';
-export { ClientCache, instanceSecretsAad, sharedClientCache } from './client-cache.ts';
+export { ClientCache, sharedClientCache } from './client-cache.ts';
 export type { ClientCacheOptions, ClientLease } from './client-cache.ts';
 export {
   invalidTokenResponse,

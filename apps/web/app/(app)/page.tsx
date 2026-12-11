@@ -1,7 +1,10 @@
 import { Card } from '@heroui/react';
 import { ThemeToggle } from '@/components/theme-toggle';
+import { requireUser } from '@/lib/server/session';
 
-export default function HomePage() {
+export default async function HomePage() {
+  // Every page checks for itself: layouts and pages render in parallel.
+  await requireUser();
   return (
     <main className="mx-auto flex max-w-3xl flex-col gap-6 p-8">
       <header className="flex items-center justify-between">

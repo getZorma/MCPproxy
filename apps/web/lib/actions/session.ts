@@ -5,6 +5,15 @@ export interface ActionSession {
   user: { id: string; username: string; role: UserRole; totpEnrolled: boolean };
   /** When the user last confirmed password + TOTP in this session; `null` if never. */
   reauthAt: Date | null;
+  /**
+   * The session's CSRF token; every action call must carry it as `_csrf`. `null` switches the
+   * check off and is only used by the test fake.
+   */
+  csrfToken: string | null;
+  /** Client IP of the request, for the audit `Actor`. */
+  ip: string | null;
+  /** Request id, for the audit `Actor` and log correlation. */
+  requestId: string;
 }
 
 /** Supplies the session of the current request. The real implementation reads the session cookie. */
@@ -18,7 +27,7 @@ export const REAUTH_WINDOW_MS = 5 * 60 * 1000;
 const KEY = Symbol.for('zorma.ui.sessionProvider');
 type Holder = { [KEY]?: SessionProvider };
 
-/** Development fake: a fixed admin whose re-authentication is always fresh. */
+/** Test fake: a fixed admin whose re-authentication is always fresh and who skips the CSRF check. */
 export function createDevSessionProvider(overrides?: Partial<ActionSession>): SessionProvider {
   return {
     async getSession() {
@@ -30,26 +39,31 @@ export function createDevSessionProvider(overrides?: Partial<ActionSession>): Se
           totpEnrolled: true,
         },
         reauthAt: new Date(),
+        csrfToken: null,
+        ip: null,
+        requestId: 'test-request',
         ...overrides,
       };
     },
   };
 }
 
-/** Registers the provider. Call once at start-up (or in a test). Pass `null` to reset. */
+/** Overrides the provider (tests). Pass `null` to go back to the real cookie-backed one. */
 export function setSessionProvider(provider: SessionProvider | null): void {
   const holder = globalThis as Holder;
   if (provider) holder[KEY] = provider;
   else delete holder[KEY];
 }
 
-/**
- * Returns the registered provider. Outside production an unregistered provider falls back to the
- * development fake; in production it fails closed (no session, so every action is refused).
- */
+/** The real provider, loaded on first use so this module stays free of server-only imports. */
+const cookieSessionProvider: SessionProvider = {
+  async getSession() {
+    const { sessionProvider } = await import('../server/session');
+    return sessionProvider.getSession();
+  },
+};
+
+/** Returns the overriding provider if one is set, otherwise the real cookie-backed one. */
 export function getSessionProvider(): SessionProvider {
-  const registered = (globalThis as Holder)[KEY];
-  if (registered) return registered;
-  if (process.env.NODE_ENV === 'production') return { getSession: async () => null };
-  return createDevSessionProvider();
+  return (globalThis as Holder)[KEY] ?? cookieSessionProvider;
 }

@@ -358,7 +358,7 @@ describe('tools/list', () => {
     });
     expect((await listTools(h, 'zt_capped')).map((t) => t.name)).not.toContain('demo_delete');
 
-    h.instances.update('demo-main', { disabledTools: ['demo_echo'] });
+    h.policyEngine.disabledTools.set(instance.id, new Set(['demo_echo']));
     expect((await listTools(h)).map((t) => t.name)).not.toContain('demo_echo');
 
     h.policyEngine.instanceMaxRisk.set(instance.id, 'read');
@@ -392,9 +392,9 @@ describe('tools/call authorization', () => {
 
     errors.add(await expectUnknownTool(h, 'no_such_tool'));
 
-    h.instances.update('demo-main', { disabledTools: ['demo_echo'] });
+    h.policyEngine.disabledTools.set(instance.id, new Set(['demo_echo']));
     errors.add(await expectUnknownTool(h, 'demo_echo'));
-    h.instances.update('demo-main', { disabledTools: [] });
+    h.policyEngine.disabledTools.delete(instance.id);
 
     h.policyEngine.instanceMaxRisk.set(instance.id, 'write');
     errors.add(await expectUnknownTool(h, 'demo_delete'));
@@ -456,7 +456,7 @@ describe('tools/call execution', () => {
     const msg = await callTool(h, 'demo_echo', { text: 'hello', apiToken: 'sekrit' });
     // Unknown keys are stripped by zod; the call succeeds.
     expect(msg.result).toMatchObject({ content: [{ type: 'text', text: 'main: hello' }] });
-    expect(h.secretBox.opened).toEqual([h.instance.id]);
+    expect(h.secretBox.opened).toEqual([`instance:${h.instance.id}`]);
     const [event] = h.audit.toolCalls;
     expect(event).toMatchObject({
       decision: 'allow',
