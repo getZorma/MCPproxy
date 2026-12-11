@@ -8,7 +8,7 @@ try {
   await runMigrations(config.databaseUrl, {
     migrationsFolder: process.env.MIGRATIONS_FOLDER ?? '/app/migrations',
   });
-  console.log('Migrations applied.');
+  process.stdout.write('Migrations applied.\n');
 } catch (error) {
   // ConfigError carries a readable message; anything else is printed without the stack of a
   // connection URL (mysql2 errors do not include the password).
