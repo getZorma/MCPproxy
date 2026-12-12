@@ -194,6 +194,7 @@ export const OPERATOR_PERMISSIONS: PermissionMap = {
   '/': { 'Sys.Audit': 1 },
   '/nodes': { 'Sys.Audit': 1 },
   '/storage': { 'Datastore.Audit': 1, 'Datastore.AllocateSpace': 1 },
+  '/sdn/zones': { 'SDN.Use': 1 },
   '/vms': Object.fromEntries(
     [
       'VM.Audit',
@@ -420,6 +421,29 @@ function digestOf(g: FakeGuest): string {
 }
 
 /** Effective privilege check with inheritance through propagating ancestors. */
+/** Storages of the guest's disks (`scsi0: local-lvm:vm-100-disk-0,…`), or the clone target. */
+function guestStorages(config: Record<string, unknown>, target: unknown): string[] {
+  if (typeof target === 'string' && target) return [target];
+  const found = new Set<string>();
+  for (const [key, value] of Object.entries(config)) {
+    if (!/^(scsi|virtio|sata|ide|efidisk|tpmstate|rootfs|mp)\d*$/.test(key)) continue;
+    const match = /^([A-Za-z0-9][A-Za-z0-9._-]*):/.exec(String(value));
+    if (match && !String(value).includes('media=cdrom')) found.add(match[1]!);
+  }
+  return [...found];
+}
+
+/** Bridges of the guest's network devices (`net0: virtio=…,bridge=vmbr0`). */
+function guestBridges(config: Record<string, unknown>): string[] {
+  const found = new Set<string>();
+  for (const [key, value] of Object.entries(config)) {
+    if (!/^net\d+$/.test(key)) continue;
+    const match = /(?:^|,)bridge=([^,]+)/.exec(String(value));
+    if (match) found.add(match[1]!);
+  }
+  return [...found];
+}
+
 function permitted(perms: PermissionMap | undefined, path: string, privs: string[]): boolean {
   if (!perms) return true;
   const parts = path.split('/').filter(Boolean);
@@ -856,7 +880,16 @@ export class FakePve {
         const perms = this.#perms(tokenId);
         if (perms) return { data: perms };
         const all = Object.fromEntries(ALL_PRIVILEGES.map((x) => [x, 1]));
-        return { data: { '/': all, '/vms': all, '/nodes': all, '/storage': all, '/access': all } };
+        return {
+          data: {
+            '/': all,
+            '/vms': all,
+            '/nodes': all,
+            '/storage': all,
+            '/sdn': all,
+            '/access': all,
+          },
+        };
       }
       case 'GET /cluster/status': {
         this.#check(tokenId, '/', 'Sys.Audit');
@@ -1333,7 +1366,23 @@ export class FakePve {
       case 'POST /nodes/{node}/{type}/{vmid}/clone': {
         this.#check(tokenId, vmPath, 'VM.Clone');
         const newid = Number(p.newid);
-        this.#check(tokenId, `/vms/${newid}`, 'VM.Allocate');
+        if (p.pool) {
+          if (!permitted(this.#perms(tokenId), `/vms/${newid}`, ['VM.Allocate'])) {
+            this.#check(tokenId, `/pool/${p.pool}`, 'VM.Allocate');
+          }
+        } else {
+          this.#check(tokenId, `/vms/${newid}`, 'VM.Allocate');
+        }
+        // As documented for the endpoint: Datastore.AllocateSpace on every storage used and,
+        // since PVE 8, SDN.Use on every bridge of the guest.
+        for (const storage of guestStorages(g.config, p.storage)) {
+          this.#check(tokenId, `/storage/${storage}`, 'Datastore.AllocateSpace');
+        }
+        if (Number(this.release.split('.')[0]) >= 8) {
+          for (const bridge of guestBridges(g.config)) {
+            this.#check(tokenId, `/sdn/zones/localnetwork/${bridge}`, 'SDN.Use');
+          }
+        }
         this.#unlocked(g);
         if (this.guests.has(newid))
           throw new HttpError(

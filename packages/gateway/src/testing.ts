@@ -21,6 +21,7 @@ import {
   noopLogger,
   ok,
   toolError,
+  toolFailure,
 } from '@zorma/connector-sdk';
 import { instanceSecretAad, MemoryAuditSink } from '@zorma/core';
 import {
@@ -287,7 +288,8 @@ export interface DemoEvents {
 /**
  * A connector without upstream: `demo_echo` (read), `demo_slow` (read, emits progress and honours
  * the abort signal), `demo_update` (write), `demo_delete` (destructive), `demo_throw` (throws an
- * error with a secret-looking message) and `demo_error` (returns an error result).
+ * error with a secret-looking message), `demo_error` (returns an error result) and `demo_failure`
+ * (returns a structured `toolFailure` with the given code and upstream status).
  */
 export function createDemoConnector(
   events: DemoEvents = { created: [], disposed: [], aborts: [] },
@@ -388,6 +390,20 @@ export function createDemoConnector(
         risk: 'read',
         input: z.object({}),
         handler: async () => toolError('upstream said no'),
+      }),
+      defineTool<C, z.ZodObject<{ code: z.ZodString; status: z.ZodOptional<z.ZodNumber> }>>({
+        name: 'demo_failure',
+        title: 'Structured failure',
+        description: 'Returns a structured failure with the given code and upstream status.',
+        risk: 'read',
+        input: z.object({ code: z.string(), status: z.number().int().optional() }),
+        handler: async ({ code, status }) =>
+          toolFailure({
+            code,
+            message: `failed with ${code}`,
+            retryable: false,
+            ...(status !== undefined && { upstreamStatus: status }),
+          }),
       }),
     ],
   });

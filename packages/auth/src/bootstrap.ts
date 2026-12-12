@@ -1,5 +1,5 @@
 import { bumpPolicyEpoch, settings, users, type Database } from '@zorma/db';
-import { newId, Result, type UserId } from '@zorma/shared';
+import { isValidUsername, newId, Result, type UserId } from '@zorma/shared';
 import { eq } from 'drizzle-orm';
 import { addMs, MINUTE, systemClock, type Clock } from './clock.ts';
 import { constantTimeEqual, normalizeCrockford, randomCrockford, sha256 } from './crypto.ts';
@@ -102,9 +102,7 @@ export async function createFirstAdmin(
     }
   }
   const name = username.trim();
-  if (name.length === 0 || name.length > 64 || /[\p{Cc}\p{Cf}]/u.test(name)) {
-    return Result.err({ kind: 'invalid_username' });
-  }
+  if (!isValidUsername(name)) return Result.err({ kind: 'invalid_username' });
   const policy = checkPasswordPolicy(password, { username: name });
   if (!policy.ok) return Result.err({ kind: 'weak_password', violation: policy.error });
   const passwordHash = await hashPassword(password);

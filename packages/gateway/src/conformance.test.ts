@@ -116,7 +116,13 @@ describe.each<Era>(['legacy', 'auto'])('official client, %s era', (era) => {
     const bobTools = (await bob.client.listTools()).tools.map((t) => t.name);
     expect(aliceTools).toEqual([...aliceTools].sort());
     expect(aliceTools).toContain('demo_delete');
-    expect(bobTools).toEqual(['demo_echo', 'demo_error', 'demo_slow', 'demo_throw']);
+    expect(bobTools).toEqual([
+      'demo_echo',
+      'demo_error',
+      'demo_failure',
+      'demo_slow',
+      'demo_throw',
+    ]);
     const del = (await alice.client.listTools()).tools.find((t) => t.name === 'demo_delete')!;
     expect(del.annotations).toMatchObject({ destructiveHint: true, readOnlyHint: false });
   });

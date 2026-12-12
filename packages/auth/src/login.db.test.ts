@@ -487,6 +487,12 @@ describe.skipIf(!hasTestDatabase())('login, bootstrap and rate limits (MySQL)', 
         ok: false,
         error: { kind: 'invalid_code' },
       });
+      // The same username rule as every later account (USERNAME_PATTERN in @zorma/shared).
+      for (const bad of ['r', 'ro', 'ro ot', '-root', 'röot', 'x'.repeat(65)]) {
+        expect(
+          await createFirstAdmin(t.db, issued.value.code, bad, PASSWORD, { now: clock.now }),
+        ).toEqual({ ok: false, error: { kind: 'invalid_username' } });
+      }
       const [meta] = await t.db.select().from(gatewayMeta);
       const created = await createFirstAdmin(
         t.db,

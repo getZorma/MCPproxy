@@ -2,7 +2,7 @@
 // the app uses. Users and sessions come from `seed.ts`.
 import { auditAdminEvents, auditToolCalls } from '@zorma/db';
 import type { UserId } from '@zorma/shared';
-import { seedServiceAccount, type Seed } from './seed';
+import { seedPerson, type Seed } from './seed';
 
 const MINUTE = 60_000;
 
@@ -19,7 +19,8 @@ export interface SeededAudit {
 export async function seedToolCalls(ctx: Seed, tag: string): Promise<SeededAudit> {
   const aliceName = `alice-${tag}`;
   const evilName = `=evil-${tag}`;
-  const aliceId = await seedServiceAccount(ctx, aliceName);
+  // A person: the spec signs alice in to see her own activity (service accounts never sign in).
+  const aliceId = await seedPerson(ctx, aliceName);
   const now = Date.now();
   const base = {
     tokenId: null,

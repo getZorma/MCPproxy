@@ -10,6 +10,8 @@ import {
 import { parseBearer, type Principal, type ToolPolicy } from '@zorma/auth';
 import {
   type AnyConnectorDefinition,
+  classifyFailureCode,
+  type FailureClass,
   noopLogger,
   type ToolProgress,
   type ToolResult,
@@ -364,7 +366,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
         log.error('tool returned a malformed result', { requestId: rc.requestId, tool: tool.name });
         return await finish(errorResult('The tool returned an invalid result.'), 'tool_error');
       }
-      return await finish(toCallToolResult(result), result.isError ? 'tool_error' : 'ok');
+      if (!result.isError) return await finish(toCallToolResult(result), 'ok');
+      const failure = failureOf(result);
+      return await finish(toCallToolResult(result), failure.outcome, {
+        upstreamStatus: failure.upstreamStatus,
+      });
     } catch (error) {
       if (timeout.signal.aborted) {
         return await finish(
@@ -587,6 +593,38 @@ function isToolResult(value: unknown): value is ToolResult {
     typeof value === 'object' &&
     Array.isArray((value as { content?: unknown }).content)
   );
+}
+
+const FAILURE_OUTCOMES: Record<FailureClass, ToolCallOutcome> = {
+  upstream: 'upstream_error',
+  timeout: 'timeout',
+  tool: 'tool_error',
+};
+
+/**
+ * Audit outcome and upstream status of an error result. The connector says what happened through
+ * `failure.code` (set by `toolFailure`), or at least through `structuredContent.code`; anything
+ * else stays a `tool_error`. `failure` itself never reaches the client.
+ */
+function failureOf(result: ToolResult): {
+  outcome: ToolCallOutcome;
+  upstreamStatus: number | null;
+} {
+  const structured = result.structuredContent?.code;
+  const code =
+    typeof result.failure?.code === 'string'
+      ? result.failure.code
+      : typeof structured === 'string'
+        ? structured
+        : undefined;
+  const status = result.failure?.upstreamStatus;
+  return {
+    outcome: FAILURE_OUTCOMES[classifyFailureCode(code)],
+    upstreamStatus:
+      typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599
+        ? status
+        : null,
+  };
 }
 
 function toCallToolResult(result: ToolResult): CallToolResult {

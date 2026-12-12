@@ -1,12 +1,21 @@
 'use server';
 
-import { ErrorCode, Result, type ApiTokenId, type UserId } from '@zorma/shared';
+import {
+  AppError,
+  ErrorCode,
+  Result,
+  riskSchema,
+  type ApiTokenId,
+  type InstanceId,
+  type UserId,
+} from '@zorma/shared';
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { action, unwrap } from '@/lib/actions/action';
 import { getServices } from '@/lib/server/container';
 import { resetTwoFactor } from '@/lib/server/identity-admin';
 import { ROUTES } from '@/lib/server/routes';
+import { expiryFromDate } from '@/lib/ui/token-time';
 
 const id = z.uuid();
 const role = z.enum(['admin', 'user']);
@@ -132,5 +141,53 @@ export const revokeTokenAction = action(
     unwrap(await services.tokens.revoke(ctx.actor, input.tokenId as ApiTokenId));
     refresh(input.userId);
     return { revoked: true };
+  },
+);
+
+/**
+ * A token for a service account, minted by an administrator. Always needs a fresh confirmation
+ * (the service answers `reauth_required`); the plaintext is in this response only.
+ */
+export const createServiceTokenAction = action(
+  z.object({
+    userId: id,
+    name: z.string().trim().min(1, 'Enter a name.').max(128, 'Use at most 128 characters.'),
+    /** Last day (UTC); empty = the default lifetime from the settings. */
+    expiresOn: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Choose a date.')
+      .nullish(),
+    /** Only accepted by the service when the settings allow tokens without expiry. */
+    neverExpires: z.boolean().optional(),
+    instanceIds: z.array(id).max(100).nullish(),
+    maxRisk: riskSchema.nullish(),
+  }),
+  { role: 'admin' },
+  async (input, ctx) => {
+    const services = await getServices();
+    const settings = await services.tokens.expirySettings();
+    let expiresAt: Date | null | undefined;
+    if (input.neverExpires) {
+      expiresAt = null;
+    } else if (input.expiresOn) {
+      expiresAt = expiryFromDate(input.expiresOn, settings.maxLifetimeDays, new Date());
+      if (!expiresAt) {
+        throw new AppError(ErrorCode.ValidationFailed, 'Choose a valid expiry date.', {
+          details: { fieldErrors: { expiresOn: 'Choose a valid date.' } },
+        });
+      }
+    }
+    const created = unwrap(
+      await services.tokens.createForServiceAccount(ctx.actor, input.userId as UserId, {
+        name: input.name,
+        ...(expiresAt !== undefined && { expiresAt }),
+        ...(input.maxRisk && { maxRisk: input.maxRisk }),
+        ...(input.instanceIds &&
+          input.instanceIds.length > 0 && { instanceIds: input.instanceIds as InstanceId[] }),
+        reauthenticated: ctx.reauthenticated,
+      }),
+    );
+    refresh(input.userId);
+    return { plaintext: created.plaintext, expiresAt: created.expiresAt?.toISOString() ?? null };
   },
 );

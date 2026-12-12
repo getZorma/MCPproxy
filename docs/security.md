@@ -19,10 +19,10 @@ Related: [Deployment](deployment.md) (proxy requirements, master key, backups, g
 | Information leaks      | A tool the caller may not use looks like a tool that does not exist ("Unknown tool"). Every token failure gives the same `401`; every unreachable server gives the same `404`.                                                                                                      |
 | Upstream credentials   | Encrypted with AES-256-GCM using a key from `MASTER_KEY_FILE`, bound to the server they belong to. Never sent to the browser, never logged. Wiped when a server is deleted.                                                                                                         |
 | Upstream connection    | `https://` only. Certificate verification on by default, with a custom CA or a pinned fingerprint for private certificates. The insecure mode needs a fresh confirmation, is flagged ("TLS unverified") and is audited.                                                             |
-| Personal access tokens | 256-bit random secret. Only a SHA-256 hash is stored. Shown once. Expiry is mandatory (default 90 days, maximum 365 unless you change it). Revocation and disabling a user take effect on the next request.                                                                         |
-| Dashboard accounts     | Passwords are hashed with Argon2id. Two-factor authentication (TOTP) is mandatory for every account. Sign-in failures are throttled per account and per address. Sessions are stored hashed, have idle and absolute timeouts, and use `Secure`, `HttpOnly`, `SameSite=Lax` cookies. |
-| Dashboard requests     | `Host` must be the public host. Non-`GET` requests need a same-origin `Origin` and a CSRF token. Optional IP allow-list (`ADMIN_ALLOWED_CIDRS`). Content Security Policy with a nonce on every page.                                                                                |
-| Sensitive actions      | Need a fresh password and authenticator code (valid five minutes): widening access, changing the credential or the TLS trust of a server, deleting things. See [Re-authentication](admin-guide.md#re-authentication).                                                               |
+| Personal access tokens | 256-bit random secret. Only a SHA-256 hash is stored. Shown once. Expiry is mandatory (default 90 days, maximum 365 unless you change it); rotating a token replaces the secret but keeps its expiry and limits, and an expired token cannot be rotated. Only a service-account token can be made to never expire, and only if **Settings** allow it (off by default). Revocation and disabling a user take effect on the next request. |
+| Dashboard accounts     | Passwords are hashed with Argon2id. Two-factor authentication (TOTP) is mandatory for every account. Every password, code and recovery code attempt is counted **before** it is checked, so parallel guesses get no extra tries. A wrong attempt delays the account's next attempt briefly (1 s, doubling up to 8 s; a delay, not a lockout, so knowing a username is not enough to lock its owner out), and failures are limited per address. Five wrong codes end a pending sign-in; five wrong confirmations in a row end the session. Sessions are stored hashed, have idle and absolute timeouts, and use `Secure`, `HttpOnly`, `SameSite=Lax` cookies. Service accounts never get a session. |
+| Dashboard requests     | `Host` must be the public host. Non-`GET` requests need a same-origin `Origin` and a CSRF token. Optional IP allow-list (`ADMIN_ALLOWED_CIDRS`) for every dashboard path, including `/login`, `/setup` and `/invite/…`. Content Security Policy with a nonce on every page. |
+| Sensitive actions      | Need a fresh password and authenticator code (valid five minutes): widening access (grants at write level and above, raising a server's risk cap, switching write or destructive tools back on, enabling a server again), minting tokens that can use destructive tools and every service-account token, changing the credential or the TLS trust of a server, deleting things. Taking access away never needs it. See [Re-authentication](admin-guide.md#re-authentication). |
 | Accountability         | Every tool call and every dashboard change is written to the audit log, with the user, token and source address.                                                                                                                                                                    |
 | Abuse limits           | 60 tool calls per minute per token, 10 of them write or destructive. A budget of failed token attempts per address. Request bodies up to 1 MiB. A 60-second limit per tool call.                                                                                                    |
 
@@ -62,21 +62,23 @@ Consequences:
 - **One replica.** Rate limits, confirmation tokens and caches live in the process. Do not run several replicas.
 - **The reverse proxy is part of the security boundary.** The gateway trusts the client address and host name that your proxy sets. A proxy that appends instead of overwrites `X-Forwarded-For` lets clients forge their address. See [Deployment](deployment.md#forwarded-headers-overwrite-never-append) and **Settings → Proxy diagnostics**.
 - **The default deployment exposes the dashboard if you let it.** Expose only `/mcp/*` publicly and keep the dashboard private if you can.
+- **The dashboard allow-list includes the sign-in pages.** `ADMIN_ALLOWED_CIDRS` applies to every dashboard path, `/login`, `/setup` and `/invite/…` included. People outside the allowed networks cannot sign in, accept an invitation, finish an `admin-recover` link, or create and rotate their own tokens; they get `403`. Their existing tokens keep working on `/mcp/*`, which the allow-list does not cover. Give such users a VPN or another allowed network, or let an administrator create tokens for service accounts on their behalf.
 
 ## Token handling
 
 For users:
 
 - One token per client and device, with a name that says where it lives.
-- Limit each token to the servers it needs, and use **Read only** or **Up to write** whenever the work allows it. Only **No limit** needs a fresh confirmation to create; a limited token is the safer default.
+- Limit each token to the servers it needs, and use **Read only** or **Up to write** whenever the work allows it. Creating or rotating a token with **No limit** (or limited to destructive) needs a fresh confirmation; a limited token is the safer default.
 - Give tokens an expiry. Prefer weeks over a year.
 - Never paste a token into chats, tickets, source code or screenshots. If you use a file such as `.cursor/mcp.json` or `.vscode/mcp.json`, keep it out of version control or use the environment variable or prompt variants of the snippets.
-- Revoke a token the moment it may have leaked, and when a laptop is lost. Rotate tokens to replace a secret without changing its settings.
+- Revoke a token the moment it may have leaked, and when a laptop is lost. Rotate tokens to replace a secret without changing its settings; the expiry stays the same, so rotation never extends a token's life.
 - Check **My tokens** now and then: an unfamiliar "last used" address or a token you do not recognise means revoke it.
 
 For operators:
 
 - Review users' tokens on their page (last use, address, restrictions) and revoke unknown ones.
+- Use **service accounts** for automation: an administrator creates their tokens (always with a fresh confirmation; the token is shown once). Keep **Allow service-account tokens that never expire** off unless a client cannot handle expiry, and then revoke such tokens when they are no longer needed.
 - Disable the accounts of people who leave. Their tokens stop working at once and their sessions end.
 - Set **Maximum token lifetime** in **Settings** to what you are willing to accept.
 - Keep tokens out of proxy access logs: do not log request headers (the `Authorization` header holds the token).
@@ -88,8 +90,8 @@ For operators:
 - At enrollment the user gets **10 recovery codes**. Each works once, in place of the authenticator code. They are shown once; users must store them offline. Regenerating them (**Security**) replaces all old ones and needs a fresh confirmation.
 - Sensitive actions ask for password and code again. A recovery code is accepted there as well.
 - A user who loses the phone and the codes asks an administrator for **Reset two-factor**. That removes the authenticator and codes and ends all sessions. The administrator has to confirm their own identity first. Verify the person before you do it.
-- Authenticator seeds are encrypted with the master key. If the key is lost, every user has to enroll again, together with the loss of the stored server credentials.
-- There is no in-product recovery for the **only** administrator. Keep at least two administrators, and store the recovery codes offline. The last-resort database procedure is in [Lost authenticator of the only administrator](admin-guide.md#lost-authenticator-of-the-only-administrator).
+- Authenticator seeds are encrypted with the master key. If the key is lost, nobody can sign in with their authenticator any more: every account needs a two-factor reset (the only administrator through `admin-recover`) and every server needs its credential entered again. The application never replaces a missing key with a new one while encrypted data exists; it refuses to start instead.
+- The **only** administrator can be recovered only from the host: the operator command `admin-recover` resets the authenticator, ends the sessions and prints a one-time, 30-minute link to set a new password (audited as `user.admin_recovery` with a system actor; tokens stay valid unless `--revoke-tokens`). Whoever can run it already has the database credentials and the master key, the trust level of the first-run setup code. Keep at least two administrators anyway, and store the recovery codes offline. See [Lost password or authenticator of the only administrator](admin-guide.md#lost-password-or-authenticator-of-the-only-administrator).
 - Keep the clocks of the gateway and of users' devices in sync (NTP).
 
 ## What is logged

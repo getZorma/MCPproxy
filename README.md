@@ -13,14 +13,14 @@ One Next.js app serves the dashboard and the MCP endpoints. MySQL 8.4 stores eve
 - **MCP servers from connectors.** An admin creates a server by entering a base URL and an API token. A connection test (DNS/TCP, TLS, authentication, privileges, version) runs before anything is saved. Every server gets its own endpoint `/mcp/<slug>`. The gateway tests each enabled server about once a minute.
 - **Proxmox VE connector.** 31 tools: 19 read, 8 write, 4 destructive. Destructive tools use a two-step confirmation (preview, then a short-lived token). See [docs/proxmox.md](docs/proxmox.md).
 - **Grants and caps.** Users and groups get grants per server: the whole server, every tool up to a risk level (`read` < `write` < `destructive`), or single tools, with an optional expiry. Per server there is a risk cap and a switch for every tool. Access is denied by default; caps win over grants.
-- **Personal access tokens.** Bearer tokens with a mandatory expiry, an optional risk limit and an optional restriction to chosen servers. Shown once, stored as a hash, revocable and rotatable.
-- **Roles.** `admin` manages the dashboard and has no MCP access by itself; `user`. Accounts are people or service accounts.
-- **Two-factor authentication for everyone.** TOTP is mandatory, with 10 recovery codes. Sensitive actions ask for password and code again (re-authentication).
+- **Personal access tokens.** Bearer tokens with a mandatory expiry, an optional risk limit and an optional restriction to chosen servers. Shown once, stored as a hash, revocable and rotatable (rotation keeps the expiry). Administrators create the tokens of service accounts.
+- **Roles.** `admin` manages the dashboard and has no MCP access by itself; `user`. Accounts are people or service accounts (no sign-in; tokens for automation).
+- **Two-factor authentication for everyone.** TOTP is mandatory, with 10 recovery codes. Sign-in attempts are counted before they are checked and throttled per account and address. Anything that widens access (grants, raising a risk cap, switching tools back on, powerful tokens) asks for password and code again (re-authentication); taking access away never does.
 - **Per-server upstream TLS.** System trust store, custom CA, pinned fingerprint, or (flagged as "TLS unverified") no verification. Plain `http://` upstreams are refused.
 - **Audit log.** Every tool call, allowed or denied, and every dashboard change, with filters, CSV export and a retention period.
 - **Encrypted secrets.** Upstream credentials and authenticator seeds are encrypted with AES-256-GCM using a key file you control.
 - **Connect snippets.** Ready-made configuration for Claude Code, Cursor, VS Code, Claude Desktop (through `mcp-remote`) and curl.
-- **Operations.** Health endpoints, graceful shutdown, a proxy diagnostics page in the dashboard.
+- **Operations.** Health endpoints, graceful shutdown (running MCP calls get 20 seconds to finish), a proxy diagnostics page in the dashboard, and an `admin-recover` command for a locked-out administrator.
 
 ## How it works
 
@@ -47,14 +47,16 @@ Back up the master key separately from the database. Without it the stored crede
 
 ## Quick start for development
 
-Requirements: Node 26, pnpm 12, Docker.
+Requirements: Node 26, pnpm 12, Docker. The development server speaks plain http on localhost;
+the production server (`pnpm start`, the container) insists on an https `PUBLIC_BASE_URL` behind
+a TLS reverse proxy.
 
 ```sh
 pnpm install
-cp .env.example .env            # development values matching compose.yaml
+cp .env.example .env            # development values matching compose.yaml (http://localhost:3000)
 pnpm db:up                      # MySQL 8.4 on 127.0.0.1:13416 (compose project zorma-mcptools)
 pnpm db:migrate                 # apply migrations and seed required rows
-pnpm --filter web dev           # http://localhost:3000
+pnpm dev                        # development server on http://localhost:3000
 ```
 
 On the first start the server prints a one-time **setup code** to its log (valid for 30 minutes; restart the server for a new one):
@@ -72,7 +74,7 @@ On the first start the server prints a one-time **setup code** to its log (valid
 
 Open <http://localhost:3000/setup>, enter the code and choose a username and password. You then set up two-step verification (an authenticator app) and save your recovery codes.
 
-**Master key.** If `MASTER_KEY_FILE` is not set (leave it unset in `.env`), `pnpm --filter web dev` and `pnpm --filter web start` use `<repository>/.data/master.key` and create it on the first start, with a loud warning. Back it up if the data matters: it encrypts every upstream secret and authenticator seed. A custom `MASTER_KEY_FILE` must be an absolute path.
+**Master key.** If `MASTER_KEY_FILE` is not set (leave it unset in `.env`), `pnpm dev` and `pnpm start` use `<repository>/.data/master.key`. It is created on the first start, with a loud warning, but only while the database holds nothing encrypted; once a server secret or an authenticator exists, a missing key file stops the start with a message naming the key id the data needs, and no new key is written. Back it up if the data matters. A custom `MASTER_KEY_FILE` must be an absolute path.
 
 Check that it works:
 
@@ -87,7 +89,9 @@ To change the port, set it in `PUBLIC_BASE_URL` in `.env` and start with `pnpm -
 
 The dev database is shared by everything that uses this compose project. `pnpm db:down` stops it; `docker compose down -v` also deletes its data.
 
-Run the production build locally with `pnpm build && pnpm --filter web start`.
+**Production build locally.** `pnpm build && pnpm start` runs the standalone server with the repository's `.env`, in production mode. That mode requires `PUBLIC_BASE_URL` to be `https://…` and refuses the development value `http://localhost:3000` with a message saying so. Put a TLS-terminating proxy in front, set `PUBLIC_BASE_URL` to its https origin (for example in the environment: `PUBLIC_BASE_URL=https://mcp.example.test pnpm start`) and reach the app through the proxy. The browser tests do exactly this (`apps/web/e2e/tls-front.ts`).
+
+**Locked out?** `pnpm admin-recover <username>` resets an administrator's authenticator and prints a one-time link to set a new password (see the [admin guide](docs/admin-guide.md#lost-password-or-authenticator-of-the-only-administrator)).
 
 ## Repository layout
 
@@ -121,8 +125,9 @@ compose.prod.example.yaml example production stack
 | `pnpm db:down`               | Stop it (data stays in the `mysql-data` volume; `docker compose down -v` deletes it) |
 | `pnpm db:generate`           | Generate a SQL migration from schema changes in `packages/db/src/schema`             |
 | `pnpm db:migrate`            | Apply pending migrations to `DATABASE_URL`                                           |
-| `pnpm --filter web dev`      | Start the app in development mode                                                    |
-| `pnpm --filter web start`    | Run the standalone production build locally with the repository's `.env`             |
+| `pnpm dev`                   | Start the app in development mode (http://localhost:3000)                            |
+| `pnpm start`                 | Run the standalone production build with the repository's `.env` (needs an https `PUBLIC_BASE_URL`) |
+| `pnpm admin-recover <user>`  | Recover an administrator who lost password or authenticator (operator command)       |
 | `pnpm --filter web test:e2e` | Playwright browser tests (after `pnpm build`; needs `TEST_DATABASE_URL`)             |
 
 ## Documentation
@@ -143,6 +148,6 @@ compose.prod.example.yaml example production stack
 - **One connector.** Proxmox VE. Connectors are compiled in; there is no plugin loading.
 - **Proxmox VE 9.x is the target;** 8.x is best effort. The connector has been tested against a fake of the Proxmox API that is checked against the official API schema, **not yet against a real Proxmox cluster**.
 - **Shared upstream credential.** All users of a server act through one API token. The gateway is the only authorization boundary. Use a least-privilege token. See [docs/security.md](docs/security.md).
-- **No master key rotation.** Replacing the key makes stored secrets unreadable.
+- **No master key rotation.** Replacing the key makes stored secrets and authenticators unreadable, so the app refuses to start with a key that does not fit the data.
 - **MySQL 8.4 only.** No MariaDB, no other database.
-- **No built-in account recovery for the only administrator.** Keep a second administrator. See the [administrator guide](docs/admin-guide.md#lost-authenticator-of-the-only-administrator).
+- **Recovering the only administrator needs the host.** There is no self-service recovery in the dashboard; the operator runs `admin-recover <username>` on the host and hands over a one-time link. Keep a second administrator. See the [administrator guide](docs/admin-guide.md#lost-password-or-authenticator-of-the-only-administrator).

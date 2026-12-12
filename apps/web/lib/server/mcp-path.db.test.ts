@@ -292,7 +292,7 @@ describe.skipIf(!hasTestDatabase())('MCP path end to end (MySQL, fake PVE)', () 
     expect(await toolNames(client)).not.toContain('pve_snapshot_create');
     await expectUnknownTool(client, 'pve_snapshot_create', { vmid: 100, snapname: 'x1' });
     expectedAudit.push(['pve_snapshot_create', 'deny', 'instance_max_risk']);
-    value(await services.instances.setMaxRisk(admin, instance.id, 'destructive'));
+    value(await services.instances.setMaxRisk(admin, instance.id, 'destructive', true));
     expect(await toolNames(client)).toContain('pve_snapshot_create');
   });
 
@@ -360,12 +360,13 @@ describe.skipIf(!hasTestDatabase())('MCP path end to end (MySQL, fake PVE)', () 
     expect(rows.every((r) => r.slug === instance.slug)).toBe(true);
     expect(rows.every((r) => r.ip === '198.51.100.20')).toBe(true);
     // Allowed calls carry their outcome. The connector turns the TLS failure into an error
-    // result (with a readable message), which the gateway records as `tool_error`.
+    // result (with a readable message) coded `tls_error`, which the gateway records as an
+    // `upstream_error`, not as a `tool_error`.
     expect(rows.filter((r) => r.decision === 'allow').map((r) => r.outcome)).toEqual([
       'ok',
       'ok',
       'ok',
-      'tool_error',
+      'upstream_error',
       'ok',
     ]);
   });

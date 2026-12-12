@@ -216,6 +216,66 @@ describe('capability evaluation', () => {
     ]);
   });
 
+  it('reports a clone as denied without storage and bridge privileges, partial with some', () => {
+    const vms = { '/vms': { 'VM.Audit': 1, 'VM.Clone': 1, 'VM.Allocate': 1 } };
+    expect(capabilityMatrix(vms, ['pve_guest_clone'], 9)).toEqual([
+      {
+        tool: 'pve_guest_clone',
+        status: 'denied',
+        missing: ['Datastore.AllocateSpace on /storage', 'SDN.Use on /sdn'],
+      },
+    ]);
+    expect(
+      capabilityMatrix(
+        {
+          ...vms,
+          '/storage': { 'Datastore.AllocateSpace': 1 },
+          '/sdn/zones/localnetwork/vmbr0': { 'SDN.Use': 0 },
+        },
+        ['pve_guest_clone'],
+        9,
+      ),
+    ).toEqual([{ tool: 'pve_guest_clone', status: 'partial' }]);
+    const full = {
+      ...vms,
+      '/storage': { 'Datastore.AllocateSpace': 1 },
+      '/sdn/zones': { 'SDN.Use': 1 },
+    };
+    expect(capabilityMatrix(full, ['pve_guest_clone'], 8)).toEqual([
+      { tool: 'pve_guest_clone', status: 'allowed' },
+    ]);
+    // Before PVE 8 bridges were not checked.
+    expect(
+      capabilityMatrix(
+        { ...vms, '/storage': { 'Datastore.AllocateSpace': 1 } },
+        ['pve_guest_clone'],
+        7,
+      ),
+    ).toEqual([{ tool: 'pve_guest_clone', status: 'allowed' }]);
+  });
+
+  it('reports a config update as partial when only some settings can be changed', () => {
+    expect(
+      capabilityMatrix(
+        { '/vms': { 'VM.Audit': 1, 'VM.Config.Options': 1 } },
+        ['pve_guest_config_update'],
+        9,
+      ),
+    ).toEqual([
+      {
+        tool: 'pve_guest_config_update',
+        status: 'partial',
+        missing: [
+          'VM.Config.CPU on /vms (for cores, cpulimit)',
+          'VM.Config.Memory on /vms (for memory, balloon)',
+        ],
+      },
+    ]);
+    expect(
+      capabilityMatrix({ '/vms': { 'VM.Audit': 1 } }, ['pve_guest_config_update'], 9)[0],
+    ).toMatchObject({ status: 'denied' });
+  });
+
   it('produces no warnings for a least-privilege token', () => {
     expect(privilegeWarnings(OPERATOR_PERMISSIONS, FAKE_TOKEN_ID, 9)).toEqual([]);
   });

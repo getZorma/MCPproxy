@@ -68,7 +68,7 @@ export default async function MyServersPage() {
                 <CopyButton value={server.endpoint} label={`Copy endpoint of ${server.name}`} />
               </span>
             }
-            actions={<AccessChip level={server.level} />}
+            actions={<AccessChip access={server.access} />}
           >
             <div className="space-y-3">
               <p className="text-sm text-muted">

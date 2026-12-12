@@ -147,7 +147,21 @@ export async function seedHuman(
   };
 }
 
-/** A service account (no password, no sign-in) for tokens and audit rows. */
+/**
+ * A person account without password or authenticator, for audit rows and seeded sessions
+ * (`openSession`); use `seedHuman` when a spec signs in through the real pages.
+ */
+export async function seedPerson(
+  { services, admin }: Pick<Seed, 'services' | 'admin'>,
+  username: string,
+): Promise<UserId> {
+  const { user } = value(
+    await services.users.createUser(admin, { username, role: 'user', kind: 'human' }),
+  );
+  return user.id;
+}
+
+/** A service account (no password, never a session) for tokens and audit rows. */
 export async function seedServiceAccount(
   { services, admin }: Pick<Seed, 'services' | 'admin'>,
   username: string,

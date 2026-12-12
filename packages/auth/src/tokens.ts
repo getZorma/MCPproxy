@@ -15,7 +15,10 @@ import { generateToken } from './token-format.ts';
 export interface TokenExpirySettings {
   /** Lifetime when the user does not choose an expiry. */
   defaultLifetimeDays: number;
-  /** Longest lifetime a user may choose. Tokens never live forever. */
+  /**
+   * Longest lifetime a user may choose. Personal tokens never live forever; only an administrator
+   * may give a service account a token without expiry, when the settings allow it.
+   */
   maxLifetimeDays: number;
 }
 
@@ -60,8 +63,11 @@ export function maxTokenExpiry(
 
 export interface CreateTokenInput {
   name: string;
-  /** `undefined` → default lifetime from the settings. */
-  expiresAt?: Date;
+  /**
+   * `undefined` → default lifetime from the settings; `null` → never expires, only with
+   * `allowNoExpiry` (service accounts, when the settings allow it).
+   */
+  expiresAt?: Date | null;
   /** Per-token risk cap; `null`/`undefined` = no cap beyond the grants. */
   maxRisk?: Risk | null;
   /** Instance allow-list; `null`/`undefined` = every instance the user has grants for. */
@@ -91,10 +97,16 @@ export interface TokenMintOptions extends TokenServiceOptions {
    * the operation answers `reauth_required` and changes nothing.
    */
   reauthenticated: boolean;
+  /**
+   * Accept `expiresAt: null` (a token that never expires). The caller decides: only for service
+   * accounts, and only when `token.service_account_no_expiry` is on.
+   */
+  allowNoExpiry?: boolean;
 }
 
 export type CreateTokenError =
   | TokenExpiryError
+  | 'expiry_required'
   | 'invalid_name'
   | 'empty_instance_list'
   | 'unknown_instance'
@@ -105,7 +117,8 @@ export interface CreatedToken {
   publicId: string;
   /** Full token; returned exactly once and never stored. */
   plaintext: string;
-  expiresAt: Date;
+  /** `null`: never expires (service-account tokens only). */
+  expiresAt: Date | null;
 }
 
 export type TokenStatus = 'active' | 'expired' | 'revoked';
@@ -148,7 +161,12 @@ export async function createToken(
   const now = (options.now ?? systemClock)();
   const name = input.name.trim();
   if (name.length === 0 || name.length > TOKEN_NAME_MAX_LENGTH) return Result.err('invalid_name');
-  const expiry = resolveTokenExpiry(input.expiresAt, options.settings, now);
+  let expiry: Result<Date | null, TokenExpiryError | 'expiry_required'>;
+  if (input.expiresAt === null) {
+    expiry = options.allowNoExpiry ? Result.ok(null) : Result.err('expiry_required');
+  } else {
+    expiry = resolveTokenExpiry(input.expiresAt, options.settings, now);
+  }
   if (!expiry.ok) return expiry;
 
   const instanceIds = input.instanceIds == null ? null : [...new Set(input.instanceIds)];
@@ -165,31 +183,49 @@ export async function createToken(
         .where(and(inArray(instances.id, instanceIds), isNull(instances.deletedAt)));
       if (found.length !== instanceIds.length) return Result.err('unknown_instance' as const);
     }
-    const id = newId<ApiTokenId>();
-    const token = generateToken();
-    await tx.insert(apiTokens).values({
-      id,
-      userId,
-      kind: 'pat',
-      name,
-      publicId: token.publicId,
-      secretSha256: token.secretSha256,
-      maxRisk: input.maxRisk ?? null,
-      expiresAt: expiry.value,
-      createdAt: now,
-    });
-    if (instanceIds) {
-      await tx
-        .insert(apiTokenInstances)
-        .values(instanceIds.map((instanceId) => ({ tokenId: id, instanceId })));
-    }
-    return Result.ok({
-      id,
-      publicId: token.publicId,
-      plaintext: token.plaintext,
-      expiresAt: expiry.value,
-    });
+    return Result.ok(
+      await insertToken(tx, userId, {
+        name,
+        maxRisk: input.maxRisk ?? null,
+        instanceIds,
+        expiresAt: expiry.value,
+        createdAt: now,
+      }),
+    );
   });
+}
+
+/** Stores a new token with exactly these properties (already validated by the caller). */
+async function insertToken(
+  tx: Database,
+  userId: UserId,
+  values: {
+    name: string;
+    maxRisk: Risk | null;
+    instanceIds: readonly InstanceId[] | null;
+    expiresAt: Date | null;
+    createdAt: Date;
+  },
+): Promise<CreatedToken> {
+  const id = newId<ApiTokenId>();
+  const token = generateToken();
+  await tx.insert(apiTokens).values({
+    id,
+    userId,
+    kind: 'pat',
+    name: values.name,
+    publicId: token.publicId,
+    secretSha256: token.secretSha256,
+    maxRisk: values.maxRisk,
+    expiresAt: values.expiresAt,
+    createdAt: values.createdAt,
+  });
+  if (values.instanceIds) {
+    await tx
+      .insert(apiTokenInstances)
+      .values(values.instanceIds.map((instanceId) => ({ tokenId: id, instanceId })));
+  }
+  return { id, publicId: token.publicId, plaintext: token.plaintext, expiresAt: values.expiresAt };
 }
 
 /** Lists a user's personal access tokens (never the hash). Revoked tokens only on request. */
@@ -289,24 +325,21 @@ export async function revokeAllTokensForUser(
   });
 }
 
-export type RotateTokenError =
-  'not_found' | 'no_instances_left' | 'reauth_required' | TokenExpiryError;
+export type RotateTokenError = 'not_found' | 'no_instances_left' | 'reauth_required';
 
 /**
- * Replaces an active token with a new one that has the same name, risk cap and instance
- * allow-list, and revokes the old one in the same transaction. The new token gets `expiresAt` or
- * the default lifetime. Revoked and expired tokens are `not_found` (rotation must not revive a
- * token), and a token that can use destructive tools needs `reauthenticated`, like creating one.
+ * Replaces an active token with a new secret and revokes the old one in the same transaction.
+ * Everything else is kept: name, risk cap, instance allow-list **and expiry** — rotation never
+ * extends a token's life (whatever the lifetime settings say now). Revoked and expired tokens are
+ * `not_found` (rotation must not revive a token), and a token that can use destructive tools
+ * needs `reauthenticated`, like creating one.
  */
 export async function rotateToken(
   db: Database,
   tokenId: ApiTokenId,
-  options: TokenMintOptions & { ownerId?: UserId; expiresAt?: Date },
+  options: Omit<TokenMintOptions, 'settings'> & { ownerId?: UserId },
 ): Promise<Result<CreatedToken, RotateTokenError>> {
-  const clock = options.now ?? systemClock;
-  const now = clock();
-  const expiry = resolveTokenExpiry(options.expiresAt, options.settings, now);
-  if (!expiry.ok) return expiry;
+  const now = (options.now ?? systemClock)();
 
   return db.transaction(async (tx) => {
     const [old] = await tx
@@ -314,6 +347,7 @@ export async function rotateToken(
         userId: apiTokens.userId,
         name: apiTokens.name,
         maxRisk: apiTokens.maxRisk,
+        expiresAt: apiTokens.expiresAt,
       })
       .from(apiTokens)
       .where(
@@ -341,24 +375,15 @@ export async function rotateToken(
     // An allow-list whose instances were all deleted must not widen into "every instance".
     if (hadAllowList && live.length === 0) return Result.err('no_instances_left' as const);
 
-    const created = await createToken(
-      tx,
-      old.userId,
-      {
-        name: old.name ?? 'token',
-        expiresAt: expiry.value,
-        maxRisk: old.maxRisk,
-        instanceIds: hadAllowList ? live : null,
-      },
-      // Checked above, against the row locked in this transaction.
-      { settings: options.settings, now: clock, reauthenticated: true },
-    );
-    if (!created.ok) {
-      // Only instance validation can fail here, and the links were just read in this transaction.
-      throw new Error(`Token rotation failed: ${created.error}`);
-    }
+    const created = await insertToken(tx, old.userId, {
+      name: old.name ?? 'token',
+      maxRisk: old.maxRisk,
+      instanceIds: hadAllowList ? live.sort() : null,
+      expiresAt: old.expiresAt,
+      createdAt: now,
+    });
     await tx.update(apiTokens).set({ revokedAt: now }).where(eq(apiTokens.id, tokenId));
     await bumpPolicyEpoch(tx);
-    return created;
+    return Result.ok(created);
   });
 }

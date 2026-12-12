@@ -68,10 +68,30 @@ export const SETTING_FIELDS: SettingField[] = [
   },
 ];
 
-export type SettingsFormInput = Record<SettingFieldName, string>;
+/** On/off settings; the form sends `'true'` or `'false'`. */
+export interface SettingToggle {
+  name: SettingToggleName;
+  key: SettingKey;
+  label: string;
+  help: string;
+}
+
+export type SettingToggleName = 'serviceTokensNoExpiry';
+
+export const SETTING_TOGGLES: SettingToggle[] = [
+  {
+    name: 'serviceTokensNoExpiry',
+    key: 'token.service_account_no_expiry',
+    label: 'Allow service-account tokens that never expire',
+    help: 'Administrators may then choose "Never expires" when they create a token for a service account. Personal tokens always expire. Turning it on asks you to confirm again; existing tokens keep their expiry when you turn it off.',
+  },
+];
+
+export type SettingsFormInput = Record<SettingFieldName | SettingToggleName, string>;
 
 export function settingsToForm(settings: Settings): SettingsFormInput {
-  return Object.fromEntries(
-    SETTING_FIELDS.map((f) => [f.name, String(settings[f.key])]),
-  ) as SettingsFormInput;
+  return Object.fromEntries([
+    ...SETTING_FIELDS.map((f) => [f.name, String(settings[f.key])]),
+    ...SETTING_TOGGLES.map((f) => [f.name, settings[f.key] === true ? 'true' : 'false']),
+  ]) as SettingsFormInput;
 }

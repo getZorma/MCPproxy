@@ -79,4 +79,16 @@ describe('parseSettingsForm', () => {
       changed: ['token.default_lifetime_days', 'token.max_lifetime_days'],
     });
   });
+
+  it('parses the on/off settings and lists them when they change', () => {
+    expect(parseSettingsForm(form({ serviceTokensNoExpiry: 'true' }), current)).toMatchObject({
+      ok: true,
+      changed: ['token.service_account_no_expiry'],
+      values: { 'token.service_account_no_expiry': true },
+    });
+    expect(parseSettingsForm(form({ serviceTokensNoExpiry: 'maybe' }), current)).toMatchObject({
+      ok: false,
+      fieldErrors: { serviceTokensNoExpiry: expect.any(String) },
+    });
+  });
 });

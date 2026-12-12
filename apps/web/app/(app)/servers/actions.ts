@@ -113,21 +113,33 @@ export const setServerTls = action(setTlsSchema, { role: 'admin' }, async (input
 
 export const setServerEnabled = action(enabledSchema, { role: 'admin' }, async (input, ctx) => {
   const services = await getServices();
-  unwrap(await services.instances.setEnabled(ctx.actor, input.id, input.enabled));
+  unwrap(
+    await services.instances.setEnabled(ctx.actor, input.id, input.enabled, ctx.reauthenticated),
+  );
   refresh();
   return { enabled: input.enabled };
 });
 
 export const setServerMaxRisk = action(maxRiskSchema, { role: 'admin' }, async (input, ctx) => {
   const services = await getServices();
-  unwrap(await services.instances.setMaxRisk(ctx.actor, input.id, input.maxRisk));
+  unwrap(
+    await services.instances.setMaxRisk(ctx.actor, input.id, input.maxRisk, ctx.reauthenticated),
+  );
   refresh();
   return { maxRisk: input.maxRisk };
 });
 
 export const setServerTool = action(toolSchema, { role: 'admin' }, async (input, ctx) => {
   const services = await getServices();
-  unwrap(await services.instances.setToolEnabled(ctx.actor, input.id, input.tool, input.enabled));
+  unwrap(
+    await services.instances.setToolEnabled(
+      ctx.actor,
+      input.id,
+      input.tool,
+      input.enabled,
+      ctx.reauthenticated,
+    ),
+  );
   refresh();
   return null;
 });
@@ -143,6 +155,7 @@ export const setServerToolsByRisk = action(
         input.id,
         input.risks,
         input.enabled,
+        ctx.reauthenticated,
       ),
     );
     refresh();

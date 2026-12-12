@@ -2,6 +2,7 @@
 
 import { Button, Description, FieldError, Form, Input, Label, TextField } from '@heroui/react';
 import { useActionState, useState } from 'react';
+import { USERNAME_RULE_TEXT } from '@zorma/shared';
 import { setupAction } from '@/app/(setup)/setup/actions';
 import type { AuthFormState } from '@/lib/ui/auth-form';
 import { FormError } from './form-error';
@@ -41,6 +42,7 @@ export function SetupForm() {
       >
         <Label>Administrator username</Label>
         <Input autoCapitalize="off" spellCheck={false} />
+        <Description>{USERNAME_RULE_TEXT}</Description>
         <FieldError>{errors?.username}</FieldError>
       </TextField>
       <PasswordFields errors={errors} />

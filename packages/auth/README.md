@@ -7,10 +7,10 @@ already a transaction. Every time-dependent function accepts a `now` clock for t
 
 | Area | Main exports |
 | --- | --- |
-| Bearer tokens | `parseBearer`, `parseToken`, `createToken`, `listTokens`, `revokeToken`, `revokeAllTokensForUser`, `rotateToken`, `tokenNeedsReauth`, `resolveTokenExpiry`, `DEFAULT_TOKEN_EXPIRY_SETTINGS` |
+| Bearer tokens | `parseBearer`, `parseToken`, `createToken` (`allowNoExpiry` for service accounts), `listTokens`, `revokeToken`, `revokeAllTokensForUser`, `rotateToken` (keeps name, caps, allow-list and expiry), `tokenNeedsReauth`, `resolveTokenExpiry`, `DEFAULT_TOKEN_EXPIRY_SETTINGS` |
 | Authentication | `createDbAuthenticator` (implements `Authenticator`), `flushTokenUsage`, `getTokenUsageTracker` |
 | Authorization | `resolvePolicy`, `resolveInstanceAccess`, `createToolPolicy`, `createDbPolicyEngine` (implements `PolicyEngine`), `explainAccess` |
-| Secrets | `createSecretBox` (implements `SecretBox`), `loadMasterKey`, `getSecretBox` |
+| Secrets | `createSecretBox` (implements `SecretBox`), `loadMasterKey`, `readMasterKeyFile`, `createMasterKeyFile`, `getSecretBox`, `setSecretBox` |
 | Passwords | `hashPassword`, `verifyPassword`, `checkPasswordPolicy`, `passwordNeedsRehash`, `argon2Slots` (`Semaphore`, `ARGON2_MAX_CONCURRENCY`) |
 | TOTP | `beginTotpEnrollment`, `confirmTotpEnrollment`, `verifyTotpCode`, `consumeRecoveryCode`, `regenerateRecoveryCodes`, `resetTotp` |
 | Sessions | `createSession`, `validateSession`, `touchSession`, `rotateSession`, `revokeSession`, `revokeAllSessionsForUser`, `markSessionReauthenticated`, `isReauthFresh`, `verifyCsrfToken`, `purgeExpiredSessions`, `takeSessionAuthAttempt`, `endSessionIfAttemptsExhausted` |
@@ -85,7 +85,9 @@ already a transaction. Every time-dependent function accepts a `now` clock for t
   `UNKNOWN_IP_LIMIT_MULTIPLIER` (10) times the normal one, so one client behind a proxy that sends
   no `X-Forwarded-For` cannot block everybody at the normal threshold; a warning (at most every
   five minutes) points at the proxy configuration.
-- **Master key.** `MASTER_KEY_FILE` holds 32 raw bytes. A missing file is created (mode 0600,
-  exclusive create) and a warning asks the operator to back it up. Key ids are derived from the
-  key (`k1-<16 hex>`), so a future rotation only needs to load the previous key as well
-  (`createSecretBox({ current, previous })`).
+- **Master key.** `MASTER_KEY_FILE` holds 32 raw bytes. `loadMasterKey` and `getSecretBox` never
+  create a missing file (`missing_key`); only `loadMasterKey(path, { createIfMissing: true })` /
+  `createMasterKeyFile` do (mode 0600, exclusive create, a warning asks the operator to back it
+  up). Whether a start may create one is decided by `prepareMasterKey` in `@zorma/core`: only while
+  the database holds nothing sealed. Key ids are derived from the key (`k1-<16 hex>`), so a future
+  rotation only needs to load the previous key as well (`createSecretBox({ current, previous })`).

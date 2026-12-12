@@ -1,5 +1,5 @@
 import { users, type Database } from '@zorma/db';
-import type { UserId } from '@zorma/shared';
+import { USERNAME_MAX_LENGTH, type UserId } from '@zorma/shared';
 import { and, eq, gt, isNull, lte, or } from 'drizzle-orm';
 import { addMs, HOUR, MINUTE, SECOND, systemClock, type Clock } from './clock.ts';
 import { hashPassword, verifyPassword } from './password.ts';
@@ -394,7 +394,9 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
       if ('status' in slot) return slot;
       const name = username.trim();
       const user =
-        name.length > 0 && name.length <= 64 ? await loadUser({ username: name }) : undefined;
+        name.length > 0 && name.length <= USERNAME_MAX_LENGTH
+          ? await loadUser({ username: name })
+          : undefined;
       const eligible = user !== undefined && user.kind === 'human' && user.status === 'active';
       // The claim statement runs for every account, matching nothing when it is not eligible.
       const claim = eligible ? await claimAccount(user) : await dummyClaim();

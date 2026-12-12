@@ -295,6 +295,7 @@ describe('tools/list', () => {
       'demo_delete',
       'demo_echo',
       'demo_error',
+      'demo_failure',
       'demo_slow',
       'demo_throw',
       'demo_update',
@@ -336,6 +337,7 @@ describe('tools/list', () => {
     expect((await listTools(h, 'zt_reader')).map((t) => t.name)).toEqual([
       'demo_echo',
       'demo_error',
+      'demo_failure',
       'demo_slow',
       'demo_throw',
     ]);
@@ -364,6 +366,7 @@ describe('tools/list', () => {
     h.policyEngine.instanceMaxRisk.set(instance.id, 'read');
     expect((await listTools(h)).map((t) => t.name)).toEqual([
       'demo_error',
+      'demo_failure',
       'demo_slow',
       'demo_throw',
     ]);
@@ -371,7 +374,7 @@ describe('tools/list', () => {
 
   it('reflects revocation on the next request', async () => {
     const h = await setup();
-    expect((await listTools(h)).length).toBe(6);
+    expect((await listTools(h)).length).toBe(7);
     h.policyEngine.revokeAll(h.alice.userId);
     const res = await h.gateway.handle(post(rpc('tools/list'), bearer(h.aliceToken)), 'demo-main');
     expect(res.status).toBe(404);
@@ -510,6 +513,37 @@ describe('tools/call execution', () => {
     const msg = await callTool(h, 'demo_error');
     expect(msg.result).toMatchObject({ isError: true, content: [{ text: 'upstream said no' }] });
     expect(h.audit.toolCalls[0]!.outcome).toBe('tool_error');
+  });
+
+  it.each([
+    ['unavailable', undefined, 'upstream_error', null],
+    ['unauthenticated', 401, 'upstream_error', 401],
+    ['tls_error', undefined, 'upstream_error', null],
+    ['upstream_error', 500, 'upstream_error', 500],
+    ['timeout', undefined, 'timeout', null],
+    ['not_found', 404, 'tool_error', 404],
+    ['permission_denied', 403, 'tool_error', 403],
+    ['invalid_argument', 400, 'tool_error', 400],
+  ] as const)(
+    'audits a structured %s failure as %s with the upstream status',
+    async (code, status, outcome, recorded) => {
+      const h = await setup();
+      const msg = await callTool(h, 'demo_failure', {
+        code,
+        ...(status !== undefined && { status }),
+      });
+      expect(msg.result).toMatchObject({ isError: true, structuredContent: { code } });
+      // The gateway-only failure info never reaches the client.
+      expect(JSON.stringify(msg.result)).not.toContain('upstreamStatus');
+      expect(msg.result).not.toHaveProperty('failure');
+      expect(h.audit.toolCalls[0]).toMatchObject({ outcome, upstreamStatus: recorded });
+    },
+  );
+
+  it('ignores an implausible upstream status', async () => {
+    const h = await setup();
+    await callTool(h, 'demo_failure', { code: 'upstream_error', status: 42 });
+    expect(h.audit.toolCalls[0]).toMatchObject({ outcome: 'upstream_error', upstreamStatus: null });
   });
 
   it('aborts tools that exceed the timeout', async () => {

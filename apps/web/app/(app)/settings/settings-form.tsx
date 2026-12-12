@@ -1,6 +1,6 @@
 'use client';
 
-import { Alert, Button } from '@heroui/react';
+import { Alert, Button, Checkbox, Description } from '@heroui/react';
 import { inputVariants } from '@heroui/styles';
 import { Check } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -10,6 +10,7 @@ import { useReauthRetry } from '@/components/dialogs/use-reauth-retry';
 import { cn } from '@/components/ui/cn';
 import {
   SETTING_FIELDS,
+  SETTING_TOGGLES,
   type SettingField,
   type SettingFieldName,
   type SettingsFormInput,
@@ -91,6 +92,30 @@ export function SettingsForm({ initial }: { initial: SettingsFormInput }) {
             />
           ))}
         </div>
+
+        {SETTING_TOGGLES.map((toggle) => (
+          <div key={toggle.name} className="flex flex-col gap-1">
+            <Checkbox
+              name={toggle.name}
+              isSelected={values[toggle.name] === 'true'}
+              onChange={(selected) => {
+                setValues((prev) => ({ ...prev, [toggle.name]: selected ? 'true' : 'false' }));
+                setErrors((prev) => ({ ...prev, [toggle.name]: undefined }));
+              }}
+            >
+              <Checkbox.Content>
+                <Checkbox.Control>
+                  <Checkbox.Indicator />
+                </Checkbox.Control>
+                <span className="text-sm font-medium text-foreground">{toggle.label}</span>
+              </Checkbox.Content>
+              <Description className="ml-6 text-xs">{toggle.help}</Description>
+            </Checkbox>
+            {errors[toggle.name] ? (
+              <p className="ml-6 text-xs text-danger">{errors[toggle.name]}</p>
+            ) : null}
+          </div>
+        ))}
 
         <div className="flex items-center gap-3">
           <Button type="submit" isPending={pending}>

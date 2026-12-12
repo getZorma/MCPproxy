@@ -1,4 +1,5 @@
 import { RISKS, type Risk } from '@zorma/shared';
+import { accessSummaryOf, type AccessSummary } from './server-view.ts';
 
 /** The part of `explainAccess` this module reads (structural, so tests need no database). */
 export interface ExplainedInstance {
@@ -33,8 +34,8 @@ export interface MyServer {
   name: string;
   /** Absolute MCP endpoint. */
   endpoint: string;
-  /** Highest risk among the tools the user may use. */
-  level: Risk;
+  /** How many tools of each risk the user may use. */
+  access: AccessSummary;
   tools: MyServerTool[];
   /** Every source of access on this server, for the summary line. */
   sources: string[];
@@ -70,13 +71,13 @@ export function toMyServers(
         from: [...new Set(t.grantIds.flatMap((id) => labels.get(id) ?? []))].sort(),
       }));
     if (tools.length === 0) continue;
-    const level = [...RISKS].reverse().find((risk) => tools.some((t) => t.risk === risk)) ?? 'read';
+    const access = accessSummaryOf(tools.map((t) => ({ risk: t.risk, allowed: true })));
     servers.push({
       instanceId: instance.instanceId,
       slug: instance.slug,
       name: instance.displayName,
       endpoint: endpointUrl(publicBaseUrl, instance.slug),
-      level,
+      access,
       tools: tools.sort(
         (a, b) => RISKS.indexOf(a.risk) - RISKS.indexOf(b.risk) || a.name.localeCompare(b.name),
       ),

@@ -3,9 +3,9 @@
  * validate the configuration (fail fast), sync the connector catalogue, print the first-run setup
  * code, start the background jobs and install graceful shutdown.
  */
-import { flushTokenUsage } from '@zorma/auth';
-import { checkMasterKey, syncConnectorCatalogue } from '@zorma/core';
-import { closePool } from '@zorma/db';
+import { flushTokenUsage, SecretBoxError, setSecretBox } from '@zorma/auth';
+import { describeMasterKeyRefusal, prepareMasterKey, syncConnectorCatalogue } from '@zorma/core';
+import { closePool, getDb } from '@zorma/db';
 import { registerJobs, type Jobs } from '@zorma/jobs';
 import { ConfigError, getConfig, getRuntime } from '@zorma/shared';
 import { closeGateway } from '../gateway';
@@ -37,22 +37,21 @@ export async function boot(): Promise<void> {
     process.exit(1);
   }
 
-  let services: Services;
-  try {
-    services = await getServices();
-  } catch (error) {
-    console.error('Start-up failed: the services could not be built (check MASTER_KEY_FILE).');
-    console.error(error instanceof Error ? error.message : error);
-    process.exit(1);
-  }
-
-  await startWithDatabase(services);
+  await startWithDatabase();
 }
 
 /** Database-dependent start-up; retried until the database answers (readiness stays 503 meanwhile). */
-async function startWithDatabase(services: Services): Promise<void> {
+async function startWithDatabase(): Promise<void> {
   try {
-    await refuseWrongMasterKey(services);
+    await acceptMasterKey();
+    let services: Services;
+    try {
+      services = await getServices();
+    } catch (error) {
+      console.error('Start-up failed: the services could not be built (check MASTER_KEY_FILE).');
+      console.error(error instanceof Error ? error.message : error);
+      process.exit(1);
+    }
     const synced = await syncConnectorCatalogue(services.db, services.connectors.list());
     log.info('connector catalogue synced', { ...synced });
     await announceSetupCode(services);
@@ -62,26 +61,43 @@ async function startWithDatabase(services: Services): Promise<void> {
       ...errorFields(error),
       retryInMs: DB_RETRY_MS,
     });
-    setTimeout(() => void startWithDatabase(services), DB_RETRY_MS).unref();
+    setTimeout(() => void startWithDatabase(), DB_RETRY_MS).unref();
   }
 }
 
 /**
- * A different key file than the one the data was sealed with would otherwise let the app start
- * normally while every sign-in fails and every upstream call reports the instance unavailable,
- * and anything saved from then on would be sealed with the wrong key. Stop instead.
+ * Applies the master-key rule (`prepareMasterKey`): a missing key file is generated only on a
+ * fresh install (nothing sealed in the database) and never in the container image
+ * (`ZORMA_MASTER_KEY_GENERATE=0`); a missing file next to sealed data, or a key that cannot open
+ * the stored secrets, stops the start before anyone signs in or anything new is sealed with the
+ * wrong key. Problems with the file itself (unreadable, wrong size) stop the start too; only
+ * database errors are retried.
  */
-async function refuseWrongMasterKey(services: Services): Promise<void> {
-  const check = await checkMasterKey(services.db, services.secretBox);
-  if (check.ok) return;
-  console.error(
-    [
-      'Start-up refused: MASTER_KEY_FILE does not contain the key the stored secrets were encrypted with.',
-      `The database holds values sealed with key ${check.storedKeyId} (table ${check.table}); the loaded key cannot open them.`,
-      'Start with the original master key (restore it from your key backup). Nothing was changed.',
-    ].join('\n'),
-  );
-  process.exit(1);
+async function acceptMasterKey(): Promise<void> {
+  const config = getConfig();
+  let prepared;
+  try {
+    prepared = await prepareMasterKey(getDb(), config.masterKeyFile, {
+      allowGenerate: process.env.ZORMA_MASTER_KEY_GENERATE !== '0',
+    });
+  } catch (error) {
+    if (error instanceof SecretBoxError || isFileSystemError(error)) {
+      console.error(`Start-up refused: MASTER_KEY_FILE (${config.masterKeyFile}) cannot be used.`);
+      console.error(error instanceof Error ? error.message : error);
+      process.exit(1);
+    }
+    throw error;
+  }
+  if (!prepared.ok) {
+    console.error(describeMasterKeyRefusal(prepared));
+    process.exit(1);
+  }
+  setSecretBox(prepared.secretBox);
+}
+
+function isFileSystemError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === 'string' && /^E(ACCES|PERM|ISDIR|NOTDIR|ROFS|NOENT|EXIST)$/.test(code);
 }
 
 /** While no admin exists, issues a fresh setup code and prints it once, prominently. */

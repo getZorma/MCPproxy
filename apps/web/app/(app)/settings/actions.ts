@@ -15,13 +15,14 @@ const schema = z.object({
   tokenDefaultDays: field,
   tokenMaxDays: field,
   auditRetentionDays: field,
+  serviceTokensNoExpiry: field,
 });
 
 /**
  * Saves the settings form. Validation (ranges, rules across settings) uses the settings
  * service's own definitions; the service validates again on every write and records one
  * `settings.update` admin event per changed value. Answers `reauth_required` as soon as the
- * service does (lowering the audit retention), so the dialog can ask and the form can send the
+ * service does (lowering the audit retention, allowing service-account tokens without expiry), so the dialog can ask and the form can send the
  * same values again; values already written then are simply unchanged on the second attempt.
  */
 export const saveSettings = action(schema, { role: 'admin' }, async (input, ctx) => {
@@ -33,9 +34,10 @@ export const saveSettings = action(schema, { role: 'admin' }, async (input, ctx)
     });
   }
 
-  const changes = parsed.changed.map((key) => [key, parsed.values[key] as number] as const);
+  const changes = parsed.changed.map((key) => [key, parsed.values[key]] as const);
   const failure = await applyInDependencyOrder(changes, async (key, value) => {
-    // Lowering the audit retention needs a recent re-authentication; the service decides.
+    // Lowering the audit retention and allowing tokens without expiry need a recent
+    // re-authentication; the service decides.
     const result = await services.settings.set(ctx.actor, key, value, {
       reauthenticated: ctx.reauthenticated,
     });

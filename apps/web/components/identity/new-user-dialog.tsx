@@ -11,6 +11,7 @@ import {
   RadioGroup,
   TextField,
 } from '@heroui/react';
+import { USERNAME_RULE_TEXT } from '@zorma/shared';
 import { UserPlus } from 'lucide-react';
 import Link from 'next/link';
 import { useState } from 'react';
@@ -135,9 +136,7 @@ export function NewUserDialog() {
                       >
                         <Label>Username</Label>
                         <Input autoCapitalize="off" spellCheck={false} />
-                        <Description>
-                          3–64 letters, digits, dots, dashes or underscores.
-                        </Description>
+                        <Description>{USERNAME_RULE_TEXT}</Description>
                         <FieldError>{fieldErrors.username}</FieldError>
                       </TextField>
                       <TextField

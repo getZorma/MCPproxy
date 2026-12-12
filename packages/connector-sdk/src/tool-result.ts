@@ -11,6 +11,20 @@ export interface ToolResult {
   content: ToolContent[];
   structuredContent?: Record<string, unknown>;
   isError?: boolean;
+  /**
+   * For the gateway only, never sent to the client: what kind of failure this is, so the audit
+   * log can tell upstream failures from tool errors. Set by {@link toolFailure}; optional, a
+   * result without it is classified by `structuredContent.code` or counts as a tool error.
+   */
+  failure?: ToolFailureInfo;
+}
+
+/** Gateway-side facts about a failed tool call (see {@link ToolResult.failure}). */
+export interface ToolFailureInfo {
+  /** The payload's `code` (see {@link classifyFailureCode}). */
+  code: string;
+  /** HTTP status of the upstream answer that caused the failure, when there was one. */
+  upstreamStatus?: number;
 }
 
 /**
@@ -42,11 +56,40 @@ export interface ToolErrorPayload {
   /** Whether repeating the same call later can succeed. */
   retryable: boolean;
   details?: Record<string, unknown>;
+  /**
+   * HTTP status of the upstream answer, when the failure came from one. Recorded in the audit log
+   * (`upstream_status`); not part of the text the model sees.
+   */
+  upstreamStatus?: number;
+}
+
+/**
+ * Codes the gateway records as `upstream_error`: the upstream system could not be reached, was
+ * unavailable, refused the connector's credential, failed the TLS check, or answered with an error
+ * the connector could not attribute to the call. `timeout` is recorded as `timeout`. Every other
+ * code (`invalid_argument`, `not_found`, `permission_denied`, `conflict`, …) is a `tool_error`: the
+ * upstream answered, and the answer concerns this call.
+ */
+export const UPSTREAM_FAILURE_CODES: readonly string[] = [
+  'unavailable',
+  'unauthenticated',
+  'tls_error',
+  'upstream_error',
+];
+
+export type FailureClass = 'upstream' | 'timeout' | 'tool';
+
+/** How the gateway audits a failure with this code (see {@link UPSTREAM_FAILURE_CODES}). */
+export function classifyFailureCode(code: string | undefined): FailureClass {
+  if (code === 'timeout') return 'timeout';
+  if (code !== undefined && UPSTREAM_FAILURE_CODES.includes(code)) return 'upstream';
+  return 'tool';
 }
 
 /**
  * Failed result with a structured payload: `{ code, message, retryable, details }` as JSON text
- * and as `structuredContent`, with `isError: true`.
+ * and as `structuredContent`, with `isError: true`. `code` and `upstreamStatus` also go into
+ * {@link ToolResult.failure} for the gateway's audit record.
  */
 export function toolFailure(payload: ToolErrorPayload): ToolResult {
   const body: Record<string, unknown> = {
@@ -59,5 +102,9 @@ export function toolFailure(payload: ToolErrorPayload): ToolResult {
     content: [{ type: 'text', text: JSON.stringify(body, null, 2) }],
     structuredContent: body,
     isError: true,
+    failure: {
+      code: payload.code,
+      ...(payload.upstreamStatus !== undefined && { upstreamStatus: payload.upstreamStatus }),
+    },
   };
 }

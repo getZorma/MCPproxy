@@ -8,7 +8,8 @@ import type { NextConfig } from 'next';
 const rootEnv = fileURLToPath(new URL('../../.env', import.meta.url));
 if (existsSync(rootEnv)) process.loadEnvFile(rootEnv);
 // Development convenience: the key lives in <repo>/.data/ unless MASTER_KEY_FILE says otherwise
-// (it must be an absolute path; a missing file is created on first start).
+// (it must be an absolute path). A missing file is created at start only while the database holds
+// nothing encrypted; otherwise the start is refused (see prepareMasterKey in @zorma/core).
 if (process.env.NODE_ENV !== 'production') {
   process.env.MASTER_KEY_FILE ||= fileURLToPath(new URL('../../.data/master.key', import.meta.url));
 }
