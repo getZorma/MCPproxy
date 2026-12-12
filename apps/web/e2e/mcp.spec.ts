@@ -34,9 +34,12 @@ test.describe('MCP over HTTP against the production build', () => {
   let services: Services;
   let token: string;
   let instanceId: InstanceId;
-  const slug = `pve-e2e-${Date.now().toString(36)}`;
+  // Chosen per beforeAll run: with parallel workers a describe's hooks can run more than once in
+  // the same process, and slugs are never reused.
+  let slug: string;
 
   test.beforeAll(async () => {
+    slug = `pve-e2e-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     fake = await startFakePve();
     const url = testDatabaseUrl(process.env.ZORMA_E2E_DATABASE!);
     pool = createPool(url, { connectionLimit: 2 });

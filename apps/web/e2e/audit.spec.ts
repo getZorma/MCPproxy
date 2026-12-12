@@ -31,17 +31,20 @@ async function signIn(context: BrowserContext, token: string): Promise<void> {
   await context.route(`${PUBLIC_ORIGIN}/**`, async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    const response = await route.fetch({
-      url: `${DIRECT}${url.pathname}${url.search}`,
-      headers: {
-        ...request.headers(),
-        host: PUBLIC_HOST,
-        'x-forwarded-for': '203.0.113.7',
-        cookie: `${COOKIE}=${token}`,
-      },
-      maxRedirects: 0,
-    });
-    await route.fulfill({ response });
+    // Background prefetches can still be in flight when a test ends; their failure is harmless.
+    const response = await route
+      .fetch({
+        url: `${DIRECT}${url.pathname}${url.search}`,
+        headers: {
+          ...request.headers(),
+          host: PUBLIC_HOST,
+          'x-forwarded-for': '203.0.113.7',
+          cookie: `${COOKIE}=${token}`,
+        },
+        maxRedirects: 0,
+      })
+      .catch(() => null);
+    if (response) await route.fulfill({ response }).catch(() => undefined);
   });
 }
 
@@ -50,13 +53,15 @@ test.use({ baseURL: PUBLIC_ORIGIN });
 const callButtons = (page: Page) => page.getByRole('button', { name: /^Details of call/ });
 
 test.describe('audit log, activity and settings', () => {
-  const tag = Date.now().toString(36);
+  // Per beforeAll run (hooks can run more than once in a worker; names must stay unique).
+  let tag: string;
   let ctx: SeedContext;
   let seeded: SeededAudit;
   let adminToken: string;
   let aliceToken: string;
 
   test.beforeAll(async () => {
+    tag = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
     ctx = await openSeedContext();
     seeded = await seedToolCalls(ctx, tag);
     await seedAdminEvents(ctx, tag);
@@ -215,7 +220,7 @@ test.describe('audit log, activity and settings', () => {
 
     test.beforeAll(async () => {
       fake = await startFakePve();
-      slug = `act-${tag}`;
+      slug = `act-${tag}-${Math.random().toString(36).slice(2, 5)}`;
       const created = await ctx.services.instances.createInstance(ctx.admin, {
         connectorType: 'proxmox',
         slug,
