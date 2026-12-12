@@ -118,7 +118,7 @@ const ALLOWED_HEADERS = new Set([
   'in-reply-to',
   'references',
 ]);
-const REQUIRED_ONCE = ['from', 'subject', 'message-id', 'date', 'mime-version'];
+const REQUIRED_ONCE = ['from', 'message-id', 'date', 'mime-version'];
 
 function guardFailure(reason: string): never {
   throw new EmailError(
@@ -147,6 +147,8 @@ export function verifyHeaderBlock(
     bcc: string[] | undefined;
     inReplyTo?: string | undefined;
     references?: boolean;
+    /** False for a message without a subject (a draft may have none); default true. */
+    subject?: boolean;
   },
 ): void {
   const text = raw.toString('latin1');
@@ -176,6 +178,9 @@ export function verifyHeaderBlock(
   }
   for (const [key, n] of counts) if (n > 1) guardFailure(`duplicate header ${key}`);
   for (const key of REQUIRED_ONCE) if (counts.get(key) !== 1) guardFailure(`missing ${key}`);
+  if (counts.has('subject') !== (expected.subject !== false)) {
+    guardFailure(expected.subject === false ? 'unexpected subject' : 'missing subject');
+  }
   const get = (key: string) => headers.find((h) => h.key === key)?.value;
   const same = (actual: string[], wanted: string[]) =>
     actual.length === wanted.length &&
@@ -224,18 +229,20 @@ async function build(input: ComposeInput, options: BuildOptions = {}): Promise<C
   const inReplyTo = validMessageId(options.inReplyTo);
   const references = (options.references ?? []).filter((r) => validMessageId(r));
   const toMail = (r: Recipient) => ({ address: r.address, name: r.name ?? '' });
+  // MailComposer writes no Subject header for a blank subject and cannot take an empty text.
+  const hasSubject = subject.trim() !== '';
 
   const composer = new MailComposer({
     from: toMail(from),
     ...(recipients.to.length ? { to: recipients.to.map(toMail) } : {}),
     ...(recipients.cc.length ? { cc: recipients.cc.map(toMail) } : {}),
     ...(recipients.bcc.length ? { bcc: recipients.bcc.map(toMail) } : {}),
-    subject,
+    ...(hasSubject ? { subject } : {}),
     messageId,
     date: input.date ?? new Date(),
     ...(inReplyTo ? { inReplyTo } : {}),
     ...(references.length ? { references } : {}),
-    text: { content: text, contentType: 'text/plain; charset=utf-8' },
+    text: { content: text === '' ? '\r\n' : text, contentType: 'text/plain; charset=utf-8' },
     attachments: attachments.map((a) => ({
       filename: a.filename,
       content: a.content,
@@ -268,6 +275,7 @@ async function build(input: ComposeInput, options: BuildOptions = {}): Promise<C
     cc: recipients.cc.map((r) => r.address),
     inReplyTo,
     references: references.length > 0,
+    subject: hasSubject,
   };
   verifyHeaderBlock(raw, { ...expected, bcc: undefined });
   if (rawWithBcc !== raw) {
@@ -284,7 +292,7 @@ async function build(input: ComposeInput, options: BuildOptions = {}): Promise<C
       to: recipients.to.map(formatAddress),
       cc: recipients.cc.map(formatAddress),
       bcc: recipients.bcc.map(formatAddress),
-      subject,
+      subject: hasSubject ? subject : '',
       body_chars: plain.length,
       body_preview: capText(plain, PREVIEW_BODY_CHARS),
       attachments: attachments.map((a) => ({

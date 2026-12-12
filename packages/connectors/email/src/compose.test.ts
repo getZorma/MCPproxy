@@ -205,6 +205,25 @@ describe('composeMessage', () => {
   });
 });
 
+describe('blank subject and empty body', () => {
+  it('writes no Subject header for a blank subject', async () => {
+    for (const subject of ['', '   ']) {
+      const message = await composeMessage(input({ subject }));
+      const mail = await simpleParser(message.raw);
+      expect(headerNames(mail)).not.toContain('subject');
+      expect(message.summary.subject).toBe('');
+    }
+  });
+
+  it('composes an empty body', async () => {
+    const message = await composeMessage(input({ text: '' }));
+    const mail = await simpleParser(message.raw);
+    expect((mail.text ?? '').trim()).toBe('');
+    expect(message.summary.body_chars).toBe(0);
+    expect(mail.subject).toBe(input().subject);
+  });
+});
+
 describe('hostile input passed straight to compose', () => {
   it.each([
     'a@example.com\r\nBcc: evil@example.org',
