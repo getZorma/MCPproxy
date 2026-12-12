@@ -56,7 +56,8 @@ jobs:
           IMAGE: ${{ steps.meta.outputs.image }}
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          mysql=$(grep -oE 'mysql:[0-9][^ ]*' compose.release.yaml | head -1)
+          mysql=$(sed -n 's/^ *image: *\(mysql:[^ ]*\) *$/\1/p' compose.release.yaml | head -1)
+          [[ -n $mysql ]]
           docker pull "$mysql"
           docker save "$IMAGE:$VERSION" "$mysql" | gzip > "dist/zorma-mcptools-images-$VERSION.tar.gz"
 
