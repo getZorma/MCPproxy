@@ -69,14 +69,17 @@ export async function updateOwnEmail(
       .for('update');
     if (!row || row.email === email) return;
     await tx.update(users).set({ email }).where(eq(users.id, actor.userId));
-    await audit.recordAdminEvent({
-      actor,
-      action: 'user.update_email',
-      targetType: 'user',
-      targetId: actor.userId,
-      targetLabel: actor.username,
-      diff: { before: { email: row.email }, after: { email } },
-    });
+    await audit.recordAdminEvent(
+      {
+        actor,
+        action: 'user.update_email',
+        targetType: 'user',
+        targetId: actor.userId,
+        targetLabel: actor.username,
+        diff: { before: { email: row.email }, after: { email } },
+      },
+      tx,
+    );
   });
   return { ok: true, email };
 }
@@ -125,14 +128,17 @@ export async function changeOwnPassword(
     const revoked = await revokeAllSessionsForUser(tx as unknown as typeof db, actor.userId, {
       exceptToken: currentToken,
     });
-    await audit.recordAdminEvent({
-      actor,
-      action: 'user.change_password',
-      targetType: 'user',
-      targetId: actor.userId,
-      targetLabel: actor.username,
-      diff: { after: { passwordChanged: true, otherSessionsEnded: revoked } },
-    });
+    await audit.recordAdminEvent(
+      {
+        actor,
+        action: 'user.change_password',
+        targetType: 'user',
+        targetId: actor.userId,
+        targetLabel: actor.username,
+        diff: { after: { passwordChanged: true, otherSessionsEnded: revoked } },
+      },
+      tx,
+    );
     return revoked;
   });
   return { ok: true, signedOutSessions };
