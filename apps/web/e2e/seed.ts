@@ -114,7 +114,8 @@ export async function seedHuman(
   username: string,
   role: 'user' | 'admin' = 'user',
 ): Promise<SeededUser> {
-  const password = `correct horse ${username} 4711`;
+  // Never containing the username: accepting the invite applies the full password policy.
+  const password = 'correct horse battery staple 4711';
   // Seeding stands in for an admin who has just confirmed password and code (creating another
   // admin needs re-authentication). Note the last-admin guard spec needs the seeded admin to be
   // the only administrator, so specs should not create admins.

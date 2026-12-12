@@ -173,8 +173,8 @@ export function createServices(deps: ServiceDeps) {
   // core's ports, implemented on top of @zorma/auth.
   const passwordHasher: PasswordHasher = {
     hash: (password) => hashPassword(password),
-    checkPolicy: (password) => {
-      const checked = checkPasswordPolicy(password);
+    checkPolicy: (password, context) => {
+      const checked = checkPasswordPolicy(password, context);
       return checked.ok ? Result.ok(undefined) : Result.err(passwordPolicyMessage(checked.error));
     },
   };

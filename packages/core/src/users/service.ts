@@ -316,8 +316,9 @@ export function createUserService(deps: UserServiceDeps) {
 
       // Cheap pre-check so that hashing is not reachable with a bogus token.
       const [pre] = await db
-        .select({ id: userInvites.id })
+        .select({ id: userInvites.id, username: users.username })
         .from(userInvites)
+        .innerJoin(users, eq(users.id, userInvites.userId))
         .where(
           and(
             eq(userInvites.tokenSha256, tokenHash),
@@ -327,7 +328,8 @@ export function createUserService(deps: UserServiceDeps) {
         );
       if (!pre) return invalid();
 
-      const policy = hasher.checkPolicy(password);
+      // The username cannot change while the invite is open (usernames are immutable).
+      const policy = hasher.checkPolicy(password, { username: pre.username });
       if (!policy.ok) return fail(ErrorCode.ValidationFailed, policy.error);
       const passwordHash = await hasher.hash(password);
 

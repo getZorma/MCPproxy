@@ -5,8 +5,11 @@ import type { DbTransaction } from './support.ts';
 export interface PasswordHasher {
   /** Returns the encoded hash to store in `users.password_hash`. */
   hash(password: string): Promise<string>;
-  /** Length, breach and similar rules. The error is a message safe to show. */
-  checkPolicy(password: string): Result<void, string>;
+  /**
+   * Length, breach and similar rules, and that the password does not contain `username` when
+   * given. The error is a message safe to show.
+   */
+  checkPolicy(password: string, context?: { username?: string }): Result<void, string>;
 }
 
 /** Ends dashboard sessions; implemented by `@zorma/auth`, faked in tests. */
