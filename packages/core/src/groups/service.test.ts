@@ -1,6 +1,6 @@
-import { grants, groupMembers, userGroups, type Database } from '@zorma/db';
+import { grants, groupMembers, instances, userGroups, type Database } from '@zorma/db';
 import { createTestDatabase, hasTestDatabase, type TestDatabase } from '@zorma/db/testing';
-import { newId, type GrantId, type GroupId, type UserId } from '@zorma/shared';
+import { newId, type GrantId, type GroupId, type InstanceId, type UserId } from '@zorma/shared';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { systemActor } from '../actor.ts';
@@ -130,12 +130,15 @@ describe.skipIf(!hasTestDatabase())('group service (MySQL)', () => {
     const group = await seedGroup(db, 'ops');
     const e0 = await policyEpoch(db);
 
-    expect(await svc.addMember(actor, group, bob.id)).toEqual({ ok: true, value: { added: true } });
+    expect(await svc.addMember(actor, group, bob.id)).toMatchObject({
+      ok: true,
+      value: { added: true, access: { highestRisk: null, instances: [], requiresReauth: false } },
+    });
     expect(await policyEpoch(db)).toBe(e0 + 1);
     const [row] = await db.select().from(groupMembers).where(eq(groupMembers.userId, bob.id));
     expect(row!.addedBy).toBe(admin.id);
 
-    expect(await svc.addMember(actor, group, bob.id)).toEqual({
+    expect(await svc.addMember(actor, group, bob.id)).toMatchObject({
       ok: true,
       value: { added: false },
     });
@@ -248,6 +251,121 @@ describe.skipIf(!hasTestDatabase())('group service (MySQL)', () => {
       ['bob', 'active'],
     ]);
     expect(await svc.getGroup(actor, newId<GroupId>())).toMatchObject({ ok: false });
+  });
+
+  describe('membership in a group that holds grants', () => {
+    async function groupWithGrants(
+      grantsOf: (instance: InstanceId, group: GroupId) => (typeof grants.$inferInsert)[],
+    ) {
+      const group = await seedGroup(db, 'ops');
+      const main = await seedInstance(db, 'pve-main');
+      const lab = await seedInstance(db, 'pve-lab');
+      await db.insert(grants).values([...grantsOf(main, group), ...grantsOf(lab, group)]);
+      return { group, main, lab };
+    }
+
+    it('needs re-authentication when the grants reach write level and reports the access', async () => {
+      const { actor } = await seedAdmin(db);
+      const bob = await seedUser(db, { username: 'bob' });
+      const { group, main, lab } = await groupWithGrants((instance, groupId) => [
+        { id: newId<GrantId>(), instanceId: instance, groupId, maxRisk: 'read' },
+      ]);
+      // Write access on one instance via a tool grant, destructive on the other via a whole-instance one.
+      await db.insert(grants).values([
+        { id: newId<GrantId>(), instanceId: main, groupId: group, toolName: 'pve_vm_start' },
+        { id: newId<GrantId>(), instanceId: lab, groupId: group },
+      ]);
+
+      const refused = await svc.addMember(actor, group, bob.id);
+      expect(refused).toMatchObject({
+        ok: false,
+        error: {
+          code: 'reauth_required',
+          details: {
+            reason: 'group_grants',
+            access: {
+              highestRisk: 'destructive',
+              requiresReauth: true,
+              instances: [
+                { instanceId: lab, slug: 'pve-lab', highestRisk: 'destructive' },
+                { instanceId: main, slug: 'pve-main', highestRisk: 'write' },
+              ],
+            },
+          },
+        },
+      });
+      expect(await db.select().from(groupMembers)).toHaveLength(0);
+      expect(audit.adminEvents).toHaveLength(0);
+
+      const added = await svc.addMember(actor, group, bob.id, true);
+      expect(added).toMatchObject({
+        ok: true,
+        value: { added: true, access: { highestRisk: 'destructive' } },
+      });
+      expect(audit.adminEvents.map((e) => e.action)).toEqual(['group.add_member']);
+      expect(await svc.previewMembership(actor, group)).toMatchObject({
+        ok: true,
+        value: { highestRisk: 'destructive', requiresReauth: true },
+      });
+    });
+
+    it('does not need re-authentication for read-only grants or for expired and deleted ones', async () => {
+      const { actor } = await seedAdmin(db);
+      const bob = await seedUser(db, { username: 'bob' });
+      const { group, main, lab } = await groupWithGrants((instance, groupId) => [
+        { id: newId<GrantId>(), instanceId: instance, groupId, maxRisk: 'read' },
+      ]);
+      await db.insert(grants).values({
+        id: newId<GrantId>(),
+        instanceId: main,
+        groupId: group,
+        expiresAt: new Date(Date.now() - 60_000),
+      });
+      await db.update(instances).set({ deletedAt: new Date() }).where(eq(instances.id, lab));
+      await db.insert(grants).values({ id: newId<GrantId>(), instanceId: lab, groupId: group });
+
+      expect(await svc.addMember(actor, group, bob.id)).toMatchObject({
+        ok: true,
+        value: {
+          added: true,
+          access: {
+            highestRisk: 'read',
+            requiresReauth: false,
+            instances: [{ slug: 'pve-main', highestRisk: 'read' }],
+          },
+        },
+      });
+    });
+
+    it('records adding oneself as a self-grant as well', async () => {
+      const { actor, user: admin } = await seedAdmin(db);
+      const { group } = await groupWithGrants((instance, groupId) => [
+        { id: newId<GrantId>(), instanceId: instance, groupId, maxRisk: 'write' },
+      ]);
+      expect(await svc.addMember(actor, group, admin.id)).toMatchObject({
+        ok: false,
+        error: { code: 'reauth_required' },
+      });
+      expect(await svc.addMember(actor, group, admin.id, true)).toMatchObject({ ok: true });
+      expect(audit.adminEvents.map((e) => e.action)).toEqual([
+        'group.add_member',
+        'grant.self_granted',
+      ]);
+      expect(audit.adminEvents[1]).toMatchObject({
+        targetType: 'group',
+        targetId: group,
+        diff: {
+          after: {
+            via: 'group_membership',
+            highestRisk: 'write',
+            instances: [
+              { slug: 'pve-lab', highestRisk: 'write' },
+              { slug: 'pve-main', highestRisk: 'write' },
+            ],
+          },
+        },
+      });
+    });
   });
 
   it('rolls back when the audit store fails', async () => {

@@ -1,5 +1,5 @@
 import { auditAdminEvents, auditToolCalls, type Database } from '@zorma/db';
-import type { AdminEvent, AuditSink, ToolCallEvent } from '../audit.ts';
+import type { AdminEvent, AuditExecutor, AuditSink, ToolCallEvent } from '../audit.ts';
 import { redact } from './redact.ts';
 
 export interface AuditSinkLogger {
@@ -23,11 +23,21 @@ function fitOrNull(value: string | null | undefined, length: number): string | n
   return value == null ? null : fit(value, length);
 }
 
+/** Thrown when an admin event cannot be written; the driver error is kept as `cause`. */
+export class AuditWriteError extends Error {
+  constructor(options: { cause: unknown }) {
+    super('audit admin event write failed', options);
+    this.name = 'AuditWriteError';
+  }
+}
+
 /**
  * Writes audit events to `audit_tool_calls` and `audit_admin_events`.
  *
- * Never throws: the audit log must not take the gateway down. A failed write is logged (error
- * code only; a driver error may embed statement parameters) and counted in {@link failedWrites}.
+ * Tool calls: never throws, because the audit log must not take the gateway down. Admin events:
+ * written with the caller's transaction and rethrown as {@link AuditWriteError} on failure, so the
+ * change they describe rolls back. Either way a failed write is logged (error code only; a driver
+ * error may embed statement parameters) and counted in {@link failedWrites}.
  */
 export class DbAuditSink implements AuditSink {
   readonly #db: Database;
@@ -84,10 +94,12 @@ export class DbAuditSink implements AuditSink {
     }
   }
 
-  async recordAdminEvent(event: AdminEvent): Promise<void> {
+  async recordAdminEvent(event: AdminEvent, tx?: AuditExecutor): Promise<void> {
     try {
       const { actor } = event;
-      await this.#db.insert(auditAdminEvents).values({
+      // Without `tx` the insert takes its own pool connection; inside a transaction that would
+      // hold one connection while waiting for a second and deadlock a saturated pool.
+      await (tx ?? this.#db).insert(auditAdminEvents).values({
         requestId: fit(actor.requestId, 64),
         actorUserId: actor.kind === 'user' ? actor.userId : null,
         actorUsername: fit(actor.username, 64),
@@ -101,6 +113,7 @@ export class DbAuditSink implements AuditSink {
       this.#written++;
     } catch (error) {
       this.#fail('audit admin event write failed', error);
+      throw new AuditWriteError({ cause: error });
     }
   }
 

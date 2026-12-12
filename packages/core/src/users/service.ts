@@ -138,33 +138,51 @@ async function loadUserDtos(q: Queryable, now: Date, ids?: UserId[]): Promise<Us
 }
 
 type UserRow = typeof users.$inferSelect;
+type LockedUser = UserRow & { totpConfirmed: boolean };
+
+/**
+ * An administrator who can actually sign in and administer: active, with a password and a
+ * confirmed TOTP enrolment (TOTP is mandatory). Invited admins who never set a password, and
+ * admins whose TOTP was reset, cannot sign in and must not count as "another admin".
+ */
+const isUsableAdmin = (u: LockedUser) =>
+  u.role === 'admin' && u.status === 'active' && u.passwordHash !== null && u.totpConfirmed;
 
 /**
  * Locks every active admin plus the target in one statement, in primary-key order, so that two
  * transactions demoting, disabling or deleting admins serialise instead of both passing the guard
- * (and cannot deadlock on each other).
+ * (and cannot deadlock on each other). Their `user_totp` rows are locked by the same statement, so
+ * a concurrent TOTP reset cannot slip past the guard either.
  */
 async function lockAdminsAndTarget(
   tx: DbTransaction,
   targetId: UserId,
-): Promise<{ target: UserRow | undefined; otherActiveAdmins: number }> {
+): Promise<{ target: LockedUser | undefined; otherUsableAdmins: number }> {
   const rows = await tx
-    .select()
+    .select({ user: users, totpConfirmedAt: userTotp.confirmedAt })
     .from(users)
+    .leftJoin(userTotp, eq(userTotp.userId, users.id))
     .where(or(and(eq(users.role, 'admin'), eq(users.status, 'active')), eq(users.id, targetId)))
     .orderBy(users.id)
     .for('update');
-  const target = rows.find((r) => r.id === targetId);
-  const otherActiveAdmins = rows.filter(
-    (r) => r.id !== targetId && r.role === 'admin' && r.status === 'active',
-  ).length;
-  return { target, otherActiveAdmins };
+  const locked = rows.map((r) => ({ ...r.user, totpConfirmed: r.totpConfirmedAt !== null }));
+  const target = locked.find((r) => r.id === targetId);
+  const otherUsableAdmins = locked.filter((r) => r.id !== targetId && isUsableAdmin(r)).length;
+  return { target, otherUsableAdmins };
 }
 
-const isActiveAdmin = (u: UserRow) => u.role === 'admin' && u.status === 'active';
+/**
+ * True when taking admin rights from `target` would leave nobody able to administer. Only a
+ * usable admin is protected, so an admin who cannot sign in (for example the bootstrap admin before
+ * the first sign-in, or an invited one) never blocks anything.
+ */
+const wouldRemoveLastAdmin = (target: LockedUser, otherUsableAdmins: number) =>
+  isUsableAdmin(target) && otherUsableAdmins === 0;
 
 const lastAdminError = () =>
-  fail(ErrorCode.Conflict, 'This is the last active administrator', { reason: 'last_admin' });
+  fail(ErrorCode.Conflict, 'This is the last administrator who can sign in', {
+    reason: 'last_admin',
+  });
 
 export function createUserService(deps: UserServiceDeps) {
   const { db, audit, hasher, sessions } = deps;
@@ -172,19 +190,23 @@ export function createUserService(deps: UserServiceDeps) {
 
   /** Called inside the transaction: if the sink fails, the change rolls back with it. */
   function record(
+    tx: DbTransaction,
     actor: Actor,
     action: string,
     target: { id: UserId; username: string },
     diff: unknown,
   ) {
-    return audit.recordAdminEvent({
-      actor,
-      action,
-      targetType: 'user',
-      targetId: target.id,
-      targetLabel: target.username,
-      diff,
-    });
+    return audit.recordAdminEvent(
+      {
+        actor,
+        action,
+        targetType: 'user',
+        targetId: target.id,
+        targetLabel: target.username,
+        diff,
+      },
+      tx,
+    );
   }
 
   /** Replaces any outstanding invite of the user with a fresh one. */
@@ -215,9 +237,11 @@ export function createUserService(deps: UserServiceDeps) {
   }
 
   return {
+    /** Creating an administrator needs a recent re-authentication, like promoting one. */
     async createUser(
       actor: Actor,
       input: CreateUserInput,
+      reauthenticated = false,
     ): Promise<IdentityResult<CreateUserOutput>> {
       const admin = requireAdmin(actor);
       if (!admin.ok) return admin;
@@ -240,6 +264,10 @@ export function createUserService(deps: UserServiceDeps) {
       if (input.kind !== 'human' && input.kind !== 'service') {
         return fail(ErrorCode.ValidationFailed, 'Invalid kind');
       }
+      if (input.role === 'admin') {
+        const reauth = requireReauth(reauthenticated);
+        if (!reauth.ok) return reauth;
+      }
 
       return transact(db, async (tx) => {
         const id = newId<UserId>();
@@ -258,7 +286,7 @@ export function createUserService(deps: UserServiceDeps) {
         const invite =
           input.kind === 'human' ? await issueInvite(tx, id, actorUserId(actor)) : null;
         const user = await dtoOf(tx, id);
-        await record(actor, 'user.create', user, {
+        await record(tx, actor, 'user.create', user, {
           before: null,
           after: { username: user.username, email: user.email, kind: user.kind, role: user.role },
         });
@@ -331,7 +359,7 @@ export function createUserService(deps: UserServiceDeps) {
           ip: meta.ip ?? null,
           requestId: meta.requestId ?? `invite-${invite.id}`,
         };
-        await record(actor, 'user.invite_accepted', user, {
+        await record(tx, actor, 'user.invite_accepted', user, {
           before: { passwordSet: user.passwordHash !== null },
           after: { passwordSet: true },
         });
@@ -372,6 +400,7 @@ export function createUserService(deps: UserServiceDeps) {
         if (user.email !== normalized.value) {
           await tx.update(users).set({ email: normalized.value }).where(eq(users.id, id));
           await record(
+            tx,
             actor,
             'user.update_email',
             user,
@@ -382,11 +411,15 @@ export function createUserService(deps: UserServiceDeps) {
       });
     },
 
-    /** Disabling also ends all sessions of the user. */
+    /**
+     * Disabling also ends all sessions of the user. Changing the status of an administrator
+     * (disabling one, or bringing one back) needs a recent re-authentication.
+     */
     async setStatus(
       actor: Actor,
       userId: string,
       status: UserStatus,
+      reauthenticated = false,
     ): Promise<IdentityResult<UserDto>> {
       const admin = requireAdmin(actor);
       if (!admin.ok) return admin;
@@ -397,10 +430,14 @@ export function createUserService(deps: UserServiceDeps) {
       }
 
       return transact(db, async (tx) => {
-        const { target, otherActiveAdmins } = await lockAdminsAndTarget(tx, id);
+        const { target, otherUsableAdmins } = await lockAdminsAndTarget(tx, id);
         if (!target) return notFound('User');
         if (target.status === status) return Result.ok(await dtoOf(tx, id));
-        if (status === 'disabled' && isActiveAdmin(target) && otherActiveAdmins === 0) {
+        if (target.role === 'admin') {
+          const reauth = requireReauth(reauthenticated);
+          if (!reauth.ok) return reauth;
+        }
+        if (status === 'disabled' && wouldRemoveLastAdmin(target, otherUsableAdmins)) {
           return lastAdminError();
         }
 
@@ -408,6 +445,7 @@ export function createUserService(deps: UserServiceDeps) {
         if (status === 'disabled') await sessions.revokeAllForUser(tx, id);
         await bumpPolicyEpoch(tx);
         await record(
+          tx,
           actor,
           status === 'disabled' ? 'user.disable' : 'user.enable',
           target,
@@ -433,13 +471,13 @@ export function createUserService(deps: UserServiceDeps) {
         return fail(ErrorCode.ValidationFailed, 'Invalid role');
 
       return transact(db, async (tx) => {
-        const { target, otherActiveAdmins } = await lockAdminsAndTarget(tx, id);
+        const { target, otherUsableAdmins } = await lockAdminsAndTarget(tx, id);
         if (!target) return notFound('User');
         if (target.role === role) return Result.ok(await dtoOf(tx, id));
         if (role === 'admin' && target.kind === 'service') {
           return fail(ErrorCode.ValidationFailed, 'A service account cannot be an administrator');
         }
-        if (role === 'user' && isActiveAdmin(target) && otherActiveAdmins === 0) {
+        if (role === 'user' && wouldRemoveLastAdmin(target, otherUsableAdmins)) {
           return lastAdminError();
         }
 
@@ -447,7 +485,7 @@ export function createUserService(deps: UserServiceDeps) {
         // A demoted administrator must not keep an admin session.
         if (role === 'user') await sessions.revokeAllForUser(tx, id);
         await bumpPolicyEpoch(tx);
-        await record(actor, 'user.set_role', target, diffOf({ role: target.role }, { role }));
+        await record(tx, actor, 'user.set_role', target, diffOf({ role: target.role }, { role }));
         return Result.ok(await dtoOf(tx, id));
       });
     },
@@ -466,16 +504,16 @@ export function createUserService(deps: UserServiceDeps) {
       if (!id) return notFound('User');
 
       return transact(db, async (tx) => {
-        const { target, otherActiveAdmins } = await lockAdminsAndTarget(tx, id);
+        const { target, otherUsableAdmins } = await lockAdminsAndTarget(tx, id);
         if (!target) return notFound('User');
-        if (isActiveAdmin(target) && otherActiveAdmins === 0) return lastAdminError();
+        if (wouldRemoveLastAdmin(target, otherUsableAdmins)) return lastAdminError();
 
         const [removed] = await tx.delete(grants).where(eq(grants.userId, id));
         const deletedGrants = removed.affectedRows;
         // Memberships, sessions, tokens, invites and TOTP cascade.
         await tx.delete(users).where(eq(users.id, id));
         await bumpPolicyEpoch(tx);
-        await record(actor, 'user.delete', target, {
+        await record(tx, actor, 'user.delete', target, {
           before: {
             username: target.username,
             email: target.email,
@@ -490,8 +528,16 @@ export function createUserService(deps: UserServiceDeps) {
       });
     },
 
-    /** Admin-triggered password reset: a new invite link (replaces any outstanding one). */
-    async resetPassword(actor: Actor, userId: string): Promise<IdentityResult<InviteLink>> {
+    /**
+     * Admin-triggered password reset: a new invite link (replaces any outstanding one). Whoever
+     * holds the link can take the account over, so resetting an administrator's password needs a
+     * recent re-authentication.
+     */
+    async resetPassword(
+      actor: Actor,
+      userId: string,
+      reauthenticated = false,
+    ): Promise<IdentityResult<InviteLink>> {
       const admin = requireAdmin(actor);
       if (!admin.ok) return admin;
       const id = parseId(userId);
@@ -509,8 +555,12 @@ export function createUserService(deps: UserServiceDeps) {
             'Enable the account before resetting its password',
           );
         }
+        if (user.role === 'admin') {
+          const reauth = requireReauth(reauthenticated);
+          if (!reauth.ok) return reauth;
+        }
         const invite = await issueInvite(tx, id, actorUserId(actor));
-        await record(actor, 'user.password_reset', user, {
+        await record(tx, actor, 'user.password_reset', user, {
           before: null,
           after: { inviteExpiresAt: invite.expiresAt },
         });

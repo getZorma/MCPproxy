@@ -1,0 +1,169 @@
+import { KeyRound } from 'lucide-react';
+import { EmptyState } from '@/components/ui/empty-state';
+import { PageHeader } from '@/components/ui/page-header';
+import { RiskBadge } from '@/components/ui/risk-badge';
+import { getServices } from '@/lib/server/container';
+import { requireUser } from '@/lib/server/session';
+import { formatUtc } from '@/lib/ui/access';
+import { toMyServers } from '@/lib/ui/my-servers';
+import { describeAgo, describeExpiry, expiryChoice } from '@/lib/ui/token-time';
+import { CreateTokenButton, TokenRowActions, TokensManager } from './tokens-manager';
+
+export const metadata = { title: 'My tokens' };
+
+const CHIP = 'inline-flex rounded-full px-2 py-0.5 text-xs font-medium';
+
+export default async function TokensPage() {
+  const { user, actor } = await requireUser();
+  const services = await getServices();
+  const now = new Date();
+
+  const [listed, settings, explained] = await Promise.all([
+    services.tokens.list(actor),
+    services.tokens.expirySettings(),
+    services.explainAccess(user.id),
+  ]);
+  const tokens = listed.ok ? listed.value : [];
+  const servers = toMyServers(explained, services.config.publicBaseUrl);
+  const serverName = new Map(servers.map((s) => [s.instanceId, s.name]));
+
+  return (
+    <TokensManager
+      servers={servers.map((s) => ({ id: s.instanceId, name: s.name, slug: s.slug }))}
+      expiry={expiryChoice(settings, now)}
+      maxLifetimeDays={settings.maxLifetimeDays}
+    >
+      <div className="space-y-5">
+        <PageHeader
+          title="My tokens"
+          description="Personal access tokens let MCP clients act as you. A token never allows more than your grants do. It is shown once, when you create it."
+          actions={<CreateTokenButton />}
+        />
+
+        {tokens.length === 0 ? (
+          <EmptyState
+            icon={KeyRound}
+            title="No tokens yet"
+            description="Create a token to connect an MCP client such as Claude Code or Cursor."
+          />
+        ) : (
+          <div className="overflow-hidden rounded-xl border border-border bg-surface shadow-surface">
+            <div
+              className="overflow-x-auto"
+              tabIndex={0}
+              role="region"
+              aria-label="My tokens, scrollable"
+            >
+              <table className="w-full border-collapse text-sm">
+                <caption className="sr-only">My tokens</caption>
+                <thead>
+                  <tr className="border-b border-separator bg-background-secondary text-left text-xs font-medium text-muted">
+                    <th scope="col" className="px-3 py-2.5 font-medium">
+                      Name
+                    </th>
+                    <th scope="col" className="hidden px-3 py-2.5 font-medium md:table-cell">
+                      Created
+                    </th>
+                    <th scope="col" className="px-3 py-2.5 font-medium">
+                      Expires
+                    </th>
+                    <th scope="col" className="hidden px-3 py-2.5 font-medium sm:table-cell">
+                      Last used
+                    </th>
+                    <th scope="col" className="hidden px-3 py-2.5 font-medium lg:table-cell">
+                      Restrictions
+                    </th>
+                    <th scope="col" className="px-3 py-2.5 text-right font-medium">
+                      <span className="sr-only">Actions</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-separator">
+                  {tokens.map((token) => {
+                    const expiry = describeExpiry(token.expiresAt, now);
+                    const label = token.name ?? 'Unnamed token';
+                    const known = (token.instanceIds ?? []).flatMap(
+                      (id) => serverName.get(id) ?? [],
+                    );
+                    const others = (token.instanceIds?.length ?? 0) - known.length;
+                    return (
+                      <tr key={token.id} className="hover:bg-surface-hover">
+                        <td className="px-3 py-2 align-middle">
+                          <p className="font-medium text-foreground">{label}</p>
+                          <code className="font-mono text-xs text-muted">{token.publicId}</code>
+                        </td>
+                        <td className="hidden px-3 py-2 align-middle tabular-nums whitespace-nowrap text-muted md:table-cell">
+                          {formatUtc(token.createdAt)}
+                        </td>
+                        <td className="px-3 py-2 align-middle">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span>{expiry.text}</span>
+                            {expiry.state === 'soon' ? (
+                              <span
+                                className={`${CHIP} bg-warning-soft text-warning-soft-foreground`}
+                              >
+                                Expires soon
+                              </span>
+                            ) : null}
+                            {expiry.state === 'expired' ? (
+                              <span
+                                className={`${CHIP} bg-danger-soft text-danger-soft-foreground`}
+                              >
+                                Expired
+                              </span>
+                            ) : null}
+                          </div>
+                          {token.expiresAt ? (
+                            <p className="text-xs tabular-nums text-muted">
+                              {formatUtc(token.expiresAt)}
+                            </p>
+                          ) : null}
+                        </td>
+                        <td className="hidden px-3 py-2 align-middle whitespace-nowrap sm:table-cell">
+                          {token.lastUsedAt ? (
+                            <>
+                              <p title={formatUtc(token.lastUsedAt)}>
+                                {describeAgo(token.lastUsedAt, now)}
+                              </p>
+                              {token.lastUsedIp ? (
+                                <p className="font-mono text-xs text-muted">{token.lastUsedIp}</p>
+                              ) : null}
+                            </>
+                          ) : (
+                            <span className="text-muted">Never used</span>
+                          )}
+                        </td>
+                        <td className="hidden px-3 py-2 align-middle lg:table-cell">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                            <span>
+                              {token.instanceIds === null
+                                ? 'All your servers'
+                                : [...known, ...(others > 0 ? [`${others} other`] : [])].join(', ')}
+                            </span>
+                            {token.maxRisk ? (
+                              <>
+                                <span className="text-muted">up to</span>
+                                <RiskBadge risk={token.maxRisk} />
+                              </>
+                            ) : (
+                              <span className="text-muted">· no risk limit</span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 align-middle">
+                          {token.status === 'active' || token.status === 'expired' ? (
+                            <TokenRowActions id={token.id} name={label} />
+                          ) : null}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+    </TokensManager>
+  );
+}

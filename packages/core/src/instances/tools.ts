@@ -59,6 +59,7 @@ export function createToolMutations(deps: InstanceServiceDeps) {
     await bumpPolicyEpoch(tx);
     await recordInstanceEvent(
       deps,
+      tx,
       actor,
       enabled ? 'instance.tools_enable' : 'instance.tools_disable',
       row,

@@ -1,12 +1,13 @@
 import { auditAdminEvents, auditToolCalls, type Database } from '@zorma/db';
 import {
+  DenyReason,
   Result,
   type InstanceId,
   type Risk,
   type ToolCallOutcome,
   type UserId,
 } from '@zorma/shared';
-import { and, count, desc, eq, gte, lt, or, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNull, lt, not, or, type SQL } from 'drizzle-orm';
 import type { Actor } from '../actor.ts';
 import { csvRow } from './csv.ts';
 import {
@@ -151,6 +152,73 @@ function toToolCallRecord(row: typeof auditToolCalls.$inferSelect): ToolCallReco
   };
 }
 
+/**
+ * Denials the gateway answers with the uniform 404 (before the caller is shown to have any access
+ * to the instance): invalid token, unknown/disabled instance, instance not allowed for the token,
+ * and "no grant at all" for the instance. A `no_grant` for one tool comes later, with the tool's
+ * risk set; the early one has no risk.
+ */
+const EARLY_DENY_REASONS: readonly string[] = [
+  DenyReason.TokenInvalid,
+  DenyReason.InstanceUnavailable,
+  DenyReason.TokenInstanceNotAllowed,
+];
+
+function isEarlyDenial(row: { decision: string; denyReason: string | null; risk: Risk | null }) {
+  if (row.decision !== 'deny') return false;
+  if (row.denyReason !== null && EARLY_DENY_REASONS.includes(row.denyReason)) return true;
+  return row.denyReason === DenyReason.NoGrant && row.risk === null;
+}
+
+function earlyDenialCondition(): SQL {
+  const t = auditToolCalls;
+  return and(
+    eq(t.decision, 'deny'),
+    or(
+      inArray(t.denyReason, [...EARLY_DENY_REASONS]),
+      and(eq(t.denyReason, DenyReason.NoGrant), isNull(t.risk)),
+    ),
+  )!;
+}
+
+/** The deny reason shown to the caller in their own audit view. */
+export const OWN_VIEW_DENY_REASON = 'denied';
+
+/**
+ * A user's own view of a call. Admins see why a call was denied; the user must not learn more
+ * than the gateway told them (one uniform 404 and one "Unknown tool" error). So every deny reason
+ * becomes {@link OWN_VIEW_DENY_REASON}, a denied call shows no risk (it would tell a forbidden
+ * tool apart from a non-existent one), and early denials show no instance id or slug.
+ */
+function toOwnToolCallRecord(row: typeof auditToolCalls.$inferSelect): ToolCallRecord {
+  const record = toToolCallRecord(row);
+  if (record.decision !== 'deny') return record;
+  const early = isEarlyDenial(row);
+  return {
+    ...record,
+    denyReason: OWN_VIEW_DENY_REASON,
+    risk: null,
+    matchedGrantIds: [],
+    instanceId: early ? null : record.instanceId,
+    instanceSlug: early ? null : record.instanceSlug,
+  };
+}
+
+/**
+ * Own-view filters must not reveal what the record hides: filtering by instance never matches an
+ * early denial, and filtering by risk only matches allowed calls.
+ */
+function ownToolCallConditions(filter: ToolCallFilter): (SQL | undefined)[] {
+  const t = auditToolCalls;
+  return [
+    ...toolCallConditions({ ...filter, instanceId: undefined, risk: undefined }),
+    filter.instanceId
+      ? and(eq(t.instanceId, filter.instanceId), not(earlyDenialCondition()))
+      : undefined,
+    filter.risk ? and(eq(t.risk, filter.risk), eq(t.decision, 'allow')) : undefined,
+  ];
+}
+
 function toolCallConditions(filter: ToolCallFilter): (SQL | undefined)[] {
   const t = auditToolCalls;
   return [
@@ -199,7 +267,10 @@ export class AuditLogQueries {
     return this.#pageToolCalls(filter, page);
   }
 
-  /** The user's own tool calls, newest first. No admin role needed; the user id is fixed. */
+  /**
+   * The user's own tool calls, newest first. No admin role needed; the user id is fixed. Denied
+   * calls are shown as generically as the gateway answered them (see `toOwnToolCallRecord`).
+   */
   async listOwnToolCalls(
     userId: UserId,
     filter: OwnToolCallFilter,
@@ -207,7 +278,15 @@ export class AuditLogQueries {
   ): Promise<Result<Page<ToolCallRecord>, AuditFailure>> {
     // Spread order matters: a stray `userId`/`username` smuggled into `filter` must not win.
     const { userId: _u, username: _n, ...safe } = filter as ToolCallFilter;
-    return this.#pageToolCalls({ ...safe, userId }, page);
+    const t = auditToolCalls;
+    return this.#keyset<typeof t.$inferSelect, ToolCallRecord>(
+      t,
+      ownToolCallConditions({ ...safe, userId }),
+      page,
+      toOwnToolCallRecord,
+      (limit, where) =>
+        this.#db.select().from(t).where(where).orderBy(desc(t.ts), desc(t.id)).limit(limit),
+    );
   }
 
   async listAdminEvents(

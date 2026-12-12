@@ -37,6 +37,8 @@ export type GrantPreviewFn = (input: GrantPreviewInput) => Promise<GrantPreview>
 export interface GrantDraft {
   subject: GrantSubject | null;
   scope: GrantScope;
+  /** Last day of the grant, `YYYY-MM-DD` (UTC). */
+  expiresOn?: string | null;
 }
 
 export const RISK_LABEL: Record<Risk, string> = {
