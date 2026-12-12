@@ -52,7 +52,7 @@ Administrators also see an **Administration** section. The administrator role on
 **My servers** lists every server you can use. For each one you see:
 
 - the endpoint (for example `https://gateway.example.com/mcp/proxmox-lab`),
-- your highest access level (read, write or destructive),
+- how many tools of each risk level you may call (for example "19 read · 0 write · 1 destructive"),
 - where the access comes from ("Direct grant" or the name of a group),
 - the tools you may call, with their risk level.
 
@@ -259,7 +259,7 @@ Administrators can see all calls, including yours, in the audit log.
 - **Two-step verification.** Shows that your authenticator is enabled. You cannot move it to a new phone yourself: ask an administrator to reset it, then enrol again at your next sign-in. The reset also ends all your sessions.
 - **Recovery codes.** Shows how many of the 10 codes are left. **Regenerate codes…** needs your password and an authenticator code, replaces all old codes and shows the new ones once.
 - **Password.** Enter the current password and the new one twice. Changing it signs out all your other sessions.
-- **Active sessions.** Every place you are signed in, with address, browser and last activity. **Sign out** ends one session; **Sign out everywhere…** ends all, including this one.
+- **Active sessions.** Every place you are signed in, with address, browser and last activity. A sign-in that stopped at the code prompt is not listed. **Sign out** ends one session; **Sign out everywhere…** ends all, including this one, and also cancels any unfinished sign-in of your account.
 
 If you lose your authenticator and have no recovery code left, only an administrator can help. If you lose your password, ask an administrator for a new invite link; it sets a new password.
 

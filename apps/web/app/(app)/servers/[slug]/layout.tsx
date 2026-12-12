@@ -8,7 +8,7 @@ import { StatusDot } from '@/components/ui/status-dot';
 import { TlsBadge } from '@/components/ui/tls-badge';
 import { endpointFor, loadOwnAccess, loadServer } from '@/lib/server/server-pages';
 import { requireAdmin } from '@/lib/server/session';
-import { healthStatus } from '@/lib/ui/server-view';
+import { healthStatus, NO_ACCESS } from '@/lib/ui/server-view';
 
 export default async function ServerLayout({
   children,
@@ -22,7 +22,7 @@ export default async function ServerLayout({
   const { slug } = await params;
   const server = await loadServer(slug);
   const endpoint = await endpointFor(server.slug);
-  const level = (await loadOwnAccess()).get(server.id) ?? 'none';
+  const access = (await loadOwnAccess()).get(server.id) ?? NO_ACCESS;
 
   return (
     <div className="space-y-4">
@@ -51,7 +51,7 @@ export default async function ServerLayout({
               <code className="font-mono text-xs">{endpoint}</code>
               <CopyButton value={endpoint} label="Copy endpoint" />
             </span>
-            <AccessChip level={level} />
+            <AccessChip access={access} />
           </span>
         }
       />

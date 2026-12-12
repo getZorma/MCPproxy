@@ -1,21 +1,32 @@
 import type { InstanceHealth, InstanceToolDto } from '@zorma/core';
 import type { Risk } from '@zorma/shared';
-import type { AccessLevel } from '@/components/ui/access-chip';
 import type { HealthStatus } from '@/components/ui/status-dot';
 
 export const RISK_ORDER: readonly Risk[] = ['read', 'write', 'destructive'];
 
 const RISK_RANK: Record<Risk, number> = { read: 1, write: 2, destructive: 3 };
 
-/** Highest risk the user may use on a server, from the tools `explainAccess` marked as allowed. */
-export function accessLevelOf(tools: readonly { risk: Risk; allowed: boolean }[]): AccessLevel {
-  let level: AccessLevel = 'none';
-  for (const tool of tools) {
-    if (tool.allowed && (level === 'none' || RISK_RANK[tool.risk] > RISK_RANK[level])) {
-      level = tool.risk;
-    }
-  }
-  return level;
+/** How many tools of each risk level someone may use on a server. */
+export type AccessSummary = Record<Risk, number>;
+
+export const NO_ACCESS: AccessSummary = { read: 0, write: 0, destructive: 0 };
+
+/** Counts per risk of the tools `explainAccess` marked as allowed. */
+export function accessSummaryOf(tools: readonly { risk: Risk; allowed: boolean }[]): AccessSummary {
+  const summary = { ...NO_ACCESS };
+  for (const tool of tools) if (tool.allowed) summary[tool.risk] += 1;
+  return summary;
+}
+
+/** Highest risk with at least one tool, or `null` for no access. */
+export function highestAccess(summary: AccessSummary): Risk | null {
+  return [...RISK_ORDER].reverse().find((risk) => summary[risk] > 0) ?? null;
+}
+
+/** "19 read · 0 write · 1 destructive", or "none". */
+export function accessText(summary: AccessSummary): string {
+  if (highestAccess(summary) === null) return 'none';
+  return RISK_ORDER.map((risk) => `${summary[risk]} ${risk}`).join(' · ');
 }
 
 export function healthStatus(instance: { enabled: boolean; health: InstanceHealth }): HealthStatus {

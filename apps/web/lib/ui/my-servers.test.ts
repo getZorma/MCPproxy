@@ -24,7 +24,7 @@ describe('toMyServers', () => {
       slug: 'pve-lab',
       name: 'Lab cluster',
       endpoint: 'https://mcp.example.test/mcp/pve-lab',
-      level: 'write',
+      access: { read: 1, write: 1, destructive: 0 },
       sources: ['Direct grant', 'Group ops'],
     });
     expect(server?.tools.map((t) => [t.name, t.from])).toEqual([

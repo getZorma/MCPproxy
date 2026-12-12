@@ -1,7 +1,9 @@
 import type { InstanceToolDto } from '@zorma/core';
 import { describe, expect, it } from 'vitest';
 import {
-  accessLevelOf,
+  accessSummaryOf,
+  accessText,
+  highestAccess,
   blockedByCap,
   formatUtc,
   groupToolsByRisk,
@@ -16,19 +18,23 @@ const tool = (name: string, risk: InstanceToolDto['risk']): InstanceToolDto => (
   enabled: true,
 });
 
-describe('accessLevelOf', () => {
+describe('access summary', () => {
   it('is none without allowed tools', () => {
-    expect(accessLevelOf([])).toBe('none');
-    expect(accessLevelOf([{ risk: 'destructive', allowed: false }])).toBe('none');
+    const none = accessSummaryOf([{ risk: 'destructive', allowed: false }]);
+    expect(none).toEqual({ read: 0, write: 0, destructive: 0 });
+    expect(accessText(none)).toBe('none');
+    expect(highestAccess(none)).toBeNull();
   });
-  it('is the highest allowed risk', () => {
-    expect(
-      accessLevelOf([
-        { risk: 'read', allowed: true },
-        { risk: 'write', allowed: true },
-        { risk: 'destructive', allowed: false },
-      ]),
-    ).toBe('write');
+  it('counts allowed tools per risk instead of naming only the highest level', () => {
+    const tools = [
+      ...Array.from({ length: 19 }, () => ({ risk: 'read' as const, allowed: true })),
+      { risk: 'write' as const, allowed: false },
+      { risk: 'destructive' as const, allowed: true },
+    ];
+    const summary = accessSummaryOf(tools);
+    expect(summary).toEqual({ read: 19, write: 0, destructive: 1 });
+    expect(accessText(summary)).toBe('19 read · 0 write · 1 destructive');
+    expect(highestAccess(summary)).toBe('destructive');
   });
 });
 

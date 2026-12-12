@@ -116,6 +116,35 @@ describe.skipIf(!hasTestDatabase())('token service re-authentication (MySQL)', (
     expect(row!.maxRisk).toBe('read');
   });
 
+  it('audits create, rotate and revoke with the token name as label and its id as target', async () => {
+    const created = await services.tokens.create(actor, {
+      name: ' laptop ',
+      maxRisk: 'read',
+      reauthenticated: false,
+    });
+    if (!created.ok) throw new Error(created.error.message);
+    const rotated = await services.tokens.rotate(actor, created.value.id, {
+      reauthenticated: false,
+    });
+    if (!rotated.ok) throw new Error(rotated.error.message);
+    expect((await services.tokens.revoke(actor, rotated.value.id)).ok).toBe(true);
+
+    const events = await t.db
+      .select()
+      .from(auditAdminEvents)
+      .where(eq(auditAdminEvents.targetType, 'token'));
+    const byAction = (action: string, id: string) =>
+      events.find((e) => e.action === action && e.targetId === id);
+    expect(byAction('token.create', created.value.id)).toMatchObject({ targetLabel: 'laptop' });
+    expect(byAction('token.rotate', rotated.value.id)).toMatchObject({ targetLabel: 'laptop' });
+    expect(byAction('token.revoke', rotated.value.id)).toMatchObject({
+      targetLabel: 'laptop',
+      diff: { before: { name: 'laptop', owner: 'root' } },
+    });
+    // Revoking an unknown or already revoked token writes nothing.
+    expect((await services.tokens.revoke(actor, rotated.value.id)).ok).toBe(false);
+  });
+
   describe('service-account tokens', () => {
     let robot: UserId;
     let person: UserId;

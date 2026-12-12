@@ -223,10 +223,23 @@ describe.skipIf(!hasTestDatabase())('own account operations (MySQL)', () => {
     });
   });
 
-  it('ends all sessions of the user on request', async () => {
+  it('ends all sessions of the user on request, counting only signed-in ones', async () => {
     await signedIn(actor.userId, 'tablet');
-    expect(await account.revokeAllOwnSessions(actor)).toBeGreaterThanOrEqual(2);
+    // An unfinished sign-in of the same account (password done, code pending).
+    const pending = await createSession(t.db, { userId: actor.userId, ip: '203.0.113.9' });
+    const listed = await account.listOwnSessions(actor, current.token);
+    const shown = listed.length;
+    expect(shown).toBeGreaterThanOrEqual(2);
+
+    expect(await account.revokeAllOwnSessions(actor)).toBe(shown);
     expect(await account.listOwnSessions(actor, current.token)).toEqual([]);
-    expect(await auditActions(actor.userId)).toContain('user.sessions_revoke_all');
+    // The pending login was ended too.
+    expect(await t.db.select().from(sessions).where(eq(sessions.userId, actor.userId))).toEqual([]);
+    expect(await services.sessions.validate(pending.token)).toBeNull();
+    const [event] = await t.db
+      .select()
+      .from(auditAdminEvents)
+      .where(eq(auditAdminEvents.action, 'user.sessions_revoke_all'));
+    expect(event!.diff).toEqual({ after: { sessionsEnded: shown, pendingLoginsEnded: 1 } });
   });
 });

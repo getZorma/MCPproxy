@@ -212,6 +212,10 @@ test.describe('access: grants, my servers, tokens', () => {
     await expect(page.getByText(/Access from: .*Direct grant.*Group/)).toBeVisible();
     const names = await page.locator('table tbody code').allTextContents();
     expect([...names].sort()).toEqual(expectedTools);
+    // The summary counts tools per risk: one destructive tool is not "destructive access".
+    await expect(
+      page.getByText(`Your MCP access: ${expectedTools.length - 1} read · 0 write · 1 destructive`),
+    ).toBeVisible();
     await context.close();
   });
 

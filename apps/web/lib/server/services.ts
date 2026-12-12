@@ -61,7 +61,12 @@ import {
   type SessionRevoker,
   type UserService,
 } from '@zorma/core';
-import { instances as instancesTable, users as usersTable, type Database } from '@zorma/db';
+import {
+  apiTokens as apiTokensTable,
+  instances as instancesTable,
+  users as usersTable,
+  type Database,
+} from '@zorma/db';
 import { runWithConcurrency, type JobPool } from '@zorma/jobs';
 import {
   ErrorCode,
@@ -230,6 +235,23 @@ export function createServices(deps: ServiceDeps) {
     };
   }
 
+  /** Name and owner of a token, for audit rows (the same label for create, rotate and revoke). */
+  async function tokenLabel(
+    q: Database,
+    tokenId: ApiTokenId,
+  ): Promise<{ name: string; owner: string } | null> {
+    const [row] = await q
+      .select({
+        name: apiTokensTable.name,
+        publicId: apiTokensTable.publicId,
+        owner: usersTable.username,
+      })
+      .from(apiTokensTable)
+      .innerJoin(usersTable, eq(usersTable.id, apiTokensTable.userId))
+      .where(eq(apiTokensTable.id, tokenId));
+    return row ? { name: row.name ?? row.publicId, owner: row.owner } : null;
+  }
+
   const tokens = {
     expirySettings: tokenExpirySettings,
 
@@ -249,10 +271,10 @@ export function createServices(deps: ServiceDeps) {
             action: 'token.create',
             targetType: 'token',
             targetId: created.value.id,
-            targetLabel: token.name,
+            targetLabel: token.name.trim(),
             diff: {
               after: {
-                name: token.name,
+                name: token.name.trim(),
                 maxRisk: token.maxRisk ?? null,
                 instanceIds: token.instanceIds ?? null,
                 expiresAt: created.value.expiresAt?.toISOString() ?? null,
@@ -315,10 +337,10 @@ export function createServices(deps: ServiceDeps) {
             action: 'token.create',
             targetType: 'token',
             targetId: created.value.id,
-            targetLabel: token.name,
+            targetLabel: token.name.trim(),
             diff: {
               after: {
-                name: token.name,
+                name: token.name.trim(),
                 owner: owner.username,
                 ownerKind: 'service',
                 maxRisk: token.maxRisk ?? null,
@@ -350,20 +372,21 @@ export function createServices(deps: ServiceDeps) {
     /** Revokes one of the acting user's tokens; admins may revoke any token. */
     async revoke(actor: UserActor, tokenId: ApiTokenId) {
       return db.transaction(async (tx) => {
+        const label = await tokenLabel(tx, tokenId);
         const revoked = await revokeToken(
           tx,
           tokenId,
           actor.role === 'admin' ? {} : { ownerId: actor.userId },
         );
-        if (!revoked) return tokenFailure('not_found');
+        if (!revoked || !label) return tokenFailure('not_found');
         await audit.recordAdminEvent(
           {
             actor,
             action: 'token.revoke',
             targetType: 'token',
             targetId: tokenId,
-            targetLabel: null,
-            diff: null,
+            targetLabel: label.name,
+            diff: { before: { name: label.name, owner: label.owner } },
           },
           tx,
         );
@@ -384,13 +407,14 @@ export function createServices(deps: ServiceDeps) {
           reauthenticated: options.reauthenticated,
         });
         if (!rotated.ok) return tokenFailure(rotated.error);
+        const label = await tokenLabel(tx, rotated.value.id);
         await audit.recordAdminEvent(
           {
             actor,
             action: 'token.rotate',
             targetType: 'token',
             targetId: rotated.value.id,
-            targetLabel: null,
+            targetLabel: label?.name ?? null,
             diff: {
               before: { tokenId },
               after: { tokenId: rotated.value.id, expiresAt: rotated.value.expiresAt },

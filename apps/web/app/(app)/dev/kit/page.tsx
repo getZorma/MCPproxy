@@ -145,10 +145,10 @@ export default async function KitPage({ searchParams }: { searchParams: Promise<
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <TlsBadge mode="insecure" />
-            <AccessChip level="none" />
-            <AccessChip level="read" />
-            <AccessChip level="write" />
-            <AccessChip level="destructive" />
+            <AccessChip access={{ read: 0, write: 0, destructive: 0 }} />
+            <AccessChip access={{ read: 19, write: 0, destructive: 0 }} />
+            <AccessChip access={{ read: 19, write: 9, destructive: 0 }} />
+            <AccessChip access={{ read: 19, write: 0, destructive: 1 }} />
           </div>
         </div>
       </Section>

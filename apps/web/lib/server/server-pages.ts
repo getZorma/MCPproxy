@@ -5,8 +5,7 @@
 import type { InstanceDto } from '@zorma/core';
 import { notFound } from 'next/navigation';
 import { cache } from 'react';
-import type { AccessLevel } from '@/components/ui/access-chip';
-import { accessLevelOf } from '@/lib/ui/server-view';
+import { accessSummaryOf, type AccessSummary } from '@/lib/ui/server-view';
 import { getServices } from './container';
 import { requireAdmin } from './session';
 
@@ -19,12 +18,12 @@ export const loadServer = cache(async (slug: string): Promise<InstanceDto> => {
   return result.value;
 });
 
-/** The signed-in admin's own MCP access per instance id (instances without a grant: `none`). */
-export const loadOwnAccess = cache(async (): Promise<Map<string, AccessLevel>> => {
+/** The signed-in admin's own MCP access per instance id: tools per risk level. */
+export const loadOwnAccess = cache(async (): Promise<Map<string, AccessSummary>> => {
   const { actor } = await requireAdmin();
   const services = await getServices();
   const explained = await services.explainAccess(actor.userId);
-  return new Map(explained.map((e) => [e.instanceId as string, accessLevelOf(e.tools)]));
+  return new Map(explained.map((e) => [e.instanceId as string, accessSummaryOf(e.tools)]));
 });
 
 /** `<PUBLIC_BASE_URL>/mcp/<slug>`. */

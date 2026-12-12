@@ -214,19 +214,38 @@ export async function revokeOwnSession(
   return true;
 }
 
-/** Ends every session of the actor, including the current one. */
+/**
+ * Ends every session of the actor, including the current one, and also any half-finished sign-in
+ * of the account (password entered, second factor pending): a pending login is not a session the
+ * user can see or count, but someone who knows the password could still finish it. Returns the
+ * number of signed-in sessions ended (what the session list showed); the audit event records
+ * pending logins separately.
+ */
 export async function revokeAllOwnSessions(actor: UserActor): Promise<number> {
   const { db, audit } = await getServices();
-  const revoked = await revokeAllSessionsForUser(db, actor.userId);
-  await audit.recordAdminEvent({
-    actor,
-    action: 'user.sessions_revoke_all',
-    targetType: 'user',
-    targetId: actor.userId,
-    targetLabel: actor.username,
-    diff: { after: { sessionsEnded: revoked } },
+  return db.transaction(async (tx) => {
+    const rows = await tx
+      .select({ mfaAt: sessionsTable.mfaAt })
+      .from(sessionsTable)
+      .where(eq(sessionsTable.userId, actor.userId))
+      .for('update');
+    const signedIn = rows.filter((r) => r.mfaAt !== null).length;
+    const pending = rows.length - signedIn;
+    // A drizzle transaction is structurally a `Database`; the deletion joins it.
+    await revokeAllSessionsForUser(tx as unknown as typeof db, actor.userId);
+    await audit.recordAdminEvent(
+      {
+        actor,
+        action: 'user.sessions_revoke_all',
+        targetType: 'user',
+        targetId: actor.userId,
+        targetLabel: actor.username,
+        diff: { after: { sessionsEnded: signedIn, pendingLoginsEnded: pending } },
+      },
+      tx,
+    );
+    return signedIn;
   });
-  return revoked;
 }
 
 /** Replaces the actor's recovery codes. The plaintext codes are returned once. */

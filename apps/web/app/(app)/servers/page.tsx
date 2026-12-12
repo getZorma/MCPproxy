@@ -14,7 +14,7 @@ import { getServices } from '@/lib/server/container';
 import { loadOwnAccess } from '@/lib/server/server-pages';
 import { requireAdmin } from '@/lib/server/session';
 import type { SearchParams } from '@/lib/ui/search-params';
-import { formatUtc, healthStatus } from '@/lib/ui/server-view';
+import { formatUtc, healthStatus, NO_ACCESS } from '@/lib/ui/server-view';
 
 export const metadata = { title: 'MCP servers' };
 
@@ -101,7 +101,7 @@ export default async function ServersPage({
     {
       id: 'access',
       header: 'Your access',
-      cell: (s) => <AccessChip level={access.get(s.id) ?? 'none'} />,
+      cell: (s) => <AccessChip access={access.get(s.id) ?? NO_ACCESS} />,
       hideBelow: 'lg',
     },
   ];
