@@ -192,7 +192,7 @@ describe.skipIf(!hasTestDatabase())('MCP path end to end (MySQL, fake PVE)', () 
       }),
     );
 
-    token = value(await services.tokens.create(alice, { name: 'laptop' }));
+    token = value(await services.tokens.create(alice, { name: 'laptop', reauthenticated: true }));
   });
 
   afterAll(async () => {
@@ -324,7 +324,11 @@ describe.skipIf(!hasTestDatabase())('MCP path end to end (MySQL, fake PVE)', () 
 
   it('answers 404 for a token restricted to another instance', async () => {
     const restricted = value(
-      await services.tokens.create(alice, { name: 'other-only', instanceIds: [otherInstance.id] }),
+      await services.tokens.create(alice, {
+        name: 'other-only',
+        instanceIds: [otherInstance.id],
+        reauthenticated: true,
+      }),
     );
     const response = await rawCall(restricted.plaintext, instance.slug, 'pve_guest_list');
     expectedAudit.push(['pve_guest_list', 'deny', 'token_instance_not_allowed']);

@@ -70,7 +70,7 @@ describe.skipIf(!hasTestDatabase())('tokens and authenticator (MySQL)', () => {
       t.db,
       alice,
       { name: ' laptop ', maxRisk: 'write', instanceIds: [instB, instA, instA] },
-      { now: clock.now },
+      { now: clock.now, reauthenticated: true },
     );
     if (!created.ok) throw new Error(created.error);
     const { plaintext, id } = created.value;
@@ -98,7 +98,7 @@ describe.skipIf(!hasTestDatabase())('tokens and authenticator (MySQL)', () => {
   });
 
   it('validates creation input', async () => {
-    const opts = { now: clock.now };
+    const opts = { now: clock.now, reauthenticated: true };
     expect(await createToken(t.db, alice, { name: '  ' }, opts)).toEqual({
       ok: false,
       error: 'invalid_name',
@@ -124,7 +124,12 @@ describe.skipIf(!hasTestDatabase())('tokens and authenticator (MySQL)', () => {
 
   it('returns invalid_token for every failure', async () => {
     const bob = await createUser(t.db, { username: 'bob' });
-    const ok = await createToken(t.db, bob, { name: 'a' }, { now: clock.now });
+    const ok = await createToken(
+      t.db,
+      bob,
+      { name: 'a' },
+      { now: clock.now, reauthenticated: true },
+    );
     if (!ok.ok) throw new Error(ok.error);
     const { publicId, secret } = parseToken(ok.value.plaintext)!;
     const flipped = (secret[0] === 'A' ? 'B' : 'A') + secret.slice(1);
@@ -153,7 +158,7 @@ describe.skipIf(!hasTestDatabase())('tokens and authenticator (MySQL)', () => {
       t.db,
       bob,
       { name: 'b', expiresAt: new Date(clock.current().getTime() + MINUTE) },
-      { now: clock.now },
+      { now: clock.now, reauthenticated: true },
     );
     if (!expiring.ok) throw new Error(expiring.error);
     expect((await a.authenticate(expiring.value.plaintext, { ip: null })).ok).toBe(true);
@@ -173,7 +178,12 @@ describe.skipIf(!hasTestDatabase())('tokens and authenticator (MySQL)', () => {
 
   it('only lets the owner revoke with ownerId', async () => {
     const carol = await createUser(t.db);
-    const created = await createToken(t.db, carol, { name: 'c' }, { now: clock.now });
+    const created = await createToken(
+      t.db,
+      carol,
+      { name: 'c' },
+      { now: clock.now, reauthenticated: true },
+    );
     if (!created.ok) throw new Error(created.error);
     expect(await revokeToken(t.db, created.value.id, { ownerId: alice })).toBe(false);
     expect(await revokeToken(t.db, created.value.id, { ownerId: carol })).toBe(true);
@@ -185,9 +195,14 @@ describe.skipIf(!hasTestDatabase())('tokens and authenticator (MySQL)', () => {
       t.db,
       dave,
       { name: 'a', instanceIds: [instA] },
-      { now: clock.now },
+      { now: clock.now, reauthenticated: true },
     );
-    const b = await createToken(t.db, dave, { name: 'b' }, { now: clock.now });
+    const b = await createToken(
+      t.db,
+      dave,
+      { name: 'b' },
+      { now: clock.now, reauthenticated: true },
+    );
     if (!a.ok || !b.ok) throw new Error('create failed');
     await revokeToken(t.db, b.value.id);
 
@@ -213,11 +228,15 @@ describe.skipIf(!hasTestDatabase())('tokens and authenticator (MySQL)', () => {
       t.db,
       erin,
       { name: 'ci', maxRisk: 'read', instanceIds: [instA] },
-      { now: clock.now },
+      { now: clock.now, reauthenticated: true },
     );
     if (!old.ok) throw new Error(old.error);
     const before = await policyEpoch(t.db);
-    const rotated = await rotateToken(t.db, old.value.id, { ownerId: erin, now: clock.now });
+    const rotated = await rotateToken(t.db, old.value.id, {
+      ownerId: erin,
+      now: clock.now,
+      reauthenticated: true,
+    });
     if (!rotated.ok) throw new Error(rotated.error);
     expect(rotated.value.plaintext).not.toBe(old.value.plaintext);
     expect(await policyEpoch(t.db)).toBe(before + 1);
@@ -230,14 +249,104 @@ describe.skipIf(!hasTestDatabase())('tokens and authenticator (MySQL)', () => {
     const listed = await listTokens(t.db, erin);
     expect(listed.map((x) => x.name)).toEqual(['ci']);
 
-    expect(await rotateToken(t.db, old.value.id, { now: clock.now })).toEqual({
+    expect(
+      await rotateToken(t.db, old.value.id, { now: clock.now, reauthenticated: true }),
+    ).toEqual({
       ok: false,
       error: 'not_found',
     });
-    expect(await rotateToken(t.db, rotated.value.id, { ownerId: alice, now: clock.now })).toEqual({
+    expect(
+      await rotateToken(t.db, rotated.value.id, {
+        ownerId: alice,
+        now: clock.now,
+        reauthenticated: true,
+      }),
+    ).toEqual({
       ok: false,
       error: 'not_found',
     });
+  });
+
+  it('rotating a token that can use destructive tools needs a fresh re-authentication', async () => {
+    const ivan = await createUser(t.db);
+    const uncapped = await createToken(
+      t.db,
+      ivan,
+      { name: 'all' },
+      { now: clock.now, reauthenticated: true },
+    );
+    const destructive = await createToken(
+      t.db,
+      ivan,
+      { name: 'd', maxRisk: 'destructive' },
+      { now: clock.now, reauthenticated: true },
+    );
+    const capped = await createToken(
+      t.db,
+      ivan,
+      { name: 'w', maxRisk: 'write' },
+      { now: clock.now, reauthenticated: true },
+    );
+    if (!uncapped.ok || !destructive.ok || !capped.ok) throw new Error('setup');
+    for (const token of [uncapped, destructive]) {
+      expect(
+        await rotateToken(t.db, token.value.id, {
+          ownerId: ivan,
+          now: clock.now,
+          reauthenticated: false,
+        }),
+      ).toEqual({ ok: false, error: 'reauth_required' });
+      // Nothing changed: the old token still works.
+      expect((await auth().authenticate(token.value.plaintext, { ip: null })).ok).toBe(true);
+    }
+    expect(
+      (
+        await rotateToken(t.db, capped.value.id, {
+          ownerId: ivan,
+          now: clock.now,
+          reauthenticated: false,
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await rotateToken(t.db, uncapped.value.id, {
+          ownerId: ivan,
+          now: clock.now,
+          reauthenticated: true,
+        })
+      ).ok,
+    ).toBe(true);
+    // Creating one needs it too.
+    expect(
+      await createToken(t.db, ivan, { name: 'x' }, { now: clock.now, reauthenticated: false }),
+    ).toEqual({ ok: false, error: 'reauth_required' });
+    expect(
+      (
+        await createToken(
+          t.db,
+          ivan,
+          { name: 'r', maxRisk: 'read' },
+          { now: clock.now, reauthenticated: false },
+        )
+      ).ok,
+    ).toBe(true);
+  });
+
+  it('refuses to rotate an expired token instead of reviving it', async () => {
+    const judy = await createUser(t.db);
+    const old = await createToken(
+      t.db,
+      judy,
+      { name: 'old', maxRisk: 'read', expiresAt: new Date(clock.current().getTime() + DAY) },
+      { now: clock.now, reauthenticated: true },
+    );
+    if (!old.ok) throw new Error(old.error);
+    const later = () => new Date(clock.current().getTime() + 400 * DAY);
+    expect(
+      await rotateToken(t.db, old.value.id, { ownerId: judy, now: later, reauthenticated: true }),
+    ).toEqual({ ok: false, error: 'not_found' });
+    expect(await listTokens(t.db, judy, { now: later })).toMatchObject([{ status: 'expired' }]);
   });
 
   it('refuses to rotate a token whose allow-listed instances are all deleted', async () => {
@@ -247,14 +356,16 @@ describe.skipIf(!hasTestDatabase())('tokens and authenticator (MySQL)', () => {
       t.db,
       frank,
       { name: 'x', instanceIds: [doomed] },
-      { now: clock.now },
+      { now: clock.now, reauthenticated: true },
     );
     if (!tok.ok) throw new Error(tok.error);
     await t.db
       .update(instances)
       .set({ deletedAt: clock.current(), secretsCiphertext: null, secretsKeyId: null })
       .where(eq(instances.id, doomed));
-    expect(await rotateToken(t.db, tok.value.id, { now: clock.now })).toEqual({
+    expect(
+      await rotateToken(t.db, tok.value.id, { now: clock.now, reauthenticated: true }),
+    ).toEqual({
       ok: false,
       error: 'no_instances_left',
     });
@@ -262,8 +373,8 @@ describe.skipIf(!hasTestDatabase())('tokens and authenticator (MySQL)', () => {
 
   it('revokes all tokens of a user', async () => {
     const gina = await createUser(t.db);
-    await createToken(t.db, gina, { name: 'a' }, { now: clock.now });
-    await createToken(t.db, gina, { name: 'b' }, { now: clock.now });
+    await createToken(t.db, gina, { name: 'a' }, { now: clock.now, reauthenticated: true });
+    await createToken(t.db, gina, { name: 'b' }, { now: clock.now, reauthenticated: true });
     expect(await revokeAllTokensForUser(t.db, gina, { now: clock.now })).toBe(2);
     expect(await listTokens(t.db, gina)).toEqual([]);
     expect(await revokeAllTokensForUser(t.db, gina)).toBe(0);
@@ -271,7 +382,12 @@ describe.skipIf(!hasTestDatabase())('tokens and authenticator (MySQL)', () => {
 
   it('records last use in memory and flushes at most once per token per minute', async () => {
     const hank = await createUser(t.db);
-    const tok = await createToken(t.db, hank, { name: 'a' }, { now: clock.now });
+    const tok = await createToken(
+      t.db,
+      hank,
+      { name: 'a' },
+      { now: clock.now, reauthenticated: true },
+    );
     if (!tok.ok) throw new Error(tok.error);
     const usage = createTokenUsageTracker();
     const a = auth(usage);

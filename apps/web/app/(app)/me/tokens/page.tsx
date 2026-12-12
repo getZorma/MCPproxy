@@ -152,7 +152,11 @@ export default async function TokensPage() {
                         </td>
                         <td className="px-3 py-2 align-middle">
                           {token.status === 'active' || token.status === 'expired' ? (
-                            <TokenRowActions id={token.id} name={label} />
+                            <TokenRowActions
+                              id={token.id}
+                              name={label}
+                              canRotate={token.status === 'active'}
+                            />
                           ) : null}
                         </td>
                       </tr>

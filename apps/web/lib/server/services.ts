@@ -145,6 +145,10 @@ const TOKEN_ERRORS: Record<CreateTokenError | RotateTokenError, TokenFailure> = 
     fieldErrors: { expiresAt: ['The expiry is beyond the maximum token lifetime.'] },
   },
   not_found: { code: ErrorCode.NotFound, message: 'Token not found' },
+  reauth_required: {
+    code: ErrorCode.ReauthRequired,
+    message: 'Confirm your password and authentication code to continue.',
+  },
   no_instances_left: {
     code: ErrorCode.Conflict,
     message: 'None of the instances of this token exist any more; create a new token',
@@ -221,28 +225,36 @@ export function createServices(deps: ServiceDeps) {
   const tokens = {
     expirySettings: tokenExpirySettings,
 
-    /** Mints a personal access token for the acting user. The plaintext is returned once. */
-    async create(actor: UserActor, input: CreateTokenInput) {
-      const created = await createToken(db, actor.userId, input, {
-        settings: await tokenExpirySettings(),
-      });
-      if (!created.ok) return tokenFailure(created.error);
-      await audit.recordAdminEvent({
-        actor,
-        action: 'token.create',
-        targetType: 'token',
-        targetId: created.value.id,
-        targetLabel: input.name,
-        diff: {
-          after: {
-            name: input.name,
-            maxRisk: input.maxRisk ?? null,
-            instanceIds: input.instanceIds ?? null,
-            expiresAt: created.value.expiresAt.toISOString(),
+    /**
+     * Mints a personal access token for the acting user. The plaintext is returned once. A token
+     * that can use destructive tools needs `reauthenticated` (`reauth_required` otherwise).
+     */
+    async create(actor: UserActor, input: CreateTokenInput & { reauthenticated: boolean }) {
+      const { reauthenticated, ...token } = input;
+      const settings = await tokenExpirySettings();
+      return db.transaction(async (tx) => {
+        const created = await createToken(tx, actor.userId, token, { settings, reauthenticated });
+        if (!created.ok) return tokenFailure(created.error);
+        await audit.recordAdminEvent(
+          {
+            actor,
+            action: 'token.create',
+            targetType: 'token',
+            targetId: created.value.id,
+            targetLabel: token.name,
+            diff: {
+              after: {
+                name: token.name,
+                maxRisk: token.maxRisk ?? null,
+                instanceIds: token.instanceIds ?? null,
+                expiresAt: created.value.expiresAt.toISOString(),
+              },
+            },
           },
-        },
+          tx,
+        );
+        return created;
       });
-      return created;
     },
 
     /** The acting user's tokens; admins may list another user's. */
@@ -261,40 +273,60 @@ export function createServices(deps: ServiceDeps) {
 
     /** Revokes one of the acting user's tokens; admins may revoke any token. */
     async revoke(actor: UserActor, tokenId: ApiTokenId) {
-      const revoked = await revokeToken(
-        db,
-        tokenId,
-        actor.role === 'admin' ? {} : { ownerId: actor.userId },
-      );
-      if (!revoked) return tokenFailure('not_found');
-      await audit.recordAdminEvent({
-        actor,
-        action: 'token.revoke',
-        targetType: 'token',
-        targetId: tokenId,
-        targetLabel: null,
-        diff: null,
+      return db.transaction(async (tx) => {
+        const revoked = await revokeToken(
+          tx,
+          tokenId,
+          actor.role === 'admin' ? {} : { ownerId: actor.userId },
+        );
+        if (!revoked) return tokenFailure('not_found');
+        await audit.recordAdminEvent(
+          {
+            actor,
+            action: 'token.revoke',
+            targetType: 'token',
+            targetId: tokenId,
+            targetLabel: null,
+            diff: null,
+          },
+          tx,
+        );
+        return Result.ok(undefined);
       });
-      return Result.ok(undefined);
     },
 
-    /** Replaces one of the acting user's tokens with a new secret (same name and caps). */
-    async rotate(actor: UserActor, tokenId: ApiTokenId, options: { expiresAt?: Date } = {}) {
-      const rotated = await rotateToken(db, tokenId, {
-        ownerId: actor.userId,
-        settings: await tokenExpirySettings(),
-        ...(options.expiresAt && { expiresAt: options.expiresAt }),
+    /**
+     * Replaces one of the acting user's active tokens with a new secret (same name and caps).
+     * Expired and revoked tokens are `not_found`; a token that can use destructive tools needs
+     * `reauthenticated`, like creating one.
+     */
+    async rotate(
+      actor: UserActor,
+      tokenId: ApiTokenId,
+      options: { reauthenticated: boolean; expiresAt?: Date },
+    ) {
+      const settings = await tokenExpirySettings();
+      return db.transaction(async (tx) => {
+        const rotated = await rotateToken(tx, tokenId, {
+          ownerId: actor.userId,
+          settings,
+          reauthenticated: options.reauthenticated,
+          ...(options.expiresAt && { expiresAt: options.expiresAt }),
+        });
+        if (!rotated.ok) return tokenFailure(rotated.error);
+        await audit.recordAdminEvent(
+          {
+            actor,
+            action: 'token.rotate',
+            targetType: 'token',
+            targetId: rotated.value.id,
+            targetLabel: null,
+            diff: { before: { tokenId }, after: { tokenId: rotated.value.id } },
+          },
+          tx,
+        );
+        return rotated;
       });
-      if (!rotated.ok) return tokenFailure(rotated.error);
-      await audit.recordAdminEvent({
-        actor,
-        action: 'token.rotate',
-        targetType: 'token',
-        targetId: rotated.value.id,
-        targetLabel: null,
-        diff: { before: { tokenId }, after: { tokenId: rotated.value.id } },
-      });
-      return rotated;
     },
   };
 
