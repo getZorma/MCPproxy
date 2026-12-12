@@ -4,7 +4,7 @@
  * code, start the background jobs and install graceful shutdown.
  */
 import { flushTokenUsage } from '@zorma/auth';
-import { syncConnectorCatalogue } from '@zorma/core';
+import { checkMasterKey, syncConnectorCatalogue } from '@zorma/core';
 import { closePool } from '@zorma/db';
 import { registerJobs, type Jobs } from '@zorma/jobs';
 import { ConfigError, getConfig, getRuntime } from '@zorma/shared';
@@ -52,6 +52,7 @@ export async function boot(): Promise<void> {
 /** Database-dependent start-up; retried until the database answers (readiness stays 503 meanwhile). */
 async function startWithDatabase(services: Services): Promise<void> {
   try {
+    await refuseWrongMasterKey(services);
     const synced = await syncConnectorCatalogue(services.db, services.connectors.list());
     log.info('connector catalogue synced', { ...synced });
     await announceSetupCode(services);
@@ -63,6 +64,24 @@ async function startWithDatabase(services: Services): Promise<void> {
     });
     setTimeout(() => void startWithDatabase(services), DB_RETRY_MS).unref();
   }
+}
+
+/**
+ * A different key file than the one the data was sealed with would otherwise let the app start
+ * normally while every sign-in fails and every upstream call reports the instance unavailable,
+ * and anything saved from then on would be sealed with the wrong key. Stop instead.
+ */
+async function refuseWrongMasterKey(services: Services): Promise<void> {
+  const check = await checkMasterKey(services.db, services.secretBox);
+  if (check.ok) return;
+  console.error(
+    [
+      'Start-up refused: MASTER_KEY_FILE does not contain the key the stored secrets were encrypted with.',
+      `The database holds values sealed with key ${check.storedKeyId} (table ${check.table}); the loaded key cannot open them.`,
+      'Start with the original master key (restore it from your key backup). Nothing was changed.',
+    ].join('\n'),
+  );
+  process.exit(1);
 }
 
 /** While no admin exists, issues a fresh setup code and prints it once, prominently. */
