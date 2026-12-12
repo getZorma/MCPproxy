@@ -37,6 +37,15 @@ RUN mkdir -p apps/web/public \
 
 # ---------------------------------------------------------------------------------------------
 FROM ${NODE_IMAGE} AS runtime
+# Shown under Settings → Deployment. Pass them at build time, e.g.
+#   --build-arg ZORMA_VERSION=1.2.0 --build-arg ZORMA_COMMIT=$(git rev-parse --short HEAD)
+# Declared in this stage only, so changing them does not invalidate the build stage's cache.
+ARG ZORMA_VERSION=""
+ARG ZORMA_COMMIT=""
+LABEL org.opencontainers.image.version="${ZORMA_VERSION}" \
+      org.opencontainers.image.revision="${ZORMA_COMMIT}"
+ENV ZORMA_VERSION=${ZORMA_VERSION} \
+    ZORMA_COMMIT=${ZORMA_COMMIT}
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PORT=3000 \

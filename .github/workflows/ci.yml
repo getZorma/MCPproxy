@@ -74,11 +74,15 @@ jobs:
       # Build only; nothing is pushed. Proves the multi-stage build, the standalone output and the
       # bundled migration script still work.
       - name: Build image
-        run: docker build --file docker/Dockerfile --tag zorma-mcptools:ci .
+        run: |
+          docker build --file docker/Dockerfile --tag zorma-mcptools:ci \
+            --build-arg ZORMA_VERSION="0.0.0-ci.${GITHUB_RUN_NUMBER}" \
+            --build-arg ZORMA_COMMIT="${GITHUB_SHA::12}" .
 
       - name: Image runs as a non-root user without dev dependencies
         run: |
           test "$(docker run --rm --entrypoint id zorma-mcptools:ci -u)" != 0
+          test "$(docker run --rm --entrypoint printenv zorma-mcptools:ci ZORMA_COMMIT)" = "${GITHUB_SHA::12}"
           docker run --rm --entrypoint sh zorma-mcptools:ci -c '! ls /app/node_modules/.pnpm | grep -E "^(typescript|vitest|eslint|playwright|esbuild)"'
 
   e2e:
