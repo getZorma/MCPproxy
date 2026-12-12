@@ -17,6 +17,11 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
+      args:
+        # Shown under Settings → Deployment. Optional, e.g. in the shell when building:
+        #   ZORMA_COMMIT=$(git rev-parse --short HEAD) docker compose -f compose.prod.yaml build
+        ZORMA_VERSION: ${ZORMA_VERSION:-}
+        ZORMA_COMMIT: ${ZORMA_COMMIT:-}
     image: zorma-mcptools:local
     init: true # reaps zombies and forwards SIGTERM, so shutdown is graceful
     restart: unless-stopped

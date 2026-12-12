@@ -23,7 +23,13 @@ import { useReauthRetry } from '@/components/dialogs/use-reauth-retry';
 import { Section } from '@/components/ui/section';
 import type { ActionResult } from '@/lib/actions/action';
 import type { FieldSpec, FormPayload } from '@/lib/ui/schema-form';
-import { formatFingerprint, hostOf, validateTls, type TlsFormValue } from '@/lib/ui/tls';
+import {
+  formatFingerprint,
+  hostOf,
+  shouldOfferObservedFingerprint,
+  validateTls,
+  type TlsFormValue,
+} from '@/lib/ui/tls';
 import { stripFieldPrefixes, toTlsInput } from '@/lib/ui/tls-input';
 
 export interface SettingsPanelProps {
@@ -308,7 +314,7 @@ function SecuritySection({ server }: Pick<SettingsPanelProps, 'server'>) {
       description="How the gateway verifies the certificate of this server. Changes take effect on the next request."
     >
       <div className="max-w-xl space-y-4">
-        {observed && server.tls.mode !== 'pinned' ? (
+        {observed && shouldOfferObservedFingerprint(server.tls, observed) ? (
           <div className="rounded-lg border border-warning/40 bg-warning-soft p-3 text-sm text-warning-soft-foreground">
             <p>The last failed TLS check saw a certificate with this SHA-256 fingerprint:</p>
             <p className="mt-1 flex flex-wrap items-center gap-2">

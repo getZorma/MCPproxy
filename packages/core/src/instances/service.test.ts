@@ -425,6 +425,32 @@ describe.skipIf(!hasTestDatabase())('instance service (MySQL)', () => {
       expect(fake.state.disposed).toBe(2);
     });
 
+    it('probeExisting records the certificate a failed TLS check saw, until it passes or TLS changes', async () => {
+      const dto = await create();
+      const observed = async () =>
+        (await rowOf(dto.id)).tlsObservedFingerprintSha256?.toString('hex') ?? null;
+
+      fake.state.behaviour = 'tls_fail';
+      await svc.probeExisting(admin, dto.id);
+      // The settings page offers it, e.g. to re-pin a renewed certificate.
+      expect(await observed()).toBe('ab'.repeat(32));
+      const view = await svc.getInstance(admin, dto.id);
+      expect(view.ok && view.value.tls.observedFingerprintSha256).toBe('ab'.repeat(32));
+
+      fake.state.behaviour = 'ok';
+      await svc.probeExisting(admin, dto.id);
+      expect(await observed()).toBeNull();
+
+      fake.state.behaviour = 'tls_fail';
+      await svc.probeExisting(admin, dto.id);
+      await svc.setTls(admin, dto.id, {
+        mode: 'pinned',
+        fingerprintSha256: 'ab'.repeat(32),
+        reauthenticated: true,
+      });
+      expect(await observed()).toBeNull();
+    });
+
     it('probeExisting refuses deleted or unknown instances', async () => {
       const dto = await create();
       await svc.softDelete(admin, dto.id);

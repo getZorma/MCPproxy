@@ -79,7 +79,8 @@ Check that it works:
 ```sh
 curl -i http://localhost:3000/api/health/live
 curl -i http://localhost:3000/api/health/ready
-curl -i -X POST http://localhost:3000/mcp/example   # 401 without a bearer token
+curl -i -X POST -H 'Content-Type: application/json' -d '{}' \
+  http://localhost:3000/mcp/example                 # 401 without a bearer token
 ```
 
 To change the port, set it in `PUBLIC_BASE_URL` in `.env` and start with `pnpm --filter web exec next dev -p <port>`. The public URL, the port and the `Host` header must agree: the app refuses requests whose host does not match `PUBLIC_BASE_URL`.

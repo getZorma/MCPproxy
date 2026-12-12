@@ -40,6 +40,19 @@ export function formatFingerprint(input: string): string {
   return hex.match(/.{1,2}/g)?.join(':') ?? hex;
 }
 
+/**
+ * Whether to offer the certificate the last failed TLS check saw: always when the server is not
+ * pinned, and when it is pinned to a different certificate (the server's certificate was renewed).
+ */
+export function shouldOfferObservedFingerprint(
+  tls: { mode: TlsMode; fingerprintSha256: string | null },
+  observed: string | null,
+): boolean {
+  if (!observed) return false;
+  if (tls.mode !== 'pinned') return true;
+  return normalizeFingerprint(observed) !== normalizeFingerprint(tls.fingerprintSha256 ?? '');
+}
+
 export function looksLikePem(input: string): boolean {
   return /-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/.test(input);
 }

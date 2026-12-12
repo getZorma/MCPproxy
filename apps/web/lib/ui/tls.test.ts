@@ -5,6 +5,7 @@ import {
   insecureTlsWarning,
   isValidSha256Fingerprint,
   normalizeFingerprint,
+  shouldOfferObservedFingerprint,
   validateTls,
 } from './tls.ts';
 
@@ -52,5 +53,25 @@ describe('tls helpers', () => {
     expect(validateTls({ ...base, mode: 'pinned', fingerprintSha256: FP })).toEqual({});
     expect(validateTls({ ...base, mode: 'insecure' })).toHaveProperty('acknowledgedInsecure');
     expect(validateTls({ ...base, mode: 'insecure', acknowledgedInsecure: true })).toEqual({});
+  });
+
+  it('offers the observed certificate unless it is the one already pinned', () => {
+    const other = 'bb'.repeat(32);
+    expect(shouldOfferObservedFingerprint({ mode: 'system', fingerprintSha256: null }, FP)).toBe(
+      true,
+    );
+    expect(shouldOfferObservedFingerprint({ mode: 'system', fingerprintSha256: null }, null)).toBe(
+      false,
+    );
+    // The pinned certificate was renewed: the new one must be offered.
+    expect(shouldOfferObservedFingerprint({ mode: 'pinned', fingerprintSha256: FP }, other)).toBe(
+      true,
+    );
+    expect(
+      shouldOfferObservedFingerprint(
+        { mode: 'pinned', fingerprintSha256: formatFingerprint(FP) },
+        FP.toUpperCase(),
+      ),
+    ).toBe(false);
   });
 });

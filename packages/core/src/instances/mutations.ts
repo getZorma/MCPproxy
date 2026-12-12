@@ -378,7 +378,13 @@ export function createMutations(deps: InstanceServiceDeps) {
 
       await tx
         .update(instances)
-        .set({ ...next, lastTestAt: null, lastTestOk: null, lastTestError: null })
+        .set({
+          ...next,
+          lastTestAt: null,
+          lastTestOk: null,
+          lastTestError: null,
+          tlsObservedFingerprintSha256: null,
+        })
         .where(eq(instances.id, id));
       await bumpInstanceRevision(tx, id);
       await recordInstanceEvent(deps, tx, actor, 'instance.set_tls', row, { before, after });

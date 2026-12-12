@@ -90,6 +90,11 @@ export interface GatewayDeps {
 export interface Gateway {
   /** Serves one `/mcp/<slug>` request. Never throws. */
   handle(req: Request, slug: string): Promise<Response>;
-  /** Aborts in-flight exchanges and disposes cached connector clients. */
-  close(): Promise<void>;
+  /**
+   * Waits up to `drainMs` (default 0) for requests and tool calls in flight, each tool call until
+   * its audit row is written; then cancels the calls still running (audited as `cancelled`), gives
+   * them a moment to write their audit rows, aborts the remaining exchanges and disposes cached
+   * connector clients. Close the database pool only after this resolves.
+   */
+  close(options?: { drainMs?: number }): Promise<void>;
 }

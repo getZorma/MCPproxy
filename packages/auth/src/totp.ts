@@ -23,7 +23,8 @@ export interface TotpDeps {
   now?: Clock;
 }
 
-function totpAad(userId: UserId): string {
+/** AAD of a sealed TOTP seed: binds the ciphertext to its user. */
+export function totpSecretAad(userId: UserId): string {
   return `totp:${userId}`;
 }
 
@@ -84,7 +85,7 @@ async function loadSecret(
     .limit(1);
   const [row] = lock ? await query.for('update') : await query;
   if (!row) return null;
-  return secretBox.open({ keyId: row.keyId, ciphertext: row.ciphertext }, totpAad(userId));
+  return secretBox.open({ keyId: row.keyId, ciphertext: row.ciphertext }, totpSecretAad(userId));
 }
 
 export async function hasConfirmedTotp(db: Database, userId: UserId): Promise<boolean> {
@@ -115,7 +116,7 @@ export async function beginTotpEnrollment(
   deps: TotpDeps,
 ): Promise<Result<TotpEnrollment, 'already_enrolled'>> {
   const key = randomBytes(TOTP_SECRET_BYTES);
-  const sealed = await deps.secretBox.seal(key, totpAad(userId));
+  const sealed = await deps.secretBox.seal(key, totpSecretAad(userId));
   const now = (deps.now ?? systemClock)();
   const replaced = await db.transaction(async (tx) => {
     const [existing] = await tx

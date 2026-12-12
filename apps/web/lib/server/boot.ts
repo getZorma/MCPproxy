@@ -4,13 +4,14 @@
  * code, start the background jobs and install graceful shutdown.
  */
 import { flushTokenUsage } from '@zorma/auth';
-import { syncConnectorCatalogue } from '@zorma/core';
+import { checkMasterKey, syncConnectorCatalogue } from '@zorma/core';
 import { closePool } from '@zorma/db';
 import { registerJobs, type Jobs } from '@zorma/jobs';
 import { ConfigError, getConfig, getRuntime } from '@zorma/shared';
 import { closeGateway } from '../gateway';
 import { getServices, type Services } from './container';
 import { errorFields, jsonLogger } from './logger';
+import { createShutdown } from './shutdown';
 
 declare module '@zorma/shared' {
   interface ZormaRuntime {
@@ -51,10 +52,11 @@ export async function boot(): Promise<void> {
 /** Database-dependent start-up; retried until the database answers (readiness stays 503 meanwhile). */
 async function startWithDatabase(services: Services): Promise<void> {
   try {
+    await refuseWrongMasterKey(services);
     const synced = await syncConnectorCatalogue(services.db, services.connectors.list());
     log.info('connector catalogue synced', { ...synced });
     await announceSetupCode(services);
-    installShutdown(startJobs(services));
+    installShutdown(services, startJobs(services));
   } catch (error) {
     log.error('database not ready at start-up; retrying', {
       ...errorFields(error),
@@ -62,6 +64,24 @@ async function startWithDatabase(services: Services): Promise<void> {
     });
     setTimeout(() => void startWithDatabase(services), DB_RETRY_MS).unref();
   }
+}
+
+/**
+ * A different key file than the one the data was sealed with would otherwise let the app start
+ * normally while every sign-in fails and every upstream call reports the instance unavailable,
+ * and anything saved from then on would be sealed with the wrong key. Stop instead.
+ */
+async function refuseWrongMasterKey(services: Services): Promise<void> {
+  const check = await checkMasterKey(services.db, services.secretBox);
+  if (check.ok) return;
+  console.error(
+    [
+      'Start-up refused: MASTER_KEY_FILE does not contain the key the stored secrets were encrypted with.',
+      `The database holds values sealed with key ${check.storedKeyId} (table ${check.table}); the loaded key cannot open them.`,
+      'Start with the original master key (restore it from your key backup). Nothing was changed.',
+    ].join('\n'),
+  );
+  process.exit(1);
 }
 
 /** While no admin exists, issues a fresh setup code and prints it once, prominently. */
@@ -106,32 +126,16 @@ function startJobs(services: Services): Jobs {
   });
 }
 
-/**
- * Graceful shutdown. Next.js's own handler stops accepting connections, drains requests and exits
- * the process; in parallel this flushes token usage first (cheap, the part worth keeping), stops
- * the jobs (which flushes once more), closes the gateway (aborts open MCP exchanges, disposes
- * connector clients) and finally the pool.
- */
-function installShutdown(jobs: Jobs): void {
-  let done: Promise<void> | undefined;
-  const shutdown = (signal: string) => {
-    done ??= (async () => {
-      log.info('shutting down', { signal });
-      const step = async (name: string, fn: () => Promise<unknown>) => {
-        try {
-          await fn();
-        } catch (error) {
-          log.error(`shutdown step failed: ${name}`, errorFields(error));
-        }
-      };
-      const services = await getServices();
-      await step('flush token usage', () => flushTokenUsage(services.db));
-      await step('stop jobs', () => jobs.stop());
-      await step('close gateway', () => closeGateway());
-      await step('close pool', () => closePool());
-      log.info('shutdown complete');
-    })();
-  };
-  process.once('SIGTERM', () => shutdown('SIGTERM'));
-  process.once('SIGINT', () => shutdown('SIGINT'));
+/** Installs graceful shutdown (see `shutdown.ts` for the order and why). */
+function installShutdown(services: Services, jobs: Jobs): void {
+  const shutdown = createShutdown({
+    flushTokenUsage: (options) => flushTokenUsage(services.db, options),
+    stopJobs: () => jobs.stop(),
+    closeGateway: (options) => closeGateway(options),
+    closePool: () => closePool(),
+    log,
+    errorFields,
+  });
+  process.once('SIGTERM', () => void shutdown('SIGTERM'));
+  process.once('SIGINT', () => void shutdown('SIGINT'));
 }
