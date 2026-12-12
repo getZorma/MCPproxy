@@ -42,7 +42,7 @@ The gateway is empty at first. The first administrator is created with a one-tim
    ========================================================================
    ```
 
-2. Open `/setup` on your gateway address and enter the code, a username and a password.
+2. Open `/setup` on your gateway address and enter the code, a username (3 to 64 letters, digits, dots, dashes or underscores, starting with a letter or digit, the same rule as for every other account) and a password.
    - The code is valid for 30 minutes. Five wrong attempts invalidate it. In both cases restart the server to get a new code.
    - The password needs at least 12 characters, must not be a very common password and must not contain your username.
 3. You are taken to the authenticator setup. Scan the QR code with a TOTP app, enter the six-digit code, and **save the 10 recovery codes**. They are shown once. Two-factor authentication is mandatory for every account and cannot be turned off.

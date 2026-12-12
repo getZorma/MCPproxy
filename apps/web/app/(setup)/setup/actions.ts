@@ -1,6 +1,7 @@
 'use server';
 
 import { redirect } from 'next/navigation';
+import { USERNAME_RULE_TEXT } from '@zorma/shared';
 import { completeSetup } from '@/lib/server/auth-flows';
 import { rateLimitMessage, type AuthFormState } from '@/lib/ui/auth-form';
 
@@ -41,12 +42,7 @@ export async function setupAction(
     case 'invalid_code':
       return { fieldErrors: { setupCode: 'This setup code is not correct.' } };
     case 'invalid_username':
-      return {
-        fieldErrors: {
-          username:
-            'Use 3–64 letters, digits, dots, dashes or underscores, starting with a letter or digit.',
-        },
-      };
+      return { fieldErrors: { username: USERNAME_RULE_TEXT } };
     case 'username_taken':
       return { fieldErrors: { username: 'This username is already taken.' } };
     case 'weak_password':

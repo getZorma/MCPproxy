@@ -14,6 +14,25 @@ export const TLS_MODES = ['system', 'custom_ca', 'pinned', 'insecure'] as const;
 export const tlsModeSchema = z.enum(TLS_MODES);
 export type TlsMode = z.infer<typeof tlsModeSchema>;
 
+/** Longest username (`users.username` is `VARCHAR(64)`). */
+export const USERNAME_MAX_LENGTH = 64;
+/**
+ * The one username rule, for the first-run setup and every account created afterwards: 3 to 64
+ * ASCII letters, digits, dots, dashes or underscores, starting with a letter or digit. Usernames
+ * are compared case-insensitively by the database.
+ */
+export const USERNAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/;
+/** The rule in words, for error messages and form hints. */
+export const USERNAME_RULE_TEXT =
+  'Use 3–64 letters, digits, dots, dashes or underscores, starting with a letter or digit.';
+/** Trims and checks a new username against {@link USERNAME_PATTERN}. */
+export const usernameSchema = z.string().trim().regex(USERNAME_PATTERN, USERNAME_RULE_TEXT);
+
+/** True if `value` (already trimmed) is a valid new username. */
+export function isValidUsername(value: string): boolean {
+  return USERNAME_PATTERN.test(value);
+}
+
 export const USER_ROLES = ['admin', 'user'] as const;
 export type UserRole = (typeof USER_ROLES)[number];
 

@@ -10,7 +10,14 @@ import {
   type Database,
 } from '@zorma/db';
 import { createTestDatabase, hasTestDatabase, type TestDatabase } from '@zorma/db/testing';
-import { newId, type ApiTokenId, type GrantId, type InstanceId, type UserId } from '@zorma/shared';
+import {
+  newId,
+  USERNAME_RULE_TEXT,
+  type ApiTokenId,
+  type GrantId,
+  type InstanceId,
+  type UserId,
+} from '@zorma/shared';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { systemActor } from '../actor.ts';
@@ -159,7 +166,10 @@ describe.skipIf(!hasTestDatabase())('user service (MySQL)', () => {
       ).toMatchObject({ ok: false, error: { code: 'conflict' } });
       expect(
         await svc.createUser(actor, { username: 'a b', role: 'user', kind: 'human' }),
-      ).toMatchObject({ ok: false, error: { code: 'validation_failed' } });
+      ).toMatchObject({
+        ok: false,
+        error: { code: 'validation_failed', message: USERNAME_RULE_TEXT },
+      });
       expect(
         await svc.createUser(actor, {
           username: 'carol',

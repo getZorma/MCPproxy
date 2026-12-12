@@ -15,6 +15,8 @@ import {
   ErrorCode,
   Result,
   newId,
+  USERNAME_MAX_LENGTH,
+  usernameSchema,
   uuidSchema,
   type InviteId,
   type UserId,
@@ -68,13 +70,6 @@ export interface AcceptInviteMeta {
   ip?: string | null;
 }
 
-const usernameSchema = z
-  .string()
-  .trim()
-  .regex(
-    /^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/,
-    'Use 3-64 letters, digits, dots, dashes or underscores',
-  );
 const emailSchema = z.email().max(320);
 
 type Queryable = Database | DbTransaction;
@@ -617,15 +612,17 @@ export function createUserService(deps: UserServiceDeps) {
       }
       const refused = () =>
         fail(ErrorCode.NotFound, 'No active administrator account with this username');
-      const name = usernameSchema.safeParse(username);
-      if (!name.success) return refused();
+      // Looked up, not validated: an administrator created before the shared username rule may
+      // have a name that would not be accepted today.
+      const name = typeof username === 'string' ? username.trim() : '';
+      if (name.length === 0 || name.length > USERNAME_MAX_LENGTH) return refused();
 
       return transact(db, async (tx) => {
         const [user] = await tx
           .select({ user: users, totpConfirmedAt: userTotp.confirmedAt })
           .from(users)
           .leftJoin(userTotp, eq(userTotp.userId, users.id))
-          .where(eq(users.username, name.data))
+          .where(eq(users.username, name))
           .for('update');
         if (
           !user ||
