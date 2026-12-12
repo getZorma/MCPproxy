@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { Readable } from 'node:stream';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -34,13 +35,13 @@ test.describe('MCP over HTTP against the production build', () => {
   let services: Services;
   let token: string;
   let instanceId: InstanceId;
-  // Chosen per beforeAll run: with parallel workers a describe's hooks can run more than once in
-  // the same process, and slugs are never reused.
-  let slug: string;
+  // Set per worker in beforeAll: with fullyParallel every worker runs beforeAll and creates its
+  // own server, and slugs are never reused.
+  let slug = '';
 
   test.beforeAll(async () => {
-    slug = `pve-e2e-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     fake = await startFakePve();
+    slug = `pve-e2e-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
     const url = testDatabaseUrl(process.env.ZORMA_E2E_DATABASE!);
     pool = createPool(url, { connectionLimit: 2 });
     const db = createDb(pool);
@@ -70,7 +71,7 @@ test.describe('MCP over HTTP against the production build', () => {
       ip: null,
       requestId: 'e2e-seed',
     };
-    const username = `mcp-${Date.now().toString(36)}`;
+    const username = `mcp-${slug.slice('pve-e2e-'.length)}`;
     const { user } = value(
       await services.users.createUser(admin, { username, role: 'user', kind: 'service' }),
     );
@@ -118,7 +119,9 @@ test.describe('MCP over HTTP against the production build', () => {
     return new Promise<Response>((resolve, reject) => {
       const outgoing = httpRequest(
         `${DIRECT}${target.pathname}${target.search}`,
-        { method: req.method, headers, signal: req.signal },
+        // A connection per request: a kept-alive socket the server has already closed answers
+        // "socket hang up" on reuse.
+        { method: req.method, headers, signal: req.signal, agent: false },
         (res) => {
           const responseHeaders = new Headers();
           for (const [name, value] of Object.entries(res.headers)) {

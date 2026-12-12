@@ -40,6 +40,10 @@ import { cn } from '../ui/cn';
 export interface GrantSubmit {
   subject: Pick<GrantSubject, 'kind' | 'id'>;
   scope: GrantScope;
+  /** Last day of the grant, `YYYY-MM-DD` (UTC); `null` for no expiry. */
+  expiresOn: string | null;
+  /** What the user typed to confirm destructive tools; only set when that step was shown. */
+  confirmSlug?: string;
 }
 
 export interface GrantDrawerProps {
@@ -52,6 +56,10 @@ export interface GrantDrawerProps {
   tools: GrantTool[];
   /** The grant being edited. Omit for a new grant. */
   initial?: GrantDraft;
+  /** Subject preselected in a new grant (it stays changeable). */
+  defaultSubject?: GrantSubject | null;
+  /** The signed-in user; granting to this user shows the self-grant note. */
+  selfUserId?: string;
   /** Counts what the draft would grant and how many users it reaches. */
   preview: GrantPreviewFn;
   onSubmit: (grant: GrantSubmit) => Promise<ActionResult<unknown>>;
@@ -85,9 +93,13 @@ const SCOPE_KINDS = [
   {
     id: 'risk',
     label: 'Up to risk level',
-    hint: 'All tools up to the chosen level, including future ones.',
+    hint: 'Every tool up to the chosen level. Includes tools added later.',
   },
-  { id: 'tools', label: 'Custom tools', hint: 'Only the tools you tick.' },
+  {
+    id: 'tools',
+    label: 'Custom tools',
+    hint: 'A fixed list of tools, stored as one grant per tool. Tools added later are not included.',
+  },
 ] as const;
 
 function GrantForm({
@@ -96,18 +108,26 @@ function GrantForm({
   subjects,
   tools,
   initial,
+  defaultSubject,
+  selfUserId,
   preview,
   onSubmit,
   onClose,
 }: GrantFormProps) {
-  const [subject, setSubject] = useState<GrantSubject | null>(initial?.subject ?? null);
+  const [subject, setSubject] = useState<GrantSubject | null>(
+    initial?.subject ?? defaultSubject ?? null,
+  );
   const [scope, setScope] = useState<GrantScope>(initial?.scope ?? { kind: 'risk', risk: 'read' });
+  const [expiresOn, setExpiresOn] = useState(initial?.expiresOn ?? '');
   const [filter, setFilter] = useState('');
   const [typed, setTyped] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const today = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
-  const needsConfirm = addsDestructive(tools, initial?.scope ?? null, scope);
+  // Changing the shape of a grant writes a new grant, which is confirmed like a fresh one.
+  const baseline = initial && initial.scope.kind === scope.kind ? initial.scope : null;
+  const needsConfirm = addsDestructive(tools, baseline, scope);
   const confirmed = !needsConfirm || typed === serverSlug;
   const canSave = subject !== null && !isScopeEmpty(scope) && confirmed && !pending;
 
@@ -116,7 +136,12 @@ function GrantForm({
     setPending(true);
     setError(null);
     try {
-      const result = await onSubmit({ subject: { kind: subject.kind, id: subject.id }, scope });
+      const result = await onSubmit({
+        subject: { kind: subject.kind, id: subject.id },
+        scope,
+        expiresOn: expiresOn || null,
+        ...(needsConfirm && { confirmSlug: typed }),
+      });
       if (!result.ok) {
         setError(result.message);
         return;
@@ -198,6 +223,32 @@ function GrantForm({
               onFilter={setFilter}
               onChange={(names) => setScope({ kind: 'tools', tools: names })}
             />
+          ) : null}
+
+          <TextField
+            type="date"
+            value={expiresOn}
+            onChange={setExpiresOn}
+            aria-describedby="grant-expiry-hint"
+          >
+            <Label>Expires (optional)</Label>
+            <Input min={today} />
+            <Description id="grant-expiry-hint">
+              Last day the grant works, in UTC. Leave empty for no expiry.
+            </Description>
+          </TextField>
+
+          {subject?.kind === 'user' && subject.id === selfUserId ? (
+            <Alert status="warning">
+              <Alert.Indicator />
+              <Alert.Content>
+                <Alert.Title>You are granting access to yourself</Alert.Title>
+                <Alert.Description>
+                  A self-grant is explicit and written to the audit log. The admin role itself never
+                  gives MCP access.
+                </Alert.Description>
+              </Alert.Content>
+            </Alert>
           ) : null}
 
           {needsConfirm ? (
@@ -424,6 +475,7 @@ function PreviewLine({
   const [state, setState] = useState<PreviewState | null>(null);
 
   useEffect(() => {
+    if (!subject) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       preview({ subject: subject ? { kind: subject.kind, id: subject.id } : null, scope })
@@ -444,7 +496,8 @@ function PreviewLine({
 
   const current = state?.key === key ? state : null;
   let text: string;
-  if (!current) text = 'Calculating…';
+  if (!subject) text = 'Choose a user or group to see what this grant allows.';
+  else if (!current) text = 'Calculating…';
   else if (!current.preview) text = 'Could not calculate the effect of this grant.';
   else text = formatPreview(current.preview);
 
