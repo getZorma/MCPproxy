@@ -107,7 +107,7 @@ export default async function ServersPage({
   ];
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-5 p-4 sm:p-6">
+    <div className="space-y-5">
       <PageHeader
         title="MCP servers"
         description="Each server connects one system and is served at its own endpoint."

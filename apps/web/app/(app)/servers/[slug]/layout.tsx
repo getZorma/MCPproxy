@@ -25,7 +25,7 @@ export default async function ServerLayout({
   const level = (await loadOwnAccess()).get(server.id) ?? 'none';
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-4 p-4 sm:p-6">
+    <div className="space-y-4">
       <PageHeader
         title={server.displayName}
         eyebrow={

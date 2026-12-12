@@ -28,7 +28,7 @@ export default async function ServerCreatedPage({
   const base = `/servers/${server.slug}`;
 
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-6 p-4 sm:p-6">
+    <div className="mx-auto w-full max-w-3xl space-y-6">
       <PageHeader
         title="Server created"
         badge={<TlsBadge mode={server.tls.mode} />}
