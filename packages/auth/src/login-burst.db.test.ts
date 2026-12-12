@@ -5,7 +5,7 @@
  */
 import type * as TotpModule from './totp.ts';
 import type * as PasswordModule from './password.ts';
-import { users } from '@zorma/db';
+import { createDb, users } from '@zorma/db';
 import { createTestDatabase, hasTestDatabase, type TestDatabase } from '@zorma/db/testing';
 import type { UserId } from '@zorma/shared';
 import { eq } from 'drizzle-orm';
@@ -296,3 +296,77 @@ describe.skipIf(!hasTestDatabase())('parallel bursts take every limit first (MyS
     ).toEqual({ ok: false, error: { kind: 'setup_unavailable' } });
   });
 });
+
+describe.skipIf(!hasTestDatabase())(
+  'a failed password step looks the same for every account (MySQL)',
+  () => {
+    let t: TestDatabase;
+    const clock = testClock();
+    const secretBox = testSecretBox();
+    /** Statements sent to MySQL (pool queries and connections taken for transactions). */
+    let statements = 0;
+
+    beforeAll(async () => {
+      t = await createTestDatabase();
+    });
+    afterAll(async () => {
+      await t?.drop();
+    });
+
+    /** A Drizzle instance on the test pool that counts every statement and checkout. */
+    function countingDb() {
+      const counted = new Proxy(t.pool, {
+        get(target, property) {
+          const value = Reflect.get(target, property, target) as unknown;
+          if (
+            typeof value === 'function' &&
+            (property === 'query' || property === 'execute' || property === 'getConnection')
+          ) {
+            return (...args: unknown[]) => {
+              statements++;
+              return (value as (...a: unknown[]) => unknown).apply(target, args);
+            };
+          }
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      return createDb(counted);
+    }
+
+    it('unknown, wrong, throttled, disabled and service accounts cost the same statements', async () => {
+      const passwordHash = await hashPassword(PASSWORD);
+      await createUser(t.db, { username: 'timing-known', passwordHash });
+      await createUser(t.db, { username: 'timing-throttled', passwordHash });
+      await createUser(t.db, { username: 'timing-disabled', passwordHash, status: 'disabled' });
+      await createUser(t.db, { username: 'timing-service', kind: 'service' });
+      const login = createLoginService({
+        db: countingDb(),
+        secretBox,
+        now: clock.now,
+        authFailures: createAuthFailureLimiter(
+          createDbRateLimiter(countingDb(), { now: clock.now }),
+        ),
+      });
+      // Put one account inside its throttle.
+      await login.beginLogin('timing-throttled', 'wrong-password!', '192.0.2.9');
+
+      const cost = async (username: string, options: { wait?: boolean } = {}) => {
+        if (options.wait ?? true) clock.advance(10 * SECOND);
+        statements = 0;
+        const result = await login.beginLogin(username, 'wrong-password!', '192.0.2.10');
+        expect(result).toEqual({ status: 'failure' });
+        return statements;
+      };
+      const known = await cost('timing-known');
+      // A wrong attempt puts the account inside its throttle; the next one is refused unchecked.
+      await cost('timing-throttled');
+      const throttled = await cost('timing-throttled', { wait: false });
+      expect({
+        unknown: await cost('timing-nobody'),
+        throttled,
+        disabled: await cost('timing-disabled'),
+        service: await cost('timing-service'),
+      }).toEqual({ unknown: known, throttled: known, disabled: known, service: known });
+    });
+  },
+);

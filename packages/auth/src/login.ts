@@ -168,6 +168,9 @@ interface IpSlot {
 
 const NO_IP_LIMIT: IpSlot = { refund: async () => undefined };
 
+/** A user id that never exists (UUIDv7 ids are never all zero): target of the dummy statements. */
+const NO_USER = '00000000-0000-0000-0000-000000000000' as UserId;
+
 /**
  * The account's next attempt, taken by {@link createLoginService}'s `claimAccount`: the values it
  * wrote, so that later updates only apply while no other attempt has taken the account since.
@@ -257,18 +260,33 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
 
   /**
    * The claimed attempt failed. It is already counted; above the hourly per-account ceiling the
-   * throttle is raised to its maximum.
+   * throttle is raised to its maximum. Without a claim (unknown, disabled, service or throttled
+   * account) the same statements run against nothing, so the response time does not tell these
+   * cases apart from a wrong password for an existing account.
    */
-  async function claimFailed(claim: AccountClaim): Promise<void> {
+  async function attemptFailed(claim: AccountClaim | null): Promise<void> {
+    const target = claim ?? {
+      userId: NO_USER,
+      failedLogins: 1,
+      lockedUntil: addMs(clock(), loginBackoffMs(1)),
+    };
     const hourly = await accountFailures.hit(
-      `login-fail:user:${claim.userId}`,
+      claim ? `login-fail:user:${claim.userId}` : 'login-fail:user:none',
       ACCOUNT_FAILURE_WINDOW,
     );
-    if (hourly.allowed) return;
     await db
       .update(users)
-      .set({ lockedUntil: addMs(clock(), LOGIN_BACKOFF_MAX_MS) })
-      .where(stillClaimed(claim));
+      .set({
+        lockedUntil:
+          claim && !hourly.allowed ? addMs(clock(), LOGIN_BACKOFF_MAX_MS) : target.lockedUntil,
+      })
+      .where(stillClaimed(target));
+  }
+
+  /** The statement of {@link claimAccount} for an account that cannot be claimed: matches no row. */
+  async function dummyClaim(): Promise<null> {
+    await claimAccount({ id: NO_USER, failedLogins: 0, lockedUntil: null });
+    return null;
   }
 
   /**
@@ -326,7 +344,7 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
     taken: { claim: AccountClaim; attempt: number },
     sessionToken: string,
   ): Promise<void> {
-    await claimFailed(taken.claim);
+    await attemptFailed(taken.claim);
     await endSessionIfAttemptsExhausted(db, sessionToken, taken.attempt);
   }
 
@@ -360,12 +378,13 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
       const user =
         name.length > 0 && name.length <= 64 ? await loadUser({ username: name }) : undefined;
       const eligible = user !== undefined && user.kind === 'human' && user.status === 'active';
-      const claim = eligible ? await claimAccount(user) : null;
+      // The claim statement runs for every account, matching nothing when it is not eligible.
+      const claim = eligible ? await claimAccount(user) : await dummyClaim();
       // Exactly one Argon2 verification, a dummy one without a claim.
       const result = await verifyPassword(claim ? user!.passwordHash : null, password);
 
       if (!claim || !result.ok) {
-        if (claim) await claimFailed(claim);
+        await attemptFailed(claim);
         return { status: 'failure' };
       }
       // The password step alone does not reset the counter; only a completed login does.
@@ -451,6 +470,7 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
       const factor = taken && pw.ok ? await verifySecondFactor(user!.id, code) : { ok: false };
       if (!taken || !pw.ok || !factor.ok) {
         if (taken) await sessionAttemptFailed(taken, sessionToken);
+        else await attemptFailed(null);
         return { status: 'failure' };
       }
       await markSessionReauthenticated(db, sessionToken, { now: clock });

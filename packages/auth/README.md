@@ -61,7 +61,9 @@ already a transaction. Every time-dependent function accepts a `now` clock for t
   per hour (`rate_counters` bucket `login-fail:user:<id>`); above the ceiling every failure gets
   the full 8 s throttle instead of a lock. The counter resets after a completed login. Every
   failure returns the same `{ status: 'failure' }`, and every password step runs exactly one
-  Argon2 verification. Reasoning in `login.ts`.
+  Argon2 verification and, when it fails, the same database statements whether the account
+  exists or not (for unknown, disabled, service and throttled accounts the claim and failure
+  statements run against no row). Reasoning in `login.ts`.
 - **Count before checking.** Every limit is taken atomically before a password, TOTP code,
   recovery code or setup code is checked, so a parallel burst gets no more checks than the limits
   allow: the per-IP slot with one `INSERT … ON DUPLICATE KEY UPDATE` that reports its own count
