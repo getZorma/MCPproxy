@@ -1,6 +1,6 @@
 'use client';
 
-import { Button, FieldError, Input, InputOTP, Label, Modal, TextField } from '@heroui/react';
+import { Button, FieldError, Input, Label, Modal, TextField } from '@heroui/react';
 import { useState } from 'react';
 import type { ActionResult } from '@/lib/actions/action';
 import { reauthAction } from '@/lib/server/actions';
@@ -62,14 +62,15 @@ export function ReauthDialog({
   async function submit() {
     const local: Record<string, string> = {};
     if (!password) local.password = 'Enter your password.';
-    if (!/^\d{6}$/.test(code)) local.code = 'Enter the 6-digit code from your authenticator app.';
+    if (!/^\d{6}$/.test(code.replace(/\s/g, '')))
+      local.code = 'Enter the 6-digit code from your authenticator app.';
     setFieldErrors(local);
     if (Object.keys(local).length > 0) return;
 
     setPending(true);
     setError(null);
     try {
-      const result = await verify({ password, code });
+      const result = await verify({ password, code: code.replace(/\s/g, '') });
       if (!result.ok) {
         setFieldErrors(result.fieldErrors ?? {});
         setError(result.message);
@@ -118,35 +119,17 @@ export function ReauthDialog({
                   <Input />
                   <FieldError>{fieldErrors.password}</FieldError>
                 </TextField>
-                <div className="space-y-1.5">
-                  <Label id="reauth-code-label">Authentication code</Label>
-                  <InputOTP
-                    maxLength={6}
-                    value={code}
-                    onChange={setCode}
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    pattern="[0-9]*"
-                    aria-labelledby="reauth-code-label"
-                  >
-                    <InputOTP.Group>
-                      {[0, 1, 2].map((i) => (
-                        <InputOTP.Slot key={i} index={i} />
-                      ))}
-                    </InputOTP.Group>
-                    <InputOTP.Separator />
-                    <InputOTP.Group>
-                      {[3, 4, 5].map((i) => (
-                        <InputOTP.Slot key={i} index={i} />
-                      ))}
-                    </InputOTP.Group>
-                  </InputOTP>
-                  {fieldErrors.code ? (
-                    <p role="alert" className="text-xs text-danger">
-                      {fieldErrors.code}
-                    </p>
-                  ) : null}
-                </div>
+                <TextField
+                  value={code}
+                  onChange={setCode}
+                  autoComplete="one-time-code"
+                  isInvalid={Boolean(fieldErrors.code)}
+                  isRequired
+                >
+                  <Label>Authentication code</Label>
+                  <Input inputMode="numeric" maxLength={7} placeholder="123456" />
+                  <FieldError>{fieldErrors.code}</FieldError>
+                </TextField>
                 {error ? (
                   <p role="alert" className="text-sm text-danger">
                     {error}
