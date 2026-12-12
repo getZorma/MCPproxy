@@ -39,9 +39,6 @@ async function watch(target: Page) {
   target.on('console', (message) => {
     // The 404 of a page that does not exist is the expected answer in a test.
     if (message.text().includes('status of 404')) return;
-    // Landing pages that other changes add (the server lists) show the framework's plain 404
-    // page for now, whose inline styles are not ours to fix.
-    if (['/servers', '/me/servers'].includes(new URL(target.url()).pathname)) return;
     if (message.type() === 'error' || message.type() === 'warning') {
       problems.push(`${target.url()} console.${message.type()}: ${message.text().slice(0, 160)}`);
     }
