@@ -33,6 +33,8 @@ async function freePort(): Promise<number> {
 
 export interface HttpsApp {
   origin: string;
+  /** Connection URL of the run's database, for seeding through the services. */
+  databaseUrl: string;
   /** The one-time code the server printed at start (empty when no setup is required). */
   setupCode: string;
   stop(): Promise<void>;
@@ -101,6 +103,7 @@ export async function startHttpsApp(): Promise<HttpsApp> {
 
   return {
     origin,
+    databaseUrl,
     setupCode,
     async stop() {
       front.closeAllConnections();

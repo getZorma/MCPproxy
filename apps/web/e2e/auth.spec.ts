@@ -1,4 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
+import { createSecretBox, loadMasterKey } from '@zorma/auth';
+import { createDb, createPool, users } from '@zorma/db';
+import { parseConfig, type UserId } from '@zorma/shared';
+import { eq } from 'drizzle-orm';
+import { createServices, type UserActor } from '../lib/server/services';
 import { startHttpsApp, type HttpsApp } from './https-app';
 import { stepAt, totpCode } from './totp';
 
@@ -22,29 +27,34 @@ let recoveryCodes: string[] = [];
 let lastUsedStep = 0;
 const problems: string[] = [];
 
-test.beforeAll(async ({ browser }) => {
-  test.setTimeout(120_000);
-  app = await startHttpsApp();
-  const context = await browser.newContext({ baseURL: app.origin, ignoreHTTPSErrors: true });
-  page = await context.newPage();
-  await page.addInitScript(() => {
+/** Collects console errors and CSP violations of a page into `problems`. */
+async function watch(target: Page) {
+  await target.addInitScript(() => {
     document.addEventListener('securitypolicyviolation', (event) => {
       console.error(
         `CSP ${event.violatedDirective} ${event.sourceFile}:${event.lineNumber} sample=${event.sample}`,
       );
     });
   });
-  page.on('console', (message) => {
+  target.on('console', (message) => {
     // The 404 of a page that does not exist is the expected answer in a test.
     if (message.text().includes('status of 404')) return;
-    // Administrators land on the server list, which another change adds; until then that URL
-    // shows the framework's plain 404 page, whose inline styles are not ours to fix.
-    if (new URL(page.url()).pathname === '/servers') return;
+    // Landing pages that other changes add (the server lists) show the framework's plain 404
+    // page for now, whose inline styles are not ours to fix.
+    if (['/servers', '/me/servers'].includes(new URL(target.url()).pathname)) return;
     if (message.type() === 'error' || message.type() === 'warning') {
-      problems.push(`${page.url()} console.${message.type()}: ${message.text().slice(0, 160)}`);
+      problems.push(`${target.url()} console.${message.type()}: ${message.text().slice(0, 160)}`);
     }
   });
-  page.on('pageerror', (error) => problems.push(`pageerror: ${error.message}`));
+  target.on('pageerror', (error) => problems.push(`pageerror: ${error.message}`));
+}
+
+test.beforeAll(async ({ browser }) => {
+  test.setTimeout(120_000);
+  app = await startHttpsApp();
+  const context = await browser.newContext({ baseURL: app.origin, ignoreHTTPSErrors: true });
+  page = await context.newPage();
+  await watch(page);
 });
 
 test.afterAll(async () => {
@@ -55,11 +65,14 @@ test.afterAll(async () => {
  * The next code the server has not seen yet (each step is accepted once). It is only valid from
  * one step before its own, so a code for a later step may need a short wait.
  */
-async function nextTotp(): Promise<{ code: string; step: number }> {
-  const step = Math.max(stepAt(Date.now()), lastUsedStep + 1);
+async function nextTotp(
+  key = secret,
+  lastUsed = lastUsedStep,
+): Promise<{ code: string; step: number }> {
+  const step = Math.max(stepAt(Date.now()), lastUsed + 1);
   const waitMs = (step - 1) * 30_000 - Date.now() + 500;
   if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
-  return { code: totpCode(secret, step), step };
+  return { code: totpCode(key, step), step };
 }
 
 async function signInPassword(password = PASSWORD) {
@@ -253,6 +266,113 @@ test('the password can be changed, and the new one signs in', async () => {
 test('an unknown invitation link says so', async () => {
   await page.goto('/invite/not-a-real-token');
   await expect(page.getByRole('heading', { name: 'Invitation not valid' })).toBeVisible();
+});
+
+test('an invited user sets a password, enrolls, and regenerates recovery codes', async ({
+  browser,
+}) => {
+  // The invitation is created through the services, as the users page will do.
+  const url = app.databaseUrl;
+  const pool = createPool(url, { connectionLimit: 2 });
+  let invitePath: string;
+  try {
+    const db = createDb(pool);
+    const services = createServices({
+      config: parseConfig({
+        DATABASE_URL: url,
+        PUBLIC_BASE_URL: app.origin,
+        MASTER_KEY_FILE: process.env.ZORMA_E2E_MASTER_KEY_FILE!,
+      }),
+      db,
+      pool,
+      secretBox: createSecretBox({
+        current: await loadMasterKey(process.env.ZORMA_E2E_MASTER_KEY_FILE!),
+      }),
+    });
+    const [row] = await db.select({ id: users.id }).from(users).where(eq(users.username, USERNAME));
+    const admin: UserActor = {
+      kind: 'user',
+      userId: row!.id as UserId,
+      username: USERNAME,
+      role: 'admin',
+      ip: null,
+      requestId: 'e2e-seed',
+    };
+    const created = await services.users.createUser(admin, {
+      username: 'carol-e2e',
+      role: 'user',
+      kind: 'human',
+    });
+    if (!created.ok || !created.value.invite) throw new Error('could not create the invitation');
+    invitePath = `/invite/${created.value.invite.token}`;
+  } finally {
+    await pool.end();
+  }
+
+  const context = await browser.newContext({ baseURL: app.origin, ignoreHTTPSErrors: true });
+  const carol = await context.newPage();
+  await watch(carol);
+  const password = 'sunny harbor lantern 5150';
+
+  await carol.goto(invitePath);
+  await expect(carol.getByText('carol-e2e')).toBeVisible();
+  await carol.getByLabel('Password', { exact: true }).fill(password);
+  await carol.getByLabel('Repeat password').fill(`${password}!`);
+  await carol.getByRole('button', { name: 'Set password and continue' }).click();
+  await expect(carol.getByText('The passwords do not match.')).toBeVisible();
+  // A rejected submission clears the password fields.
+  await carol.getByLabel('Password', { exact: true }).fill(password);
+  await carol.getByLabel('Repeat password').fill(password);
+  await carol.getByRole('button', { name: 'Set password and continue' }).click();
+
+  // Straight on to the authenticator step, signed in as far as the password goes.
+  await expect(carol).toHaveURL(/\/login\/enroll$/);
+  const carolSecret = (
+    (await carol.getByLabel('Setup key', { exact: true }).textContent()) ?? ''
+  ).trim();
+  const enrolled = await nextTotp(carolSecret, 0);
+  await carol.getByLabel('Authentication code').fill(enrolled.code);
+  await carol.getByRole('button', { name: 'Confirm and continue' }).click();
+  await expect(carol.getByRole('list', { name: 'Recovery codes' })).toBeVisible();
+  const firstCodes = await carol
+    .getByRole('list', { name: 'Recovery codes' })
+    .getByRole('listitem')
+    .allTextContents();
+  expect(firstCodes).toHaveLength(10);
+  await carol.getByRole('button', { name: 'I saved them' }).click();
+  await expect(carol).toHaveURL(/\/me\/servers$/); // everyone but administrators
+
+  // The link works once.
+  await carol.goto(invitePath);
+  await expect(carol.getByRole('heading', { name: 'Invitation not valid' })).toBeVisible();
+
+  // Regenerating needs a fresh password + code, then shows new codes once.
+  await carol.goto('/me/security');
+  await expect(carol.getByText('10 of 10 recovery codes left')).toBeVisible();
+  await carol.getByRole('button', { name: /Regenerate codes/ }).click();
+  await carol.getByRole('button', { name: 'Generate new codes' }).click();
+  const dialog = carol.getByRole('dialog', { name: /Confirm it/ });
+  await expect(dialog).toBeVisible();
+  const again = await nextTotp(carolSecret, enrolled.step);
+  await dialog.getByLabel('Password').fill(password);
+  await dialog.getByRole('textbox', { name: 'Authentication code' }).fill(again.code);
+  await dialog.getByRole('button', { name: 'Confirm' }).click();
+  await expect(carol.getByRole('list', { name: 'Recovery codes' })).toBeVisible();
+  const newCodes = await carol
+    .getByRole('list', { name: 'Recovery codes' })
+    .getByRole('listitem')
+    .allTextContents();
+  expect(newCodes).toHaveLength(10);
+  expect(newCodes.filter((code) => firstCodes.includes(code))).toEqual([]);
+  await carol.getByRole('button', { name: 'I saved them' }).click();
+  await expect(carol.getByText('10 of 10 recovery codes left')).toBeVisible();
+
+  // Sessions: this one is listed and cannot be signed out from its own list.
+  await expect(carol.getByText('This session')).toBeVisible();
+  await carol.getByRole('button', { name: /Sign out everywhere/ }).click();
+  await carol.getByRole('button', { name: 'Sign out everywhere' }).last().click();
+  await expect(carol).toHaveURL(/\/login$/);
+  await context.close();
 });
 
 test('no page logged a console error or a CSP violation', () => {
