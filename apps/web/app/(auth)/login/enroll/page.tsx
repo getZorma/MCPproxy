@@ -6,6 +6,7 @@ import { QrCode } from '@/components/auth/qr-code';
 import { getServices } from '@/lib/server/container';
 import { signOutAction } from '@/lib/server/actions';
 import { beginEnrollment } from '@/lib/server/auth-flows';
+import { restartEnrollmentAction } from '../actions';
 import { ROUTES } from '@/lib/server/routes';
 import { getSession } from '@/lib/server/session';
 
@@ -22,7 +23,7 @@ export default async function EnrollPage() {
   ) {
     redirect(ROUTES.loginVerify);
   }
-  // Every call replaces the unconfirmed secret, so this runs once per page view.
+  // Shows the unconfirmed secret again if there is one; only "Start over" replaces it.
   const enrollment = complete ? null : await beginEnrollment();
   if (!complete && !enrollment) redirect(ROUTES.login);
 
@@ -41,11 +42,18 @@ export default async function EnrollPage() {
         }
         next={ROUTES.home}
         footer={
-          <form action={signOutAction}>
-            <Button type="submit" variant="ghost" size="sm" fullWidth>
-              Cancel and sign out
-            </Button>
-          </form>
+          <div className="space-y-1">
+            <form action={restartEnrollmentAction}>
+              <Button type="submit" variant="ghost" size="sm" fullWidth>
+                Start over with a new key
+              </Button>
+            </form>
+            <form action={signOutAction}>
+              <Button type="submit" variant="ghost" size="sm" fullWidth>
+                Cancel and sign out
+              </Button>
+            </form>
+          </div>
         }
       />
     </AuthShell>

@@ -105,16 +105,28 @@ export interface TotpEnrollment {
 }
 
 /**
- * Starts (or restarts) TOTP enrollment: a new secret is encrypted with the SecretBox (AAD
- * `totp:<userId>`) and stored unconfirmed. Fails if the user already has a confirmed TOTP;
- * an admin must reset it first.
+ * Starts TOTP enrollment: a new secret is encrypted with the SecretBox (AAD `totp:<userId>`) and
+ * stored unconfirmed. While an unconfirmed secret exists it is returned again instead, so showing
+ * the enrollment page twice (a reload, a cross-site navigation) does not invalidate a QR code the
+ * user has just scanned; only `restart` (an explicit "start over") replaces it. Fails if the user
+ * already has a confirmed TOTP; an admin must reset it first.
  */
 export async function beginTotpEnrollment(
   db: Database,
   userId: UserId,
   label: { issuer: string; accountName: string },
   deps: TotpDeps,
+  options: { restart?: boolean } = {},
 ): Promise<Result<TotpEnrollment, 'already_enrolled'>> {
+  const enrollment = (key: Uint8Array): TotpEnrollment => ({
+    uri: createTOTPKeyURI(label.issuer, label.accountName, key, TOTP_PERIOD_SECONDS, TOTP_DIGITS),
+    secret: encodeBase32NoPadding(key),
+  });
+  if (!options.restart) {
+    const pending = await loadPendingSecret(db, deps.secretBox, userId);
+    if (pending === 'confirmed') return Result.err('already_enrolled');
+    if (pending) return Result.ok(enrollment(pending));
+  }
   const key = randomBytes(TOTP_SECRET_BYTES);
   const sealed = await deps.secretBox.seal(key, totpSecretAad(userId));
   const now = (deps.now ?? systemClock)();
@@ -141,10 +153,37 @@ export async function beginTotpEnrollment(
     return true;
   });
   if (!replaced) return Result.err('already_enrolled');
-  return Result.ok({
-    uri: createTOTPKeyURI(label.issuer, label.accountName, key, TOTP_PERIOD_SECONDS, TOTP_DIGITS),
-    secret: encodeBase32NoPadding(key),
-  });
+  return Result.ok(enrollment(key));
+}
+
+/**
+ * The user's unconfirmed secret, `'confirmed'` when TOTP is already set up, or `null` when there
+ * is none (or it can no longer be decrypted, e.g. after a master key change).
+ */
+async function loadPendingSecret(
+  db: Database,
+  secretBox: SecretBox,
+  userId: UserId,
+): Promise<Buffer | 'confirmed' | null> {
+  const [row] = await db
+    .select({
+      confirmedAt: userTotp.confirmedAt,
+      ciphertext: userTotp.secretCiphertext,
+      keyId: userTotp.secretKeyId,
+    })
+    .from(userTotp)
+    .where(eq(userTotp.userId, userId))
+    .limit(1);
+  if (!row) return null;
+  if (row.confirmedAt) return 'confirmed';
+  try {
+    return await secretBox.open(
+      { keyId: row.keyId, ciphertext: row.ciphertext },
+      totpSecretAad(userId),
+    );
+  } catch {
+    return null;
+  }
 }
 
 /**

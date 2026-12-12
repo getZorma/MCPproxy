@@ -9,7 +9,7 @@ and map results.
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `container.ts`    | `getServices()` — every service, built once per process                                                                                                                                      |
 | `session.ts`      | `requireUser()`, `requireAdmin()`, `requirePendingLogin()`, `redirectIfSignedIn()`, `getSignedInUser()`, cookie helpers                                                                      |
-| `auth-flows.ts`   | `signIn`, `verifySecondFactor`, `beginEnrollment`, `completeEnrollment`, `reauthenticate`, `signOut`, `completeSetup`                                                                        |
+| `auth-flows.ts`   | `signIn`, `verifySecondFactor`, `beginEnrollment`, `restartEnrollment`, `completeEnrollment`, `reauthenticate`, `signOut`, `completeSetup`                                                   |
 | `actions.ts`      | ready-made Server Actions: `reauthAction`, `signOutAction`                                                                                                                                   |
 | `account.ts`      | the signed-in user's own profile, e-mail, password, sessions and recovery codes (`getOwnProfile`, `updateOwnEmail`, `changeOwnPassword`, `listOwnSessions`, `regenerateOwnRecoveryCodes`, …) |
 | `invite.ts`       | `peekInvite(token)`: is an invite link still usable, and for whom (does not consume it)                                                                                                      |
@@ -234,9 +234,11 @@ redirect to `/login/enroll`): `verifySecondFactor(code)` accepts a TOTP code or 
 regenerating codes when `usedRecoveryCode`).
 
 **`/login/enroll`** (page: `requirePendingLogin()`, then `const enrollment = await
-beginEnrollment()` → `{ uri, secret }` for the QR code and manual entry; every call replaces the
-unconfirmed secret, so call it once per render): the action calls `completeEnrollment(code)`; on
-`{ status: 'success', recoveryCodes }` show the ten codes once, then continue to `/`.
+beginEnrollment()` → `{ uri, secret }` for the QR code and manual entry; an unconfirmed secret is
+shown again, so a reload or a navigation from another site keeps the QR code the user scanned):
+the action calls `completeEnrollment(code)`; on `{ status: 'success', recoveryCodes }` show the
+ten codes once, then continue to `/`. Only `restartEnrollment()` (the page's "Start over" POST,
+`restartEnrollmentAction`) replaces the secret.
 
 A pending login lives 10 minutes; afterwards `requirePendingLogin()` sends the user back to
 `/login`.

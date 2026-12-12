@@ -158,6 +158,11 @@ describe.skipIf(!hasTestDatabase())('login, bootstrap and rate limits (MySQL)', 
 
       const enrollment = await login.startTotpEnrollment(begun.pendingToken);
       expect(enrollment!.uri).toContain('login-new');
+      // Showing the page again keeps the secret; only an explicit restart replaces it.
+      expect(await login.startTotpEnrollment(begun.pendingToken)).toEqual(enrollment);
+      const restarted = await login.startTotpEnrollment(begun.pendingToken, { restart: true });
+      expect(restarted!.secret).not.toBe(enrollment!.secret);
+      expect(await login.startTotpEnrollment(begun.pendingToken)).toEqual(restarted);
       clock.advance(5 * SECOND); // past the backoff from the failed attempt above
       expect((await login.completeTotpEnrollment(begun.pendingToken, '000000', null)).status).toBe(
         'failure',
@@ -165,7 +170,7 @@ describe.skipIf(!hasTestDatabase())('login, bootstrap and rate limits (MySQL)', 
       clock.advance(5 * SECOND);
       const done = await login.completeTotpEnrollment(
         begun.pendingToken,
-        totpCode(enrollment!.secret, clock.current()),
+        totpCode(restarted!.secret, clock.current()),
         null,
       );
       expect(done.status).toBe('success');

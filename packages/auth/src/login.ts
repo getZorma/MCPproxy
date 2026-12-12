@@ -136,8 +136,14 @@ export interface LoginService {
     code: string,
     ip: string | null,
   ): Promise<CompleteLoginResult>;
-  /** For `totp_enrollment_required`: creates the secret and returns the QR URI. */
-  startTotpEnrollment(pendingToken: string): Promise<TotpEnrollment | null>;
+  /**
+   * For `totp_enrollment_required`: returns the secret and QR URI to show. An unconfirmed secret
+   * is shown again; `restart` (an explicit "start over") replaces it with a new one.
+   */
+  startTotpEnrollment(
+    pendingToken: string,
+    options?: { restart?: boolean },
+  ): Promise<TotpEnrollment | null>;
   /** Confirms the first code, issues recovery codes and completes the login. */
   completeTotpEnrollment(
     pendingToken: string,
@@ -437,7 +443,7 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
       return { status: 'success', session, usedRecoveryCode: factor.recovery };
     },
 
-    async startTotpEnrollment(pendingToken) {
+    async startTotpEnrollment(pendingToken, options = {}) {
       const pending = await loadPending(pendingToken);
       if (!pending) return null;
       const result = await beginTotpEnrollment(
@@ -445,6 +451,7 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
         pending.user.id,
         { issuer, accountName: pending.user.username },
         totpDeps,
+        { restart: options.restart ?? false },
       );
       return result.ok ? result.value : null;
     },

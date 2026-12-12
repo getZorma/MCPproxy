@@ -142,8 +142,16 @@ test('setup creates the administrator and enforces authenticator enrollment', as
   // A pending login cannot reach the dashboard.
   await page.goto('/me/profile');
   await expect(page).toHaveURL(/\/login\/enroll$/);
-  const again = ((await page.getByLabel('Setup key', { exact: true }).textContent()) ?? '').trim();
-  // Every visit of the page issues a new, still unconfirmed secret.
+  const setupKey = async () =>
+    ((await page.getByLabel('Setup key', { exact: true }).textContent()) ?? '').trim();
+  // Visiting the page again shows the same, still unconfirmed secret (the QR code stays valid).
+  expect(await setupKey()).toBe(first);
+  // Only "Start over" replaces it.
+  await page.getByRole('button', { name: 'Start over with a new key' }).click();
+  await expect(page).toHaveURL(/\/login\/enroll$/);
+  await expect.poll(setupKey).not.toBe(first);
+  const again = await setupKey();
+  expect(again).toMatch(/^[A-Z2-7]{32}$/);
   authenticator = new Authenticator(again);
 
   // A wrong code is refused, the right one shows the recovery codes once.
