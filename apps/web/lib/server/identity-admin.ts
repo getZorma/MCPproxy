@@ -5,7 +5,7 @@
  */
 import { resetTotp } from '@zorma/auth';
 import type { IdentityResult } from '@zorma/core';
-import { groupMembers } from '@zorma/db';
+import { groupMembers, users } from '@zorma/db';
 import { ErrorCode, Result, type UserId } from '@zorma/shared';
 import { eq } from 'drizzle-orm';
 import { notFound } from 'next/navigation';
@@ -22,8 +22,10 @@ export async function groupIdsOfUser(services: Services, userId: UserId): Promis
 }
 
 /**
- * Deletes the user's authenticator secret and recovery codes and ends their sessions; they enroll
- * again at the next sign-in. Admin only (checked through `users.getUser`), audited.
+ * Deletes the user's authenticator secret and recovery codes, ends their sessions and bumps the
+ * policy epoch; they enroll again at the next sign-in. Admin only (checked through
+ * `users.getUser`). The reset and its audit row commit in one transaction: a failed audit write
+ * leaves the authenticator in place.
  */
 export async function resetTwoFactor(
   services: Services,
@@ -33,15 +35,30 @@ export async function resetTwoFactor(
   const found = await services.users.getUser(actor, userId);
   if (!found.ok) return found;
   const user = found.value;
-  await resetTotp(services.db, user.id);
-  await services.audit.recordAdminEvent({
-    actor,
-    action: 'user.reset_totp',
-    targetType: 'user',
-    targetId: user.id,
-    targetLabel: user.username,
-    diff: { before: { totpEnrolled: user.totpEnrolled }, after: { totpEnrolled: false } },
+  const reset = await services.db.transaction(async (tx) => {
+    // The user may have been deleted since it was read; lock the row for the reset.
+    const [row] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, user.id))
+      .for('update');
+    if (!row) return false;
+    // A drizzle transaction is structurally a `Database`; the reset joins it as a savepoint.
+    await resetTotp(tx as unknown as typeof services.db, user.id);
+    await services.audit.recordAdminEvent(
+      {
+        actor,
+        action: 'user.reset_totp',
+        targetType: 'user',
+        targetId: user.id,
+        targetLabel: user.username,
+        diff: { before: { totpEnrolled: user.totpEnrolled }, after: { totpEnrolled: false } },
+      },
+      tx,
+    );
+    return true;
   });
+  if (!reset) return Result.err({ code: ErrorCode.NotFound, message: 'User not found' });
   return Result.ok({ username: user.username });
 }
 

@@ -1,7 +1,7 @@
 import { encodeBase32NoPadding } from '@oslojs/encoding';
 import { createTOTPKeyURI, verifyHOTP } from '@oslojs/otp';
 import { randomBytes } from 'node:crypto';
-import { userRecoveryCodes, userTotp, type Database } from '@zorma/db';
+import { bumpPolicyEpoch, userRecoveryCodes, userTotp, type Database } from '@zorma/db';
 import { newId, Result, type RecoveryCodeId, type UserId } from '@zorma/shared';
 import { and, count, eq, isNotNull, isNull, lt, or } from 'drizzle-orm';
 import { systemClock, type Clock } from './clock.ts';
@@ -305,13 +305,15 @@ export async function countUnusedRecoveryCodes(db: Database, userId: UserId): Pr
 }
 
 /**
- * Admin reset: deletes the TOTP secret and all recovery codes and revokes the user's sessions.
- * The user must enroll again at the next login.
+ * Admin reset: deletes the TOTP secret and all recovery codes, revokes the user's sessions and
+ * bumps the policy epoch, in one (nested) transaction on `db`. Pass the caller's transaction to
+ * commit the reset together with its audit row. The user must enroll again at the next login.
  */
 export async function resetTotp(db: Database, userId: UserId): Promise<void> {
   await db.transaction(async (tx) => {
     await tx.delete(userTotp).where(eq(userTotp.userId, userId));
     await tx.delete(userRecoveryCodes).where(eq(userRecoveryCodes.userId, userId));
     await revokeAllSessionsForUser(tx, userId);
+    await bumpPolicyEpoch(tx);
   });
 }
