@@ -97,6 +97,55 @@ Container-only settings (set by the image; change only if you know why):
 | `ZORMA_MASTER_KEY_GENERATE` | `0` | The container never generates a master key; a missing `MASTER_KEY_FILE` stops the start. |
 | `ZORMA_VERSION`, `ZORMA_COMMIT` | build arguments, empty by default | Shown under Settings → Deployment. Set them when building (`--build-arg`, or the variables of the same name for `compose.prod.yaml`). |
 
+## Installing with setup.sh
+
+The quickest way to a running instance. One script installs Docker if it is missing, writes `docker-compose.yml`, `.env` and the master key, starts the stack and prints the setup code. It does **not** set up the reverse proxy; that stays your part (see above).
+
+On the server, in an empty folder (one installation per host; the Compose project is called `zorma-mcp`):
+
+```sh
+mkdir -p /opt/zorma-mcp && cd /opt/zorma-mcp
+curl -fsSLO https://github.com/getZorma/MCPproxy/releases/latest/download/setup.sh
+bash setup.sh --url https://mcp.example.com
+```
+
+`--url` is the public address your proxy serves. The app then listens on `127.0.0.1:3000`; point the proxy there. From a checkout of the repository, `scripts/setup.sh` does the same but builds the image from the source tree and installs into `<repository>/instance`.
+
+| Command | What it does |
+| --- | --- |
+| `./setup.sh` | Checks an existing installation and starts it again. With options it changes settings (below). Prints a fresh setup code while no administrator exists. |
+| `./setup.sh update` | Downloads the newest installer, dumps the database, pulls the new image and restarts. Migrations run at start. |
+| `./setup.sh backup` | Dumps the database and copies `.env` to `./backups/<timestamp>` (mode 0700). The master key is deliberately not included. |
+| `./setup.sh restore <dir>` | Saves the current state, replaces the database with the dump in `<dir>` and restarts the app. The master key in `secrets/master.key` must be the one the dump was made with. |
+| `./setup.sh status`, `./setup.sh logs [app\|mysql]` | State of the services; follow the logs. |
+| `./setup.sh admin-recover <username> [--revoke-tokens]` | See [Recovering the only administrator](#recovering-the-only-administrator). |
+
+| Option | Meaning |
+| --- | --- |
+| `--url <https://host>` | `PUBLIC_BASE_URL`. Required for the first installation. |
+| `--port <port\|ip:port>` | Where the app listens for the proxy (default `127.0.0.1:3000`). A bare port listens on all interfaces: a firewall must then make sure only the proxy can connect. |
+| `--proxy-hops <n>` | `TRUSTED_PROXY_HOPS`. |
+| `--admin-cidrs <list\|none>` | `ADMIN_ALLOWED_CIDRS`. |
+| `--mcp-origins <list\|none>` | `MCP_ALLOWED_ORIGINS`. |
+| `--images <file.tar.gz>` | Load the images from the offline package of a release instead of the registry. |
+| `--image <name:tag>` | Use an image from your own registry; later updates keep that registry and change only the version. |
+
+What ends up in the folder:
+
+| Path | Content |
+| --- | --- |
+| `docker-compose.yml` | Written by `setup.sh` on every run. Put your own changes into `docker-compose.override.yml`. |
+| `.env` | Database password, public address, listening address, proxy settings. |
+| `secrets/master.key` | The [master key](#master-key), created once with a new installation, readable by uid 1000 only. If it is missing later, `setup.sh` stops instead of creating a new one. |
+| `data/mysql` | The database files. |
+| `backups/` | Dumps made by `backup`, by `update` and before a `restore`. Copy them off the host and delete old ones yourself. |
+
+**Moving to another host:** install there with `setup.sh --url …` after putting the old `secrets/master.key` in place (the script keeps an existing key), then `./setup.sh restore <backup folder>`.
+
+**Releases** are made by pushing a tag `v<version>`: the workflow `.github/workflows/release.yml` pushes the image to `ghcr.io/getzorma/mcpproxy`, builds the installer (`scripts/build-installer.sh` embeds `compose.release.yaml` and the version) and attaches it and the offline image package to the GitHub release. The container package must be public for servers to pull without `docker login`.
+
+The rest of this document describes the same stack by hand, which is also what the script does internally.
+
 ## Running with Docker Compose
 
 Requirements: Docker with Compose v2, a reverse proxy as described above.

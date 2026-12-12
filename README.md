@@ -36,7 +36,16 @@ Design decisions and the repository layout are in [docs/architecture.md](docs/ar
 
 For a production-like run. You provide the reverse proxy, the public host name and the TLS certificate. The proxy has requirements the app relies on for security decisions, so read the deployment guide before you open the gateway to anyone: [docs/deployment.md](docs/deployment.md).
 
-In short:
+With the installer, on the server in an empty folder:
+
+```sh
+curl -fsSLO https://github.com/getZorma/MCPproxy/releases/latest/download/setup.sh
+bash setup.sh --url https://gateway.example.com
+```
+
+It installs Docker if needed, creates the configuration and the master key, starts the app on `127.0.0.1:3000` for your proxy and prints the setup code. `./setup.sh update`, `backup` and `restore <dir>` do what they say. From a checkout, `scripts/setup.sh` builds the image from the source tree instead.
+
+By hand, in short:
 
 1. Copy `compose.prod.example.yaml` to `compose.prod.yaml`.
 2. Create the master key `secrets/master.key` (32 random bytes) and a `.env` next to the compose file with `PUBLIC_BASE_URL=https://gateway.example.com` and `MYSQL_PASSWORD`.
@@ -107,9 +116,11 @@ packages/
   gateway/                MCP request handling (framework-free)
   jobs/                   in-process scheduler: health checks, purges
 docker/                   Dockerfile and entrypoint
+scripts/                  setup.sh (install, update, backup) and the release installer build
 docs/                     documentation (below)
 compose.yaml              MySQL for development and tests
-compose.prod.example.yaml example production stack
+compose.prod.example.yaml example production stack, built from a checkout
+compose.release.yaml      the stack setup.sh installs (embedded into the release installer)
 ```
 
 ## Scripts

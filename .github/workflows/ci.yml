@@ -89,6 +89,12 @@ jobs:
           test "$(docker run --rm --entrypoint printenv zorma-mcptools:ci ZORMA_COMMIT)" = "${GITHUB_SHA::12}"
           docker run --rm --entrypoint sh zorma-mcptools:ci -c '! ls /app/node_modules/.pnpm | grep -E "^(typescript|vitest|eslint|playwright|esbuild)"'
 
+      - name: Installer script builds
+        run: |
+          shellcheck --severity=error scripts/setup.sh scripts/build-installer.sh
+          scripts/build-installer.sh --image ghcr.io/example/mcpproxy --version 0.0.0 --out "$RUNNER_TEMP/setup.sh"
+          bash "$RUNNER_TEMP/setup.sh" --help > /dev/null
+
       - name: Bundled operator commands load
         run: |
           # Without configuration they must stop with the readable configuration message.

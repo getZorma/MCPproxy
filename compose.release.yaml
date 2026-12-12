@@ -1,0 +1,72 @@
+# The stack scripts/setup.sh installs: the application image and its MySQL 8.4 database.
+#
+# Do not start this file by hand. setup.sh writes it as docker-compose.yml into the installation
+# folder, together with the .env it reads its values from and the master key in ./secrets. The
+# release installer carries a copy of this file (scripts/build-installer.sh embeds it).
+# Own changes belong in docker-compose.override.yml next to it; setup.sh never touches that file.
+#
+# The application listens on loopback by default. The reverse proxy you run in front of it
+# terminates TLS and must satisfy the requirements in docs/deployment.md. MySQL is not published.
+
+name: zorma-mcp
+
+services:
+  app:
+    image: ${ZORMA_IMAGE:?ZORMA_IMAGE is missing in .env - run setup.sh}
+    init: true # reaps zombies and forwards SIGTERM, so shutdown is graceful
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - '${ZORMA_HTTP_BIND:-127.0.0.1:3000}:3000'
+    environment:
+      # Public origin of the deployment; must be https://. Cookies and absolute URLs derive from it.
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL is missing in .env - run setup.sh --url https://...}
+      # allowPublicKeyRetrieval is for the private compose network only.
+      DATABASE_URL: mysql://zorma:${MYSQL_PASSWORD:?MYSQL_PASSWORD is missing in .env}@mysql:3306/zorma?allowPublicKeyRetrieval=true
+      # Absolute path inside the container (the secret below); relative paths are refused.
+      MASTER_KEY_FILE: /run/secrets/master_key
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
+      ADMIN_ALLOWED_CIDRS: ${ADMIN_ALLOWED_CIDRS:-}
+    secrets:
+      - master_key
+    stop_grace_period: 30s # in-flight MCP requests get 20 seconds to finish
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /app/apps/web/.next/cache:uid=1000,gid=1000
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # The image has its own HEALTHCHECK (GET /api/health/live).
+
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+    environment:
+      # The root password is generated once and printed in the first start's log. Day-to-day
+      # operation and backups use the application user.
+      MYSQL_RANDOM_ROOT_PASSWORD: '1'
+      MYSQL_DATABASE: zorma
+      MYSQL_USER: zorma
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD is missing in .env}
+    volumes:
+      - ./data/mysql:/var/lib/mysql
+    stop_grace_period: 30s
+    healthcheck:
+      test: ['CMD-SHELL', 'mysqladmin ping -h 127.0.0.1 -uzorma -p"$$MYSQL_PASSWORD" --silent']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+secrets:
+  master_key:
+    # 32 random bytes, created by setup.sh. Store a copy separately from the database backups.
+    file: ./secrets/master.key
