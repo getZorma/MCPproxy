@@ -28,10 +28,10 @@ COPY . .
 # `public` may not exist in the repository; the runtime stage copies it unconditionally.
 RUN mkdir -p apps/web/public \
     && pnpm build \
-    # Self-contained files for the migration step: the standalone output
+    # Self-contained files for the migration step and the operator commands: the standalone output
     # only contains what the server imports, and the workspace packages are TypeScript sources.
     # Native addons (argon2) are copied next to the bundles.
-    && pnpm --filter web exec esbuild ../../docker/migrate.mjs \
+    && pnpm --filter web exec esbuild ../../docker/migrate.mjs ../../docker/admin.mjs \
         --bundle --platform=node --format=esm --target=node26 --minify \
         --loader:.node=copy --out-extension:.js=.mjs \
         --banner:js="import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" \

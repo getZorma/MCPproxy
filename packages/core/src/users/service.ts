@@ -6,6 +6,7 @@ import {
   groupMembers,
   userGroups,
   userInvites,
+  userRecoveryCodes,
   userTotp,
   users,
   type Database,
@@ -40,6 +41,18 @@ import {
 import type { CreateUserInput, CreateUserOutput, InviteLink, UserDto } from './types.ts';
 
 export const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
+/** Lifetime of the link issued by the operator's `admin-recover` command. */
+export const RECOVERY_INVITE_TTL_MS = 30 * 60 * 1000;
+
+export interface RecoverAdminResult {
+  userId: UserId;
+  username: string;
+  invite: InviteLink;
+  /** Dashboard sessions that were ended (pending logins included). */
+  revokedSessions: boolean;
+  /** Personal access tokens revoked because `revokeTokens` was set (0 otherwise). */
+  revokedTokens: number;
+}
 
 export interface UserServiceDeps {
   db: Database;
@@ -221,9 +234,10 @@ export function createUserService(deps: UserServiceDeps) {
     tx: DbTransaction,
     userId: UserId,
     createdBy: UserId | null,
+    ttlMs = INVITE_TTL_MS,
   ): Promise<InviteLink> {
     const token = randomBytes(32).toString('base64url');
-    const expiresAt = new Date(now().getTime() + INVITE_TTL_MS);
+    const expiresAt = new Date(now().getTime() + ttlMs);
     await tx
       .delete(userInvites)
       .where(and(eq(userInvites.userId, userId), isNull(userInvites.usedAt)));
@@ -574,6 +588,88 @@ export function createUserService(deps: UserServiceDeps) {
           after: { inviteExpiresAt: invite.expiresAt },
         });
         return Result.ok(invite);
+      });
+    },
+
+    /**
+     * Operator recovery of an administrator who lost the password and/or the authenticator (the
+     * `admin-recover` command; only a `system` actor, i.e. someone with shell access to the host,
+     * database and master key — the trust level of the setup code). In one transaction: deletes
+     * the TOTP secret and recovery codes, ends every dashboard session (pending logins included),
+     * optionally revokes every personal access token, and replaces any open invite with a
+     * one-time link valid {@link RECOVERY_INVITE_TTL_MS}. The admin sets a new password through
+     * the invite page and enrolls a new authenticator at the next sign-in.
+     *
+     * Tokens stay valid by default: they are MCP credentials of clients and automations, losing a
+     * password or phone does not expose them, and they only reach what the account's explicit
+     * grants allow. `revokeTokens` is for a suspected compromise.
+     *
+     * Unknown users, non-administrators, service accounts and disabled accounts get the same
+     * `not_found`, without writing anything.
+     */
+    async recoverAdmin(
+      actor: Actor,
+      username: string,
+      options: { revokeTokens?: boolean } = {},
+    ): Promise<IdentityResult<RecoverAdminResult>> {
+      if (actor.kind !== 'system') {
+        return fail(ErrorCode.Forbidden, 'Only the operator command may recover an administrator');
+      }
+      const refused = () =>
+        fail(ErrorCode.NotFound, 'No active administrator account with this username');
+      const name = usernameSchema.safeParse(username);
+      if (!name.success) return refused();
+
+      return transact(db, async (tx) => {
+        const [user] = await tx
+          .select({ user: users, totpConfirmedAt: userTotp.confirmedAt })
+          .from(users)
+          .leftJoin(userTotp, eq(userTotp.userId, users.id))
+          .where(eq(users.username, name.data))
+          .for('update');
+        if (
+          !user ||
+          user.user.role !== 'admin' ||
+          user.user.kind !== 'human' ||
+          user.user.status !== 'active'
+        ) {
+          return refused();
+        }
+        const target = user.user;
+
+        await tx.delete(userTotp).where(eq(userTotp.userId, target.id));
+        await tx.delete(userRecoveryCodes).where(eq(userRecoveryCodes.userId, target.id));
+        await sessions.revokeAllForUser(tx, target.id);
+        let revokedTokens = 0;
+        if (options.revokeTokens) {
+          const [result] = await tx
+            .update(apiTokens)
+            .set({ revokedAt: now() })
+            .where(and(eq(apiTokens.userId, target.id), isNull(apiTokens.revokedAt)));
+          revokedTokens = result.affectedRows;
+        }
+        await tx
+          .update(users)
+          .set({ failedLogins: 0, lockedUntil: null })
+          .where(eq(users.id, target.id));
+        await bumpPolicyEpoch(tx);
+        const invite = await issueInvite(tx, target.id, null, RECOVERY_INVITE_TTL_MS);
+        await record(tx, actor, 'user.admin_recovery', target, {
+          before: { totpEnrolled: user.totpConfirmedAt !== null },
+          after: {
+            totpEnrolled: false,
+            sessionsRevoked: true,
+            tokensRevoked: revokedTokens,
+            inviteExpiresAt: invite.expiresAt,
+          },
+        });
+        return Result.ok({
+          userId: target.id,
+          username: target.username,
+          invite,
+          revokedSessions: true,
+          revokedTokens,
+        });
       });
     },
   };

@@ -1,3 +1,6 @@
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { expect, test, type Page } from '@playwright/test';
 import { createSecretBox, loadMasterKey } from '@zorma/auth';
 import { createDb, createPool, users } from '@zorma/db';
@@ -373,6 +376,60 @@ test('an invited user sets a password, enrolls, and regenerates recovery codes',
   await carol.getByRole('button', { name: 'Sign out everywhere' }).last().click();
   await expect(carol).toHaveURL(/\/login$/);
   await context.close();
+});
+
+test('the operator recovers the only administrator with admin-recover and the issued link', async () => {
+  // The first admin is the only administrator, still signed in up to the code prompt.
+  const run = await promisify(execFile)(
+    process.execPath,
+    [
+      fileURLToPath(new URL('../../../packages/core/src/cli/admin-main.ts', import.meta.url)),
+      'admin-recover',
+      USERNAME,
+    ],
+    {
+      env: {
+        ...process.env,
+        NODE_ENV: 'production',
+        DATABASE_URL: app.databaseUrl,
+        PUBLIC_BASE_URL: app.origin,
+        MASTER_KEY_FILE: process.env.ZORMA_E2E_MASTER_KEY_FILE!,
+      },
+    },
+  );
+  const link = new RegExp(`${app.origin.replace(/[.]/g, '\\.')}(/invite/[A-Za-z0-9_-]{43})`).exec(
+    run.stdout,
+  );
+  expect(link, run.stdout).not.toBeNull();
+  expect(run.stdout).toContain('valid until');
+
+  // The pending login was ended with every other session.
+  await page.goto('/me/profile');
+  await expect(page).toHaveURL(/\/login$/);
+
+  await page.goto(link![1]!);
+  await expect(page.getByText(USERNAME)).toBeVisible();
+  const recovered = 'recovered passphrase 8080';
+  await page.getByLabel('Password', { exact: true }).fill(recovered);
+  await page.getByLabel('Repeat password').fill(recovered);
+  await page.getByRole('button', { name: 'Set password and continue' }).click();
+
+  // A new authenticator, as at the first sign-in; the old one is gone.
+  await expect(page).toHaveURL(/\/login\/enroll$/);
+  const secret = ((await page.getByLabel('Setup key', { exact: true }).textContent()) ?? '').trim();
+  expect(secret).toMatch(/^[A-Z2-7]{32}$/);
+  authenticator = new Authenticator(secret);
+  await page.getByLabel('Authentication code').fill(await authenticator.next());
+  await page.getByRole('button', { name: 'Confirm and continue' }).click();
+  await expect(page.getByRole('list', { name: 'Recovery codes' })).toBeVisible();
+  await page.getByRole('button', { name: 'I saved them' }).click();
+  await expect(page).toHaveURL(/\/servers$/);
+
+  // The link works once, and the event is in the admin audit log.
+  await page.goto(link![1]!);
+  await expect(page.getByRole('heading', { name: 'Invitation not valid' })).toBeVisible();
+  await page.goto('/audit?tab=admin-events');
+  await expect(page.getByText('user.admin_recovery').first()).toBeVisible();
 });
 
 test('no page logged a console error or a CSP violation', () => {

@@ -145,4 +145,4 @@ compose.prod.example.yaml example production stack
 - **Shared upstream credential.** All users of a server act through one API token. The gateway is the only authorization boundary. Use a least-privilege token. See [docs/security.md](docs/security.md).
 - **No master key rotation.** Replacing the key makes stored secrets unreadable.
 - **MySQL 8.4 only.** No MariaDB, no other database.
-- **No built-in account recovery for the only administrator.** Keep a second administrator. See the [administrator guide](docs/admin-guide.md#lost-authenticator-of-the-only-administrator).
+- **Recovering the only administrator needs the host.** There is no self-service recovery in the dashboard; the operator runs `admin-recover <username>` on the host and hands over a one-time link. Keep a second administrator. See the [administrator guide](docs/admin-guide.md#lost-password-or-authenticator-of-the-only-administrator).

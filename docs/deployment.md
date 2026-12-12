@@ -239,6 +239,17 @@ Migrations only move forward; there is no automatic downgrade. The only way back
 
 Run migrations only with one application instance. Never run two versions against the same database at the same time.
 
+## Recovering the only administrator
+
+If the only administrator loses the password and/or the authenticator (and has no recovery code left), recover the account from the host:
+
+```sh
+docker compose -f compose.prod.yaml exec app node /app/admin.mjs admin-recover <username>
+# add --revoke-tokens if the account may be compromised
+```
+
+It resets the account's authenticator and recovery codes, ends its sessions, audits the event and prints a one-time link (valid 30 minutes) to set a new password and enroll a new authenticator. Personal access tokens stay valid unless `--revoke-tokens` is given. The link appears only in your terminal; the command does not write it to the container log. Details: [admin guide](admin-guide.md#lost-password-or-authenticator-of-the-only-administrator).
+
 ## Operations notes
 
 - **Logs**: `docker compose -f compose.prod.yaml logs app`. Secrets, tokens and `Authorization` headers are never logged; keep it that way in any proxy access log (do not log request headers).

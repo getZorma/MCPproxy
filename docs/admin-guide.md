@@ -50,7 +50,7 @@ The gateway is empty at first. The first administrator is created with a one-tim
 
 Once an administrator exists, `/setup` answers "not found". Do the first-run setup before you open the dashboard to anyone else.
 
-Store the recovery codes offline, and make a second administrator account soon. There is no command-line way to get back into an account (see [Lost authenticator of the only administrator](#lost-authenticator-of-the-only-administrator)).
+Store the recovery codes offline, and make a second administrator account soon. If the only administrator loses the password or the authenticator, the operator can recover the account from the host with the `admin-recover` command (see [Lost password or authenticator of the only administrator](#lost-password-or-authenticator-of-the-only-administrator)).
 
 ## Create a server
 
@@ -402,25 +402,31 @@ At run time, the same problems reach users as tool errors, for example "The Prox
 
 You tried to disable, demote or delete the only administrator who can sign in. Promote or create another administrator first, make sure they can sign in (accepted the invite, enrolled an authenticator), then retry.
 
-### Lost authenticator of the only administrator
+### Lost password or authenticator of the only administrator
 
-If another administrator exists, they use **Reset two-factor** on your user page. You then sign in with your password and enroll again.
+If another administrator exists, they use **Reset two-factor** (lost authenticator) or **Reset password** (lost password) on your user page.
 
-If you are the only administrator and have neither your authenticator nor a recovery code, the dashboard cannot help you. As a last resort, remove the authenticator in the database. This is outside the product, is not audited, and needs shell access to the database host. Take a database backup first.
+If you are the only administrator, or no other administrator can sign in, whoever runs the deployment recovers the account on the host with the `admin-recover` command. It needs shell access to the application container (or, in development, to the repository with its `.env`): the same access that reads the database credentials, the master key and the first-run setup code. Nothing about it is reachable over the network.
 
 ```sh
-docker compose -f compose.prod.yaml exec mysql sh -c 'exec mysql -uzorma -p"$MYSQL_PASSWORD" zorma'
+# Docker Compose deployment
+docker compose -f compose.prod.yaml exec app node /app/admin.mjs admin-recover your-username
+
+# Development checkout
+pnpm admin-recover your-username
 ```
 
-```sql
-SET @uid = (SELECT id FROM users WHERE username = 'your-username' AND role = 'admin');
-SELECT BIN_TO_UUID(@uid);                     -- must show one id, not NULL
-DELETE FROM user_totp WHERE user_id = @uid;
-DELETE FROM user_recovery_codes WHERE user_id = @uid;
-DELETE FROM sessions WHERE user_id = @uid;
-```
+The command, in one transaction:
 
-This is what **Reset two-factor** does. At the next sign-in you enter your password and enroll a new authenticator. The same steps work for any user. There is no equivalent for a lost password of the only administrator; keep a second administrator.
+- checks that the account is an active administrator (anything else, including an unknown name, is refused with the same message and nothing is changed),
+- removes the authenticator and all recovery codes,
+- ends every dashboard session of the account, including half-finished sign-ins,
+- writes the event `user.admin_recovery` to the admin audit log, with the operator as a system actor,
+- prints a one-time link that is valid for **30 minutes**. Running the command again replaces the previous link.
+
+Open the link in a browser that can reach the dashboard (mind `ADMIN_ALLOWED_CIDRS`), set a new password, then enroll a new authenticator and save the new recovery codes, exactly as after an invitation. The link is a credential: it is printed only to your terminal, never to the server log; do not paste it into tickets or chats.
+
+Personal access tokens of the account stay valid: they are credentials of MCP clients, losing a password or a phone does not expose them, and revoking them would break those clients. If you suspect the account itself was compromised, add `--revoke-tokens` to revoke all of them as well.
 
 ### The server does not start: `MASTER_KEY_FILE`
 

@@ -17,7 +17,8 @@
     "db:up": "docker compose up -d --wait mysql",
     "db:down": "docker compose down",
     "db:generate": "pnpm --filter @zorma/db generate",
-    "db:migrate": "pnpm --filter @zorma/db migrate"
+    "db:migrate": "pnpm --filter @zorma/db migrate",
+    "admin-recover": "node packages/core/src/cli/admin-main.ts admin-recover"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

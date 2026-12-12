@@ -89,7 +89,7 @@ For operators:
 - Sensitive actions ask for password and code again. A recovery code is accepted there as well.
 - A user who loses the phone and the codes asks an administrator for **Reset two-factor**. That removes the authenticator and codes and ends all sessions. The administrator has to confirm their own identity first. Verify the person before you do it.
 - Authenticator seeds are encrypted with the master key. If the key is lost, every user has to enroll again, together with the loss of the stored server credentials.
-- There is no in-product recovery for the **only** administrator. Keep at least two administrators, and store the recovery codes offline. The last-resort database procedure is in [Lost authenticator of the only administrator](admin-guide.md#lost-authenticator-of-the-only-administrator).
+- The **only** administrator can be recovered only from the host: the operator command `admin-recover` resets the authenticator, ends the sessions and prints a one-time, 30-minute link to set a new password (audited as `user.admin_recovery` with a system actor; tokens stay valid unless `--revoke-tokens`). Whoever can run it already has the database credentials and the master key, the trust level of the first-run setup code. Keep at least two administrators anyway, and store the recovery codes offline. See [Lost password or authenticator of the only administrator](admin-guide.md#lost-password-or-authenticator-of-the-only-administrator).
 - Keep the clocks of the gateway and of users' devices in sync (NTP).
 
 ## What is logged
