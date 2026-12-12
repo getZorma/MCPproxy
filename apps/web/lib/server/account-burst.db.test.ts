@@ -5,15 +5,16 @@
  * pool (row-lock waiters plus the lock holder waiting for a connection) until MySQL's lock wait
  * timeout, stalling every other request, the gateway included.
  */
-import type * as AuthModule from '@zorma/auth';
 import { randomBytes } from 'node:crypto';
+import type * as PasswordModule from '../../../../packages/auth/src/password.ts';
 import {
   AUTH_FAILURE_WINDOW,
   createSecretBox,
+  hashPassword,
   createSession,
   type IssuedSession,
 } from '@zorma/auth';
-import { auditAdminEvents } from '@zorma/db';
+import { auditAdminEvents, users } from '@zorma/db';
 import { createTestDatabase, hasTestDatabase, type TestDatabase } from '@zorma/db/testing';
 import { parseConfig } from '@zorma/shared';
 import { eq, sql } from 'drizzle-orm';
@@ -22,8 +23,9 @@ import type { Services, UserActor } from './services';
 
 const holder = vi.hoisted(() => ({ services: undefined as unknown, verifications: 0 }));
 vi.mock('./container', () => ({ getServices: async () => holder.services }));
-vi.mock('@zorma/auth', async (importOriginal) => {
-  const real = await importOriginal<typeof AuthModule>();
+// The module itself (not the package export), so the login service's own calls are counted too.
+vi.mock('../../../../packages/auth/src/password.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof PasswordModule>();
   return {
     ...real,
     verifyPassword: async (...args: Parameters<typeof real.verifyPassword>) => {
@@ -144,5 +146,35 @@ describe.skipIf(!hasTestDatabase())('a burst of own-account changes (MySQL)', ()
     expect(holder.verifications).toBeLessThanOrEqual(AUTH_FAILURE_WINDOW.limit);
     expect(results.every((r) => !r.ok)).toBe(true);
     expect(results.some((r) => !r.ok && r.field === 'form')).toBe(true);
+  });
+
+  it('wrong current passwords from many addresses are throttled per account', async () => {
+    await t.db
+      .update(users)
+      .set({ failedLogins: 0, lockedUntil: null, passwordHash: await hashPassword(PASSWORD) })
+      .where(eq(users.id, actor.userId));
+    holder.verifications = 0;
+    // One address each: the per-IP limit alone would let every one of them be checked.
+    const results = await Promise.all(
+      Array.from({ length: 40 }, (_, i) =>
+        account.changeOwnPassword(
+          { ...actor, ip: `198.18.${Math.floor(i / 200)}.${(i % 200) + 1}` },
+          current.token,
+          { currentPassword: `guess number ${i}`, newPassword: 'a brand new passphrase y' },
+        ),
+      ),
+    );
+    expect(holder.verifications).toBeLessThanOrEqual(1);
+    expect(results.every((r) => !r.ok && r.field === 'currentPassword')).toBe(true);
+    const [row] = await t.db.select().from(users).where(eq(users.id, actor.userId));
+    expect(row!.failedLogins).toBe(1);
+    // Once the throttle has passed, the right password works.
+    const right = { currentPassword: PASSWORD, newPassword: 'a brand new passphrase z' };
+    await new Promise((resolve) =>
+      setTimeout(resolve, row!.lockedUntil!.getTime() - Date.now() + 50),
+    );
+    expect(await account.changeOwnPassword(actor, current.token, right)).toMatchObject({
+      ok: true,
+    });
   });
 });

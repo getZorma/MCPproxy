@@ -44,6 +44,16 @@ describe.skipIf(!hasTestDatabase())('own account operations (MySQL)', () => {
     return row?.hash ?? null;
   }
 
+  /** Waits until the per-account throttle after a wrong password has passed (at most 8 s). */
+  async function waitOutThrottle(userId: UserId): Promise<void> {
+    const [row] = await t.db
+      .select({ lockedUntil: users.lockedUntil })
+      .from(users)
+      .where(eq(users.id, userId));
+    const left = (row?.lockedUntil?.getTime() ?? 0) - Date.now();
+    if (left > 0) await new Promise((resolve) => setTimeout(resolve, left + 50));
+  }
+
   async function auditActions(userId: UserId): Promise<string[]> {
     const rows = await t.db
       .select({ action: auditAdminEvents.action })
@@ -166,6 +176,8 @@ describe.skipIf(!hasTestDatabase())('own account operations (MySQL)', () => {
         }),
       ).toMatchObject({ ok: false, field: 'newPassword' });
       expect(await passwordHash(actor.userId)).toBe(before);
+      // The wrong current password started the account's short throttle.
+      await waitOutThrottle(actor.userId);
     });
 
     it('changes the password and ends every other session but keeps the current one', async () => {

@@ -145,6 +145,18 @@ export interface LoginService {
     ip: string | null,
   ): Promise<CompleteEnrollmentResult>;
   /**
+   * Checks a signed-in user's current password (e.g. before changing it) with the same limits as
+   * a login: the per-IP slot and the account claim are taken before the check, failures count
+   * towards the account throttle, and exactly one Argon2 verification runs.
+   */
+  checkPassword(
+    userId: UserId,
+    password: string,
+    ip: string | null,
+  ): Promise<
+    { status: 'success' } | { status: 'failure' } | { status: 'rate_limited'; retryAfterMs: number }
+  >;
+  /**
    * Re-authentication (password + TOTP or recovery code) for sensitive actions; valid for
    * five minutes, see `isReauthFresh`. Failures count towards the account throttle, and after
    * `SESSION_AUTH_FAILURE_LIMIT` wrong confirmations in a row the session ends.
@@ -452,6 +464,22 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
       if (!session) return { status: 'failure' };
       await slot.refund();
       return { status: 'success', session, recoveryCodes: confirmed.value.recoveryCodes };
+    },
+
+    async checkPassword(userId, password, ip) {
+      const slot = await takeIpSlot(ip);
+      if ('status' in slot) return slot;
+      const user = await loadUser({ id: userId });
+      const eligible = user !== undefined && user.kind === 'human' && user.status === 'active';
+      const claim = eligible ? await claimAccount(user) : await dummyClaim();
+      const result = await verifyPassword(claim ? user!.passwordHash : null, password);
+      if (!claim || !result.ok) {
+        await attemptFailed(claim);
+        return { status: 'failure' };
+      }
+      await releaseClaim(claim);
+      await slot.refund();
+      return { status: 'success' };
     },
 
     async reauthenticate(sessionToken, password, code, ip) {

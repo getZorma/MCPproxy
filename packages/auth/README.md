@@ -14,7 +14,7 @@ already a transaction. Every time-dependent function accepts a `now` clock for t
 | Passwords | `hashPassword`, `verifyPassword`, `checkPasswordPolicy`, `passwordNeedsRehash`, `argon2Slots` (`Semaphore`, `ARGON2_MAX_CONCURRENCY`) |
 | TOTP | `beginTotpEnrollment`, `confirmTotpEnrollment`, `verifyTotpCode`, `consumeRecoveryCode`, `regenerateRecoveryCodes`, `resetTotp` |
 | Sessions | `createSession`, `validateSession`, `touchSession`, `rotateSession`, `revokeSession`, `revokeAllSessionsForUser`, `markSessionReauthenticated`, `isReauthFresh`, `verifyCsrfToken`, `purgeExpiredSessions`, `takeSessionAuthAttempt`, `endSessionIfAttemptsExhausted` |
-| Login | `createLoginService` (`beginLogin`, `completeLogin`, `startTotpEnrollment`, `completeTotpEnrollment`, `reauthenticate`), `logout` |
+| Login | `createLoginService` (`beginLogin`, `completeLogin`, `startTotpEnrollment`, `completeTotpEnrollment`, `checkPassword`, `reauthenticate`), `logout` |
 | Bootstrap | `isSetupRequired`, `issueSetupCode`, `createFirstAdmin` |
 | Rate limiting | `createDbRateLimiter` (`hit`, `take`, `peek`, `reset`), `createAuthFailureLimiter` (`takeAuthAttempt`, `takeAuthFailure`, `takeSetupCodeAttempt`), `createCallRateLimiter` / `getCallRateLimiter` (`takeCall`), `purgeRateCounters` |
 

@@ -238,9 +238,14 @@ test('the password can be changed, and the new one signs in', async () => {
   await page.getByRole('button', { name: 'Change password' }).click();
   await expect(page.getByText('The current password is not correct.')).toBeVisible();
 
-  await page.getByLabel('Current password').fill(PASSWORD);
-  await page.getByRole('button', { name: 'Change password' }).click();
-  await expect(page.getByText('Password changed')).toBeVisible();
+  // The wrong current password started the account's short throttle (1 s): retry until it passed.
+  await expect(async () => {
+    await page.getByLabel('Current password').fill(PASSWORD);
+    await page.getByLabel('New password', { exact: true }).fill(NEW_PASSWORD);
+    await page.getByLabel('Repeat new password').fill(NEW_PASSWORD);
+    await page.getByRole('button', { name: 'Change password' }).click();
+    await expect(page.getByText('Password changed')).toBeVisible({ timeout: 5_000 });
+  }).toPass({ intervals: [1_000, 2_000, 3_000], timeout: 45_000 });
 
   await expect(page.getByText('This session')).toBeVisible();
   await signOut();
