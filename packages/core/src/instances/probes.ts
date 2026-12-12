@@ -56,8 +56,9 @@ export function createProbes(deps: InstanceServiceDeps) {
   }
 
   /**
-   * Tests a stored instance with its stored secrets and records the outcome in `last_test_*`;
-   * nothing else changes.
+   * Tests a stored instance with its stored secrets and records the outcome in `last_test_*`,
+   * plus the certificate a failed TLS check saw (offered in the settings, e.g. to re-pin a renewed
+   * certificate); nothing else changes.
    */
   async function probeExisting(
     actor: Actor,
@@ -82,6 +83,7 @@ export function createProbes(deps: InstanceServiceDeps) {
         lastTestAt: sql`CURRENT_TIMESTAMP(3)`,
         lastTestOk: result.ok,
         lastTestError: result.ok ? null : result.message,
+        tlsObservedFingerprintSha256: observedFingerprint(result),
       })
       .where(
         and(
@@ -94,4 +96,11 @@ export function createProbes(deps: InstanceServiceDeps) {
   }
 
   return { probeInstance, probeExisting };
+}
+
+/** The certificate a failed TLS check saw, as stored bytes; null otherwise. */
+function observedFingerprint(result: ProbeResult): Buffer | null {
+  if (result.ok || result.kind !== 'tls') return null;
+  const hex = result.observedFingerprintSha256?.replaceAll(':', '').toLowerCase();
+  return hex && /^[0-9a-f]{64}$/.test(hex) ? Buffer.from(hex, 'hex') : null;
 }
