@@ -2,6 +2,11 @@ import { z } from 'zod';
 
 /** Instance slug; must match the CHECK constraint on `instances.slug`. */
 export const SLUG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+/**
+ * Slugs that would collide with a fixed dashboard route below `/servers/` (`/servers/new`). The
+ * instance service refuses them; add every new fixed segment under `/servers/` here.
+ */
+export const RESERVED_SLUGS: readonly string[] = ['new'];
 
 export const slugSchema = z.string().min(3).max(48).regex(SLUG_PATTERN);
 

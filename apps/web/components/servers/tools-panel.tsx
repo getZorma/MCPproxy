@@ -1,6 +1,6 @@
 'use client';
 
-import { Alert, Button } from '@heroui/react';
+import { Alert, Button, Switch } from '@heroui/react';
 import { inputVariants } from '@heroui/styles';
 import type { InstanceToolDto } from '@zorma/core';
 import type { Risk } from '@zorma/shared';
@@ -16,7 +16,6 @@ import { ConfirmDialog } from '@/components/dialogs/confirm-dialog';
 import { cn } from '@/components/ui/cn';
 import { RiskBadge } from '@/components/ui/risk-badge';
 import { Section } from '@/components/ui/section';
-import { Toggle } from '@/components/ui/toggle';
 import { RISK_CAP_TEXT, RISK_ORDER, blockedByCap, groupToolsByRisk } from '@/lib/ui/server-view';
 import type { ProbeView } from '@/lib/ui/probe';
 
@@ -233,12 +232,18 @@ export function ToolsPanel({
                   const capability = capabilities?.get(tool.name);
                   return (
                     <li key={tool.name} className="flex items-start gap-3 px-3 py-2.5">
-                      <Toggle
-                        label={`${tool.title} (${tool.name})`}
-                        checked={tool.enabled}
+                      <Switch
+                        aria-label={`${tool.title} (${tool.name})`}
+                        isSelected={tool.enabled}
                         onChange={(enabled) => void toggle(tool, enabled)}
                         className="mt-0.5"
-                      />
+                      >
+                        <Switch.Content>
+                          <Switch.Control>
+                            <Switch.Thumb />
+                          </Switch.Control>
+                        </Switch.Content>
+                      </Switch>
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <p className="text-sm font-medium text-foreground">
                           {tool.title}{' '}

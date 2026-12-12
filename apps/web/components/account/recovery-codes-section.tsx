@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { regenerateRecoveryCodesAction } from '@/app/(app)/me/security/actions';
 import { ConfirmDialog } from '../dialogs/confirm-dialog';
-import { ReauthDialog } from '../dialogs/reauth-dialog';
+import { useReauthRetry } from '../dialogs/use-reauth-retry';
 import { useWithCsrf } from '../csrf';
 import { RecoveryCodes } from '../auth/recovery-codes';
 
@@ -14,19 +14,17 @@ import { RecoveryCodes } from '../auth/recovery-codes';
 export function RecoveryCodesSection({ remaining }: { remaining: number }) {
   const router = useRouter();
   const withCsrf = useWithCsrf();
-  const [reauthOpen, setReauthOpen] = useState(false);
+  const { run, dialog } = useReauthRetry(
+    'Generating new recovery codes needs a fresh confirmation.',
+  );
   const [codes, setCodes] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   async function regenerate(): Promise<void> {
     setError(null);
-    const result = await regenerateRecoveryCodesAction(withCsrf({}));
+    const result = await run(() => regenerateRecoveryCodesAction(withCsrf({})));
     if (result.ok) {
       setCodes(result.data.codes);
-      return;
-    }
-    if (result.code === 'reauth_required') {
-      setReauthOpen(true);
       return;
     }
     setError(result.message);
@@ -72,12 +70,7 @@ export function RecoveryCodesSection({ remaining }: { remaining: number }) {
         confirmLabel="Generate new codes"
         onConfirm={regenerate}
       />
-      <ReauthDialog
-        isOpen={reauthOpen}
-        onOpenChange={setReauthOpen}
-        onSuccess={() => void regenerate()}
-        reason="Generating new recovery codes needs a fresh confirmation."
-      />
+      {dialog}
     </div>
   );
 }

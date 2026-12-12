@@ -10,6 +10,13 @@ if [ -z "${MASTER_KEY_FILE:-}" ]; then
   echo "MASTER_KEY_FILE is not set" >&2
   exit 1
 fi
+case "$MASTER_KEY_FILE" in
+  /*) ;;
+  *)
+    echo "MASTER_KEY_FILE must be an absolute path (got $MASTER_KEY_FILE)" >&2
+    exit 1
+    ;;
+esac
 if [ ! -r "$MASTER_KEY_FILE" ]; then
   echo "MASTER_KEY_FILE ($MASTER_KEY_FILE) is not readable by uid $(id -u)" >&2
   exit 1

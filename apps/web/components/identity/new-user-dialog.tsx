@@ -17,7 +17,7 @@ import { useState } from 'react';
 import { createUserAction } from '@/app/(app)/users/actions';
 import { useWithCsrf } from '../csrf';
 import { InviteLinkPanel } from './invite-link-panel';
-import { useReauthRunner } from './use-reauth-runner';
+import { useReauthRetry } from '@/components/dialogs/use-reauth-retry';
 
 interface Created {
   id: string;
@@ -28,7 +28,7 @@ interface Created {
 /** "New user": username, optional email, role and kind. Human users get a one-time invite link. */
 export function NewUserDialog() {
   const withCsrf = useWithCsrf();
-  const { run, dialog } = useReauthRunner('Creating an administrator needs a fresh confirmation.');
+  const { run, dialog } = useReauthRetry('Creating an administrator needs a fresh confirmation.');
   const [open, setOpen] = useState(false);
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');

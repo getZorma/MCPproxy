@@ -4,6 +4,7 @@ import {
   countAllowedTools,
   filterUsers,
   friendlyFailure,
+  friendlyResult,
   formatTimestamp,
   formatToolCounts,
   grantSource,
@@ -173,6 +174,23 @@ describe('friendlyFailure', () => {
     expect(friendlyFailure('This is the last active administrator')).toBe(
       'This is the last active administrator. Create or promote another administrator first, then try again.',
     );
+  });
+
+  it('explains it for an administrator who cannot sign in either', () => {
+    expect(
+      friendlyFailure(
+        'No other administrator can sign in, so this administrator cannot be removed',
+      ),
+    ).toBe(
+      'No other administrator can sign in, so this administrator cannot be removed. Create or promote another administrator first, then try again.',
+    );
+  });
+
+  it('applies to failed results only', () => {
+    const failed = { ok: false, message: 'This is the last administrator who can sign in' };
+    expect(friendlyResult(failed).message).toMatch(/Create or promote another administrator/);
+    const ok = { ok: true, data: 1 };
+    expect(friendlyResult(ok)).toBe(ok);
   });
 
   it('leaves other messages alone', () => {

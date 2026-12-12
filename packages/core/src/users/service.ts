@@ -172,17 +172,24 @@ async function lockAdminsAndTarget(
 }
 
 /**
- * True when taking admin rights from `target` would leave nobody able to administer. Only a
- * usable admin is protected, so an admin who cannot sign in (for example the bootstrap admin before
- * the first sign-in, or an invited one) never blocks anything.
+ * True when demoting, disabling or deleting `target` is refused: it is an active administrator
+ * and no *other* administrator can sign in. That keeps the system from ever ending up with no
+ * administrator who can sign in, and when it is already in that state (every remaining admin is
+ * invited, or lost their authenticator), it keeps the admins that are left: they are the way
+ * back (accepting the invite, enrolling again). Removing an admin who cannot sign in stays
+ * possible as long as someone who can is left. Disabled admins do not count either way.
  */
 const wouldRemoveLastAdmin = (target: LockedUser, otherUsableAdmins: number) =>
-  isUsableAdmin(target) && otherUsableAdmins === 0;
+  target.role === 'admin' && target.status === 'active' && otherUsableAdmins === 0;
 
-const lastAdminError = () =>
-  fail(ErrorCode.Conflict, 'This is the last administrator who can sign in', {
-    reason: 'last_admin',
-  });
+const lastAdminError = (target: LockedUser) =>
+  fail(
+    ErrorCode.Conflict,
+    isUsableAdmin(target)
+      ? 'This is the last administrator who can sign in'
+      : 'No other administrator can sign in, so this administrator cannot be removed',
+    { reason: 'last_admin' },
+  );
 
 export function createUserService(deps: UserServiceDeps) {
   const { db, audit, hasher, sessions } = deps;
@@ -438,7 +445,7 @@ export function createUserService(deps: UserServiceDeps) {
           if (!reauth.ok) return reauth;
         }
         if (status === 'disabled' && wouldRemoveLastAdmin(target, otherUsableAdmins)) {
-          return lastAdminError();
+          return lastAdminError(target);
         }
 
         await tx.update(users).set({ status }).where(eq(users.id, id));
@@ -478,7 +485,7 @@ export function createUserService(deps: UserServiceDeps) {
           return fail(ErrorCode.ValidationFailed, 'A service account cannot be an administrator');
         }
         if (role === 'user' && wouldRemoveLastAdmin(target, otherUsableAdmins)) {
-          return lastAdminError();
+          return lastAdminError(target);
         }
 
         await tx.update(users).set({ role }).where(eq(users.id, id));
@@ -506,7 +513,7 @@ export function createUserService(deps: UserServiceDeps) {
       return transact(db, async (tx) => {
         const { target, otherUsableAdmins } = await lockAdminsAndTarget(tx, id);
         if (!target) return notFound('User');
-        if (wouldRemoveLastAdmin(target, otherUsableAdmins)) return lastAdminError();
+        if (wouldRemoveLastAdmin(target, otherUsableAdmins)) return lastAdminError(target);
 
         const [removed] = await tx.delete(grants).where(eq(grants.userId, id));
         const deletedGrants = removed.affectedRows;

@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { createDb, createPool, users } from '@zorma/db';
 import { testDatabaseUrl } from '@zorma/db/testing';
 import { and, count, eq } from 'drizzle-orm';
-import { signInAs } from './dashboard-session';
+import { signInAs } from './browser';
 import { E2E_ADMIN, PUBLIC_ORIGIN } from './support';
 
 async function activeAdmins(): Promise<number> {

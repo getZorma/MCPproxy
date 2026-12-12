@@ -7,7 +7,9 @@ describe('buildCsp', () => {
     expect(csp).toContain(`script-src 'self' 'nonce-abc123' 'strict-dynamic'`);
     expect(csp).toContain(`style-src 'self' 'nonce-abc123'`);
     expect(csp).toContain(`frame-ancestors 'none'`);
-    expect(csp).toContain(`style-src-attr 'none'`);
+    expect(csp).toContain(`style-src-attr 'unsafe-inline'`);
+    expect(csp).toMatch(/style-src-elem 'self' 'nonce-[^']+';/);
+    expect(csp).not.toMatch(/style-src(-elem)? [^;]*unsafe-inline/);
     expect(csp).toContain(`object-src 'none'`);
     expect(csp).toContain(`base-uri 'self'`);
     expect(csp).toContain(`form-action 'self'`);

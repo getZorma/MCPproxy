@@ -7,7 +7,7 @@ import { addMemberAction, previewMembershipAction } from '@/app/(app)/groups/act
 import { formatToolCounts, scopeDescription, type MembershipAccess } from '@/lib/ui/identity';
 import { useWithCsrf } from '../csrf';
 import { RiskBadge } from '../ui/risk-badge';
-import { useReauthRunner } from './use-reauth-runner';
+import { useReauthRetry } from '@/components/dialogs/use-reauth-retry';
 
 export interface MembershipOption {
   id: string;
@@ -43,7 +43,7 @@ type Preview =
  */
 export function MembershipDialog(props: MembershipDialogProps) {
   const withCsrf = useWithCsrf();
-  const { run, dialog } = useReauthRunner(
+  const { run, dialog } = useReauthRetry(
     'This membership gives write access or more. Confirm your identity to continue.',
   );
   const addingUser = props.groupId !== undefined;

@@ -184,6 +184,7 @@ describe.skipIf(!hasTestDatabase())('instance service (MySQL)', () => {
         [{ connectorType: 'nope' }, 'connectorType'],
         [{ slug: 'Bad_Slug' }, 'slug'],
         [{ slug: 'ab' }, 'slug'],
+        [{ slug: 'new' }, 'slug'],
         [{ displayName: '   ' }, 'displayName'],
         [{ config: { baseUrl: 'http://pve.example.test' } }, 'config.baseUrl'],
         [{ config: { baseUrl: 'https://user:pw@pve.example.test' } }, 'config.baseUrl'],
@@ -620,9 +621,21 @@ describe.skipIf(!hasTestDatabase())('instance service (MySQL)', () => {
         });
         return original(client, signal);
       };
+      // The concurrent change is a database write inside the probe; the suite's 100 ms probe
+      // timeout is too tight for it on a busy machine.
+      const patient = createInstanceService({
+        db: t.db,
+        secretBox,
+        audit,
+        connectors: createConnectorRegistry([fake.connector]),
+        probeTimeoutMs: 10_000,
+      });
       try {
         const error = await failure(
-          svc.rotateSecrets(admin, dto.id, { secrets: { token: TOKEN_2 }, reauthenticated: true }),
+          patient.rotateSecrets(admin, dto.id, {
+            secrets: { token: TOKEN_2 },
+            reauthenticated: true,
+          }),
         );
         expect(error.code).toBe(ErrorCode.Conflict);
       } finally {

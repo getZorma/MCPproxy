@@ -19,8 +19,7 @@ import {
   DEFAULT_TLS_VALUE,
 } from '@/components/forms/connection-security-fieldset';
 import { SchemaForm } from '@/components/forms/schema-form';
-import { useReauthGate } from '@/components/reauth-gate';
-import { ClientOnly } from '@/components/ui/client-only';
+import { useReauthRetry } from '@/components/dialogs/use-reauth-retry';
 import { Section } from '@/components/ui/section';
 import type { ActionResult } from '@/lib/actions/action';
 import type { FieldSpec, FormPayload } from '@/lib/ui/schema-form';
@@ -137,7 +136,7 @@ function ConfigSection({
   secretFields,
 }: Pick<SettingsPanelProps, 'server' | 'configFields' | 'secretFields'>) {
   const withCsrf = useWithCsrf();
-  const gate = useReauthGate('Changing the base URL needs a fresh confirmation.');
+  const gate = useReauthRetry('Changing the base URL needs a fresh confirmation.');
 
   async function onSubmit(payload: FormPayload): Promise<ActionResult<null>> {
     const urlChanged = payload.config.baseUrl !== server.config.baseUrl;
@@ -203,7 +202,7 @@ function CredentialsSection({
   secretFields,
 }: Pick<SettingsPanelProps, 'server' | 'secretFields'>) {
   const withCsrf = useWithCsrf();
-  const gate = useReauthGate('Rotating credentials needs a fresh confirmation.');
+  const gate = useReauthRetry('Rotating credentials needs a fresh confirmation.');
   const [open, setOpen] = useState(false);
 
   async function onSubmit(payload: FormPayload): Promise<ActionResult<null>> {
@@ -260,7 +259,9 @@ function CredentialsSection({
 
 function SecuritySection({ server }: Pick<SettingsPanelProps, 'server'>) {
   const withCsrf = useWithCsrf();
-  const gate = useReauthGate('Changing which certificates are trusted needs a fresh confirmation.');
+  const gate = useReauthRetry(
+    'Changing which certificates are trusted needs a fresh confirmation.',
+  );
   const [tls, setTls] = useState<TlsFormValue>({
     ...DEFAULT_TLS_VALUE,
     mode: server.tls.mode,
@@ -328,17 +329,15 @@ function SecuritySection({ server }: Pick<SettingsPanelProps, 'server'>) {
             </p>
           </div>
         ) : null}
-        <ClientOnly>
-          <ConnectionSecurityFieldset
-            value={tls}
-            onChange={(value) => {
-              setTls(value);
-              setErrors({});
-            }}
-            host={hostOf(typeof server.config.baseUrl === 'string' ? server.config.baseUrl : '')}
-            errors={errors}
-          />
-        </ClientOnly>
+        <ConnectionSecurityFieldset
+          value={tls}
+          onChange={(value) => {
+            setTls(value);
+            setErrors({});
+          }}
+          host={hostOf(typeof server.config.baseUrl === 'string' ? server.config.baseUrl : '')}
+          errors={errors}
+        />
         {message ? (
           <Alert status={message.ok ? 'success' : 'danger'}>
             <Alert.Indicator />
@@ -416,7 +415,7 @@ function AvailabilitySection({ server }: Pick<SettingsPanelProps, 'server'>) {
 function DeleteSection({ server }: Pick<SettingsPanelProps, 'server'>) {
   const router = useRouter();
   const withCsrf = useWithCsrf();
-  const gate = useReauthGate('Deleting a server needs a fresh confirmation.');
+  const gate = useReauthRetry('Deleting a server needs a fresh confirmation.');
 
   return (
     <Section

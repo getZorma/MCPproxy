@@ -28,7 +28,7 @@ export default async function NewServerPage() {
   if (connectors.length === 0) notFound();
 
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-6 p-4 sm:p-6">
+    <div className="mx-auto w-full max-w-3xl space-y-6">
       <PageHeader
         title="Create an MCP server"
         description="Connect a system once; every user then reaches it through its own endpoint, with the grants you give."

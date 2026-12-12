@@ -6,7 +6,7 @@ import { Check } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useId, useState } from 'react';
 import { useWithCsrf } from '@/components/csrf';
-import { ReauthDialog } from '@/components/dialogs/reauth-dialog';
+import { useReauthRetry } from '@/components/dialogs/use-reauth-retry';
 import { cn } from '@/components/ui/cn';
 import {
   SETTING_FIELDS,
@@ -25,14 +25,16 @@ export function SettingsForm({ initial }: { initial: SettingsFormInput }) {
   const [formError, setFormError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const [reauthOpen, setReauthOpen] = useState(false);
+  const { run, dialog } = useReauthRetry(
+    'Changing these settings needs a fresh confirmation of your password and code.',
+  );
 
   async function submit() {
     setPending(true);
     setFormError(null);
     setSaved(null);
     try {
-      const result = await saveSettings(withCsrf(values));
+      const result = await run(() => saveSettings(withCsrf(values)));
       if (result.ok) {
         setErrors({});
         setSaved(
@@ -41,8 +43,6 @@ export function SettingsForm({ initial }: { initial: SettingsFormInput }) {
             : `Saved ${result.data.changed.length} setting${result.data.changed.length === 1 ? '' : 's'}.`,
         );
         router.refresh();
-      } else if (result.code === 'reauth_required') {
-        setReauthOpen(true);
       } else {
         setErrors(result.fieldErrors ?? {});
         // Messages for single fields are shown there; the rest goes into the summary.
@@ -104,12 +104,7 @@ export function SettingsForm({ initial }: { initial: SettingsFormInput }) {
         </div>
       </form>
 
-      <ReauthDialog
-        isOpen={reauthOpen}
-        onOpenChange={setReauthOpen}
-        reason="Changing these settings needs a fresh confirmation of your password and code."
-        onSuccess={() => void submit()}
-      />
+      {dialog}
     </>
   );
 }

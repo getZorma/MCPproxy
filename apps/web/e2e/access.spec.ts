@@ -6,16 +6,16 @@ import {
   startFakePve,
   type FakePve,
 } from '@zorma/connector-proxmox/testing';
+import { newDashboardContext, signInWithPassword, signInWithSession, viaProxy } from './browser';
 import {
   openSeed,
+  seededAdmin,
   seedHuman,
-  signedInContext,
-  signInSeededAdmin,
+  uniqueSuffix,
   value,
-  viaProxy,
-  type Seeded,
-  type SignedInUser,
-} from './access-support';
+  type Seed,
+  type SeededUser,
+} from './seed';
 import { PUBLIC_ORIGIN } from './support';
 
 const DESTRUCTIVE_TOOL = 'pve_guest_delete';
@@ -31,9 +31,9 @@ test.describe('access: grants, my servers, tokens', () => {
   test.setTimeout(120_000);
 
   let fake: FakePve;
-  let seed: Seeded;
-  let admin: SignedInUser;
-  let member: SignedInUser;
+  let seed: Seed;
+  let admin: SeededUser;
+  let member: SeededUser;
   let slug: string;
   let groupName: string;
   let expectedTools: string[];
@@ -42,9 +42,9 @@ test.describe('access: grants, my servers, tokens', () => {
     fake = await startFakePve();
     seed = await openSeed();
     const { services } = seed;
-    const unique = Date.now().toString(36);
+    const unique = uniqueSuffix();
     // The seeded admin, not a second one: the last-admin guard spec needs to be the only admin.
-    admin = await signInSeededAdmin(seed);
+    admin = await seededAdmin(seed);
     member = await seedHuman(seed, `access-user-${unique}`);
 
     groupName = `ops-${unique}`;
@@ -77,7 +77,7 @@ test.describe('access: grants, my servers, tokens', () => {
   });
 
   /** Fills the re-authentication dialog with the user's password and the next unused code. */
-  async function reauthenticate(page: Page, user: SignedInUser) {
+  async function reauthenticate(page: Page, user: SeededUser) {
     const dialog = page.getByRole('dialog', { name: /Confirm it/ });
     await expect(dialog).toBeVisible();
     await dialog.getByLabel('Password').fill(user.password);
@@ -120,8 +120,8 @@ test.describe('access: grants, my servers, tokens', () => {
   test('the access tab sits in the server layout and the wizard links open the drawer', async ({
     browser,
   }) => {
-    const context = await browser.newContext();
-    await signedInContext(context, admin);
+    const context = await newDashboardContext(browser);
+    await signInWithSession(context, admin.sessionToken);
     const page = await context.newPage();
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
@@ -160,8 +160,8 @@ test.describe('access: grants, my servers, tokens', () => {
   test('admin grants the group read access and the user one destructive tool', async ({
     browser,
   }) => {
-    const context = await browser.newContext();
-    await signedInContext(context, admin);
+    const context = await newDashboardContext(browser);
+    await signInWithSession(context, admin.sessionToken);
     const page = await context.newPage();
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
@@ -199,12 +199,13 @@ test.describe('access: grants, my servers, tokens', () => {
     await context.close();
   });
 
-  test('the user sees exactly the granted tools', async ({ browser }) => {
-    const context = await browser.newContext();
-    await signedInContext(context, member);
+  test('the user signs in and sees exactly the granted tools', async ({ browser }) => {
+    const context = await newDashboardContext(browser);
     const page = await context.newPage();
 
-    await page.goto(`${PUBLIC_ORIGIN}/me/servers`);
+    // The real sign-in pages: password, then a code; users land on their own server list.
+    await signInWithPassword(page, member);
+    await expect(page).toHaveURL(`${PUBLIC_ORIGIN}/me/servers`);
     await expect(page.getByRole('heading', { name: 'Access cluster' })).toBeVisible();
     await expect(page.getByText(`${PUBLIC_ORIGIN}/mcp/${slug}`)).toBeVisible();
     await expect(page.getByText(/Access from: .*Direct grant.*Group/)).toBeVisible();
@@ -214,8 +215,8 @@ test.describe('access: grants, my servers, tokens', () => {
   });
 
   test('the user creates a token, sees it once and uses it', async ({ browser }) => {
-    const context = await browser.newContext();
-    await signedInContext(context, member);
+    const context = await newDashboardContext(browser);
+    await signInWithSession(context, member.sessionToken);
     const page = await context.newPage();
 
     await page.goto(`${PUBLIC_ORIGIN}/me/tokens`);
@@ -246,8 +247,8 @@ test.describe('access: grants, my servers, tokens', () => {
   });
 
   test('the connect page puts a fresh token into the snippet, once', async ({ browser }) => {
-    const context = await browser.newContext();
-    await signedInContext(context, member);
+    const context = await newDashboardContext(browser);
+    await signInWithSession(context, member.sessionToken);
     const page = await context.newPage();
 
     await page.goto(`${PUBLIC_ORIGIN}/me/connect?server=${slug}`);
@@ -269,8 +270,8 @@ test.describe('access: grants, my servers, tokens', () => {
   });
 
   test('removing the grants takes the server away', async ({ browser }) => {
-    const context = await browser.newContext();
-    await signedInContext(context, admin);
+    const context = await newDashboardContext(browser);
+    await signInWithSession(context, admin.sessionToken);
     const page = await context.newPage();
 
     await page.goto(`${PUBLIC_ORIGIN}/servers/${slug}/access`);

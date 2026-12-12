@@ -32,6 +32,7 @@ services:
       # allowPublicKeyRetrieval is for the private compose network only. If the database is
       # elsewhere, connect over TLS instead (see docs/deployment.md).
       DATABASE_URL: mysql://zorma:${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}@mysql:3306/zorma?allowPublicKeyRetrieval=true
+      # Absolute path inside the container (the secret below); relative paths are refused.
       MASTER_KEY_FILE: /run/secrets/master_key
       TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}

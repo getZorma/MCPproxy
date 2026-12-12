@@ -223,8 +223,15 @@ export function formatTimestamp(date: Date | string | null | undefined, empty = 
 
 /** Service refusals the admin is likely to hit, with a hint on what to do next. */
 export function friendlyFailure(message: string): string {
-  if (/last (active )?administrator/i.test(message)) {
+  if (/last (active )?administrator|no other administrator can sign in/i.test(message)) {
     return `${message}. Create or promote another administrator first, then try again.`;
   }
   return message;
+}
+
+/** {@link friendlyFailure} applied to an action result. */
+export function friendlyResult<T extends { ok: boolean; message?: string }>(result: T): T {
+  return result.ok || result.message === undefined
+    ? result
+    : { ...result, message: friendlyFailure(result.message) };
 }
