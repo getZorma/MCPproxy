@@ -68,6 +68,8 @@ export const MAX_QUOTE_CHARS = 20_000;
 export const MAX_COMPOSE_ATTACHMENTS = 10;
 export const MAX_COMPOSE_ATTACHMENT_BYTES = 512 * KIB;
 export const MAX_ATTACHMENT_FILENAME_CHARS = 200;
+/** Original attachments one forward may carry: the preview lists every one of them in full. */
+export const MAX_FORWARD_ATTACHMENTS = 50;
 /** Largest message the connector submits or stores, including forwarded attachments. */
 export const MAX_OUTGOING_MESSAGE_BYTES = 25 * MIB;
 /** Body excerpt shown in a send preview (characters). */

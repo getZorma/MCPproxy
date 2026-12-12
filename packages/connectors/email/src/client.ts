@@ -653,11 +653,17 @@ export class EmailClient {
     );
   }
 
-  /** All folders; with `withCounts` also message and unseen counts (one STATUS per folder). */
-  async listFolders(options: CallOptions & { withCounts?: boolean } = {}): Promise<FolderInfo[]> {
+  /**
+   * All folders; with `withCounts` also message and unseen counts (one STATUS per folder).
+   * `fresh` skips the short-lived folder cache, for callers that decide on the current list.
+   */
+  async listFolders(
+    options: CallOptions & { withCounts?: boolean; fresh?: boolean } = {},
+  ): Promise<FolderInfo[]> {
     return this.#run(
       'list_folders',
       async (op) => {
+        if (options.fresh) this.#folderCache = undefined;
         const folders = await this.#listFolders(op, options.withCounts === true);
         return folders.map((f) => toFolderInfo(f, folders));
       },
