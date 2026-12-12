@@ -64,8 +64,7 @@ export const addMemberAction = action(
   { role: 'admin' },
   async (input, ctx) => {
     const services = await getServices();
-    // `groups.addMember` does not ask for re-authentication yet; membership in a group that
-    // reaches write or destructive tools is as sensitive as such a grant, so ask here.
+    // The service enforces this too; checking first gives the dialog a precise message.
     const access = unwrap(await membershipAccess(services, ctx.actor, input.groupId));
     if (access.needsReauth && !ctx.reauthenticated) {
       unwrap(
@@ -76,7 +75,7 @@ export const addMemberAction = action(
       );
     }
     const { added } = unwrap(
-      await services.groups.addMember(ctx.actor, input.groupId, input.userId),
+      await services.groups.addMember(ctx.actor, input.groupId, input.userId, ctx.reauthenticated),
     );
     refresh(input.groupId, input.userId);
     return { added };

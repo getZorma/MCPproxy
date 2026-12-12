@@ -32,12 +32,16 @@ export const createUserAction = action(
   async (input, ctx) => {
     const services = await getServices();
     const { user, invite } = unwrap(
-      await services.users.createUser(ctx.actor, {
-        username: input.username,
-        email: input.email || null,
-        role: input.role,
-        kind: input.kind,
-      }),
+      await services.users.createUser(
+        ctx.actor,
+        {
+          username: input.username,
+          email: input.email || null,
+          role: input.role,
+          kind: input.kind,
+        },
+        ctx.reauthenticated,
+      ),
     );
     refresh();
     return {
@@ -77,7 +81,7 @@ export const setStatusAction = action(
   { role: 'admin' },
   async (input, ctx) => {
     const services = await getServices();
-    unwrap(await services.users.setStatus(ctx.actor, input.id, input.status));
+    unwrap(await services.users.setStatus(ctx.actor, input.id, input.status, ctx.reauthenticated));
     refresh(input.id);
     return { saved: true };
   },
@@ -96,7 +100,9 @@ export const deleteUserAction = action(z.object({ id }), { role: 'admin' }, asyn
 /** A fresh invite link: the password reset of an existing user. */
 export const newInviteAction = action(z.object({ id }), { role: 'admin' }, async (input, ctx) => {
   const services = await getServices();
-  const invite = unwrap(await services.users.resetPassword(ctx.actor, input.id));
+  const invite = unwrap(
+    await services.users.resetPassword(ctx.actor, input.id, ctx.reauthenticated),
+  );
   return { url: await inviteUrl(invite.token), expiresAt: invite.expiresAt.toISOString() };
 });
 

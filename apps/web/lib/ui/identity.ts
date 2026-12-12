@@ -223,7 +223,7 @@ export function formatTimestamp(date: Date | string | null | undefined, empty = 
 
 /** Service refusals the admin is likely to hit, with a hint on what to do next. */
 export function friendlyFailure(message: string): string {
-  if (/last active administrator/i.test(message)) {
+  if (/last (active )?administrator/i.test(message)) {
     return `${message}. Create or promote another administrator first, then try again.`;
   }
   return message;

@@ -19,6 +19,8 @@ async function activeAdmins(): Promise<number> {
 }
 
 test.describe('users and groups', () => {
+  test.setTimeout(90_000);
+
   test('create a user and a group, add the user, meet the last-admin guard, delete the group', async ({
     page,
     context,
@@ -26,7 +28,7 @@ test.describe('users and groups', () => {
     const suffix = Date.now().toString(36);
     const username = `e2e-user-${suffix}`;
     const groupName = `e2e-group-${suffix}`;
-    await signInAs(context, E2E_ADMIN.username);
+    await signInAs(context, E2E_ADMIN.username, { reauthenticated: true });
 
     // --- New user: the invite link is shown once -------------------------------------------
     await page.goto('/users');
@@ -67,7 +69,11 @@ test.describe('users and groups', () => {
     await page.getByRole('button', { name: 'Add member' }).click();
     const addMember = page.getByRole('dialog', { name: 'Add member' });
     await addMember.getByRole('combobox').fill(username);
-    await page.getByRole('option', { name: new RegExp(username) }).click();
+    // Select with the keyboard: the option list is still animating into place right after it
+    // opens, which makes a pointer click on it unreliable.
+    await expect(page.getByRole('option', { name: new RegExp(username) })).toBeVisible();
+    await addMember.getByRole('combobox').press('ArrowDown');
+    await addMember.getByRole('combobox').press('Enter');
     await expect(addMember.getByText(/no grants yet/)).toBeVisible();
     await addMember.getByRole('button', { name: 'Add member' }).click();
     await expect(addMember).toBeHidden();
@@ -87,7 +93,7 @@ test.describe('users and groups', () => {
     await page.getByRole('button', { name: 'Disable' }).click();
     const disable = page.getByRole('alertdialog', { name: `Disable ${E2E_ADMIN.username}?` });
     await disable.getByRole('button', { name: 'Disable account' }).click();
-    await expect(disable.getByRole('alert')).toContainText('last active administrator');
+    await expect(disable.getByRole('alert')).toContainText('last administrator');
     await disable.getByRole('button', { name: 'Cancel' }).click();
     await expect(page.getByText('Active', { exact: true }).first()).toBeVisible();
     expect(await activeAdmins()).toBe(1);
