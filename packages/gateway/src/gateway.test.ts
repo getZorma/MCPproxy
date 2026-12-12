@@ -569,3 +569,46 @@ describe('tools/call execution', () => {
     expect(all.filter((m) => m.method === 'notifications/progress')).toHaveLength(0);
   });
 });
+
+describe('close', () => {
+  const slowCall = (h: Harness, intervalMs: number) =>
+    h.gateway.handle(
+      post(
+        rpc('tools/call', { name: 'demo_slow', arguments: { steps: 2, intervalMs } }),
+        bearer(h.aliceToken),
+      ),
+      'demo-main',
+    );
+  /** Waits until the gateway is inside the tool handler (the client was created for it). */
+  async function untilRunning(h: Harness) {
+    for (let i = 0; i < 100 && h.events.created.length === 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(h.events.created).toHaveLength(1);
+  }
+
+  it('lets a running tool call finish and write its audit row before it resolves', async () => {
+    const h = await setup();
+    const pending = slowCall(h, 100);
+    await untilRunning(h);
+
+    await h.gateway.close({ drainMs: 5_000 });
+    // Shutdown closes the database pool right after this; the audit row must already be written.
+    expect(h.audit.toolCalls).toHaveLength(1);
+    expect(h.audit.toolCalls[0]).toMatchObject({ toolName: 'demo_slow', outcome: 'ok' });
+    expect(h.events.aborts).toEqual([]);
+    expect(await result(await pending)).toHaveProperty('result.structuredContent.steps', 2);
+  });
+
+  it('cancels calls still running after the drain window and audits them as cancelled', async () => {
+    const h = await setup();
+    const pending = slowCall(h, 10_000);
+    await untilRunning(h);
+
+    await h.gateway.close({ drainMs: 50 });
+    expect(h.audit.toolCalls).toHaveLength(1);
+    expect(h.audit.toolCalls[0]).toMatchObject({ toolName: 'demo_slow', outcome: 'cancelled' });
+    expect(h.events.aborts).toEqual([{ step: 1, reason: 'AbortError' }]);
+    await pending;
+  });
+});

@@ -46,6 +46,9 @@ export const DEFAULT_TOOL_TIMEOUT_MS = 60_000;
 export const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
 
 /** JSON-RPC error for a tool that is unknown or not permitted; identical in both cases. */
+/** After the drain window, how long cancelled tool calls get to write their audit rows. */
+export const CANCELLED_CALL_GRACE_MS = 2_000;
+
 export const UNKNOWN_TOOL_CODE = -32602;
 export const UNKNOWN_TOOL_MESSAGE = 'Unknown tool';
 
@@ -94,6 +97,34 @@ export function createGateway(deps: GatewayDeps): Gateway {
   const running = new Map<string, AbortController>();
   const callKey = (tokenId: string, instanceId: string, id: unknown) =>
     `${tokenId}\u0000${instanceId}\u0000${JSON.stringify(id)}`;
+
+  /**
+   * Work that `close()` lets finish before it tears anything down: requests being handled and
+   * tool calls up to and including their audit row (a tool call can outlive the `Response` that
+   * `handle()` returned, because the result is streamed).
+   */
+  const inFlight = new Set<Promise<unknown>>();
+  function track<T>(work: Promise<T>): Promise<T> {
+    inFlight.add(work);
+    const done = () => inFlight.delete(work);
+    work.then(done, done);
+    return work;
+  }
+
+  /** Resolves once nothing is in flight or `ms` has passed, whichever comes first. */
+  async function drain(ms: number): Promise<void> {
+    const deadline = Date.now() + ms;
+    while (inFlight.size > 0 && Date.now() < deadline) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.allSettled([...inFlight]),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, deadline - Date.now());
+        }),
+      ]);
+      clearTimeout(timer);
+    }
+  }
 
   const mcp = createMcpHandler((ctx) => buildServer(contextOf(ctx)), {
     // Stateless 2025-era serving next to the 2026-07-28 per-request path; no sessions.
@@ -181,7 +212,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     });
 
     server.setRequestHandler('tools/call', (request, ctx) =>
-      callTool(rc, request.params.name, request.params.arguments ?? {}, ctx),
+      track(callTool(rc, request.params.name, request.params.arguments ?? {}, ctx)),
     );
 
     return server;
@@ -486,18 +517,32 @@ export function createGateway(deps: GatewayDeps): Gateway {
   }
 
   return {
-    async handle(req, slug) {
+    handle(req, slug) {
       const requestId = newId();
-      try {
-        return withMcpHeaders(await handleRequest(req, slug, requestId), {
-          'x-request-id': requestId,
-        });
-      } catch (error) {
-        log.error('mcp request failed', { requestId, error: errorName(error) });
-        return withMcpHeaders(internalErrorResponse(), { 'x-request-id': requestId });
-      }
+      return track(
+        (async () => {
+          try {
+            return withMcpHeaders(await handleRequest(req, slug, requestId), {
+              'x-request-id': requestId,
+            });
+          } catch (error) {
+            log.error('mcp request failed', { requestId, error: errorName(error) });
+            return withMcpHeaders(internalErrorResponse(), { 'x-request-id': requestId });
+          }
+        })(),
+      );
     },
-    async close() {
+    async close(options = {}) {
+      await drain(options.drainMs ?? 0);
+      if (running.size > 0) {
+        log.warn('cancelling tool calls still running at shutdown', { count: running.size });
+        for (const controller of running.values()) {
+          controller.abort(new DOMException('gateway shutting down', 'AbortError'));
+        }
+        // Cancelled calls still write their audit row; give them a moment before the caller
+        // closes the database pool.
+        await drain(CANCELLED_CALL_GRACE_MS);
+      }
       await mcp.close();
       await cache.close();
     },

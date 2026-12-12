@@ -61,15 +61,21 @@ export function getGateway(): Promise<Gateway> {
   return runtime.gateway;
 }
 
-/** Closes the gateway if it was built (aborts in-flight exchanges, disposes connector clients). */
-export async function closeGateway(): Promise<void> {
+/**
+ * Closes the gateway if it was built: lets in-flight requests and tool calls finish for up to
+ * `drainMs`, cancels the rest and disposes connector clients (see `Gateway.close`).
+ */
+export async function closeGateway(options: { drainMs?: number } = {}): Promise<void> {
   const runtime = getRuntime();
   const pending = runtime.gateway;
-  runtime.gateway = undefined;
   if (!pending) return;
   try {
-    await (await pending).close();
+    // Stays registered while it drains, so a request that still arrives is served by it (and
+    // waited for) instead of building a second gateway nobody closes.
+    await (await pending).close(options);
   } catch {
     // A gateway that failed to build has nothing to close.
+  } finally {
+    if (runtime.gateway === pending) runtime.gateway = undefined;
   }
 }
