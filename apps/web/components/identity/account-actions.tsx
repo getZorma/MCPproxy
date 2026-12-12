@@ -13,11 +13,11 @@ import {
   updateEmailAction,
 } from '@/app/(app)/users/actions';
 import type { ActionResult } from '@/lib/actions/action';
-import { friendlyFailure } from '@/lib/ui/identity';
+import { friendlyFailure, friendlyResult } from '@/lib/ui/identity';
 import { useWithCsrf } from '../csrf';
 import { ConfirmDialog } from '../dialogs/confirm-dialog';
 import { InviteLinkPanel } from './invite-link-panel';
-import { useReauthRunner } from './use-reauth-runner';
+import { useReauthRetry } from '@/components/dialogs/use-reauth-retry';
 
 export interface AccountUser {
   id: string;
@@ -111,7 +111,7 @@ function ActionRow({
 /** Role, enable/disable, invite link and two-factor reset of one user. */
 export function AccountActions({ user, isSelf }: { user: AccountUser; isSelf: boolean }) {
   const withCsrf = useWithCsrf();
-  const { run, dialog } = useReauthRunner('This change needs a fresh confirmation.');
+  const { run, dialog } = useReauthRetry('This change needs a fresh confirmation.');
   const [roleOpen, setRoleOpen] = useState(false);
   const [disableOpen, setDisableOpen] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
@@ -128,7 +128,7 @@ export function AccountActions({ user, isSelf }: { user: AccountUser; isSelf: bo
     setError(null);
     setNotice(null);
     try {
-      const result = await run(call);
+      const result = friendlyResult(await run(call));
       if (!result.ok) setError(result.message);
       else if (done) setNotice(done);
     } catch {
@@ -264,7 +264,9 @@ export function AccountActions({ user, isSelf }: { user: AccountUser; isSelf: bo
         }
         confirmLabel={nextRole === 'admin' ? 'Make administrator' : 'Make regular user'}
         variant={nextRole === 'admin' ? 'default' : 'danger'}
-        onConfirm={() => run(() => setRoleAction(withCsrf({ id: user.id, role: nextRole })))}
+        onConfirm={() =>
+          run(() => setRoleAction(withCsrf({ id: user.id, role: nextRole }))).then(friendlyResult)
+        }
       />
       <ConfirmDialog
         isOpen={disableOpen}
@@ -279,7 +281,11 @@ export function AccountActions({ user, isSelf }: { user: AccountUser; isSelf: bo
         }
         confirmLabel="Disable account"
         variant="danger"
-        onConfirm={() => run(() => setStatusAction(withCsrf({ id: user.id, status: 'disabled' })))}
+        onConfirm={() =>
+          run(() => setStatusAction(withCsrf({ id: user.id, status: 'disabled' }))).then(
+            friendlyResult,
+          )
+        }
       />
       <ConfirmDialog
         isOpen={resetOpen}
@@ -288,7 +294,9 @@ export function AccountActions({ user, isSelf }: { user: AccountUser; isSelf: bo
         description="The authenticator and all recovery codes are removed and every session of the user ends. They must enroll a new authenticator at the next sign-in. You will be asked to confirm your identity."
         confirmLabel="Reset two-factor"
         variant="danger"
-        onConfirm={() => run(() => resetTwoFactorAction(withCsrf({ id: user.id })))}
+        onConfirm={() =>
+          run(() => resetTwoFactorAction(withCsrf({ id: user.id }))).then(friendlyResult)
+        }
       />
 
       <Modal isOpen={invite !== null} onOpenChange={(open) => !open && setInvite(null)}>
@@ -324,7 +332,7 @@ export function AccountActions({ user, isSelf }: { user: AccountUser; isSelf: bo
 export function DeleteUser({ user, isSelf }: { user: AccountUser; isSelf: boolean }) {
   const withCsrf = useWithCsrf();
   const router = useRouter();
-  const { run, dialog } = useReauthRunner('Deleting a user needs a fresh confirmation.');
+  const { run, dialog } = useReauthRetry('Deleting a user needs a fresh confirmation.');
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -352,7 +360,9 @@ export function DeleteUser({ user, isSelf }: { user: AccountUser; isSelf: boolea
         variant="danger"
         confirmText={user.username}
         onConfirm={async () => {
-          const result = await run(() => deleteUserAction(withCsrf({ id: user.id })));
+          const result = friendlyResult(
+            await run(() => deleteUserAction(withCsrf({ id: user.id }))),
+          );
           if (result.ok) router.push('/users');
           return result;
         }}

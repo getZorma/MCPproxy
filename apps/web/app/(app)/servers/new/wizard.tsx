@@ -11,7 +11,7 @@ import {
 } from '@/components/forms/connection-security-fieldset';
 import { SchemaForm } from '@/components/forms/schema-form';
 import { ProbeChecklist, type ProbeStep } from '@/components/probe-checklist';
-import { useReauthGate } from '@/components/reauth-gate';
+import { useReauthRetry } from '@/components/dialogs/use-reauth-retry';
 import { ProbeResult } from '@/components/servers/probe-result';
 import { cn } from '@/components/ui/cn';
 import { Panel } from '@/components/ui/section';
@@ -53,7 +53,7 @@ const RUNNING: ProbeStep[] = [
 export function NewServerWizard({ connectors }: { connectors: WizardConnector[] }) {
   const router = useRouter();
   const withCsrf = useWithCsrf();
-  const gate = useReauthGate(
+  const gate = useReauthRetry(
     'Creating a server with certificate verification off needs a fresh confirmation.',
   );
 

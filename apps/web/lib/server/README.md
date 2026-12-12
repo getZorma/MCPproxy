@@ -5,19 +5,19 @@ actions never construct services, read cookies or parse headers themselves. All 
 stays in the services (`@zorma/core`, `@zorma/auth`); actions only validate input, call services
 and map results.
 
-| File | What it gives you |
-| --- | --- |
-| `container.ts` | `getServices()` — every service, built once per process |
-| `session.ts` | `requireUser()`, `requireAdmin()`, `requirePendingLogin()`, `redirectIfSignedIn()`, `getSignedInUser()`, cookie helpers |
-| `auth-flows.ts` | `signIn`, `verifySecondFactor`, `beginEnrollment`, `completeEnrollment`, `reauthenticate`, `signOut`, `completeSetup` |
-| `actions.ts` | ready-made Server Actions: `reauthAction`, `signOutAction` |
-| `account.ts` | the signed-in user's own profile, e-mail, password, sessions and recovery codes (`getOwnProfile`, `updateOwnEmail`, `changeOwnPassword`, `listOwnSessions`, `regenerateOwnRecoveryCodes`, …) |
-| `invite.ts` | `peekInvite(token)`: is an invite link still usable, and for whom (does not consume it) |
-| `request.ts` | `getRequestMeta()` (client IP, user agent, request id), `actorFor()` |
-| `routes.ts` | `ROUTES` (login, verify, enroll, setup, invite paths), `isPublicPath()` |
-| `services.ts` | `createServices()` (pure factory, used by tests), `Services`, `passwordPolicyMessage()` |
-| `gateway-deps.ts` | the real `GatewayDeps` for `@zorma/gateway` (used by `lib/gateway.ts`) |
-| `boot.ts` | start-up sequence, called from `instrumentation.ts` |
+| File              | What it gives you                                                                                                                                                                            |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `container.ts`    | `getServices()` — every service, built once per process                                                                                                                                      |
+| `session.ts`      | `requireUser()`, `requireAdmin()`, `requirePendingLogin()`, `redirectIfSignedIn()`, `getSignedInUser()`, cookie helpers                                                                      |
+| `auth-flows.ts`   | `signIn`, `verifySecondFactor`, `beginEnrollment`, `completeEnrollment`, `reauthenticate`, `signOut`, `completeSetup`                                                                        |
+| `actions.ts`      | ready-made Server Actions: `reauthAction`, `signOutAction`                                                                                                                                   |
+| `account.ts`      | the signed-in user's own profile, e-mail, password, sessions and recovery codes (`getOwnProfile`, `updateOwnEmail`, `changeOwnPassword`, `listOwnSessions`, `regenerateOwnRecoveryCodes`, …) |
+| `invite.ts`       | `peekInvite(token)`: is an invite link still usable, and for whom (does not consume it)                                                                                                      |
+| `request.ts`      | `getRequestMeta()` (client IP, user agent, request id), `actorFor()`                                                                                                                         |
+| `routes.ts`       | `ROUTES` (login, verify, enroll, setup, invite paths), `isPublicPath()`                                                                                                                      |
+| `services.ts`     | `createServices()` (pure factory, used by tests), `Services`, `passwordPolicyMessage()`                                                                                                      |
+| `gateway-deps.ts` | the real `GatewayDeps` for `@zorma/gateway` (used by `lib/gateway.ts`)                                                                                                                       |
+| `boot.ts`         | start-up sequence, called from `instrumentation.ts`                                                                                                                                          |
 
 ## Getting services
 
@@ -67,7 +67,7 @@ export default async function UsersPage() {
 ```
 
 - `requireUser(): Promise<SignedIn>` — `{ user: { id, username, role, totpEnrolled }, session,
-  actor, reauthFresh, csrfToken }`. No session → `redirect('/login')`; second factor pending →
+actor, reauthFresh, csrfToken }`. No session → `redirect('/login')`; second factor pending →
   `redirect('/login/verify')` or `redirect('/login/enroll')`.
 - `requireAdmin(): Promise<SignedIn>` — the same, plus `notFound()` for non-admins.
 - Both are wrapped in React `cache()`: call them in the layout **and** in every page (layouts and
@@ -107,11 +107,16 @@ export const createGrant = action(grantInputSchema, { role: 'admin' }, async (in
   // The grant service decides itself whether re-auth is needed (write level and above) and
   // answers `reauth_required`; pass it the session's state.
   return unwrap(
-    await services.grants.createGrant(ctx.actor, { ...input, reauthenticated: ctx.reauthenticated }),
+    await services.grants.createGrant(ctx.actor, {
+      ...input,
+      reauthenticated: ctx.reauthenticated,
+    }),
   );
 });
 
-export const deleteInstance = action(z.object({ id: z.uuid() }), { role: 'admin', reauth: true },
+export const deleteInstance = action(
+  z.object({ id: z.uuid() }),
+  { role: 'admin', reauth: true },
   async ({ id }, ctx) => unwrap(await (await getServices()).instances.softDelete(ctx.actor, id)),
 );
 ```
@@ -157,34 +162,27 @@ Server components can read it from `requireUser().csrfToken` as well.
 
 ### Triggering and consuming `reauth_required`
 
+Route every Server Action that may need a fresh confirmation through `useReauthRetry`: when the
+action answers `reauth_required`, it opens the `ReauthDialog` and, after password and code were
+confirmed, runs the same call once more. `run` resolves with the final result; closing the dialog
+resolves with a "Confirmation cancelled" failure (`REAUTH_CANCELLED`).
+
 ```tsx
 'use client';
-import { useState } from 'react';
-import { ReauthDialog } from '@/components/dialogs/reauth-dialog';
+import { useReauthRetry } from '@/components/dialogs/use-reauth-retry';
 
-const [reauthOpen, setReauthOpen] = useState(false);
-const [retry, setRetry] = useState<(() => void) | null>(null);
+const { run, dialog } = useReauthRetry('Deleting a server needs a fresh confirmation.');
 
 async function onDelete() {
-  const result = await deleteInstance(withCsrf({ id }));
-  if (!result.ok && result.code === 'reauth_required') {
-    setRetry(() => onDelete);
-    setReauthOpen(true);
-    return;
-  }
-  // handle result
+  const result = await run(() => deleteServer(withCsrf({ id })));
+  // handle result (ok, or a failure to show, including the cancelled confirmation)
 }
 
-<ReauthDialog
-  isOpen={reauthOpen}
-  onOpenChange={setReauthOpen}
-  onSuccess={() => retry?.()}
-  reason="Deleting an instance needs a fresh confirmation."
-/>;
+return <>…{dialog}</>;
 ```
 
-Without an `onReauth` prop the dialog calls `reauthAction` from `@/lib/server/actions` with the
-session's CSRF token; a success unlocks `{ reauth: true }` actions for five minutes.
+`run` composes with `ConfirmDialog.onConfirm` and with forms. A successful confirmation unlocks
+`{ reauth: true }` actions and the services' own checks for five minutes.
 
 ## Actor, client IP and request id
 
@@ -208,7 +206,7 @@ Paths are in `ROUTES`: `/login`, `/login/verify`, `/login/enroll`, `/setup`, `/i
 The helpers in `auth-flows.ts` set and clear the session cookie; call them **from Server
 Actions** (Next.js allows cookie writes only there and in route handlers), not during rendering.
 These actions are not wrapped in `action()` — there is no full session yet — and are protected by
-the Origin check in `proxy.ts`. All results are plain objects; never tell the user *why* a login
+the Origin check in `proxy.ts`. All results are plain objects; never tell the user _why_ a login
 failed beyond "username, password or code is not correct".
 
 **`/login`** (page: `await redirectIfSignedIn()`; it already redirects to `/setup` while no admin
