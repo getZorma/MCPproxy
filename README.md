@@ -2,17 +2,50 @@
 
 # zorma-mcptools
 
-A self-hosted MCP gateway with a web dashboard. An admin creates MCP server instances from
-connector types (first connector: Proxmox VE) by entering a base URL and an API token; every
-instance gets its own endpoint `/mcp/<slug>`. Users and groups receive grants per instance, and
-the gateway filters `tools/list` and re-authorizes every `tools/call` against personal access
-tokens.
+A self-hosted MCP gateway with a web dashboard.
 
-One Next.js app serves both the dashboard and the MCP endpoints; MySQL 8.4 stores everything.
-Design decisions, repository layout and conventions are in
-[docs/architecture.md](docs/architecture.md). Read it before contributing.
+MCP clients such as Claude Code, Cursor or VS Code need credentials for the systems they work with. Handing every user or agent a shared API token for, say, a Proxmox cluster gives them all the same rights and leaves no record of who did what. This gateway sits in between. An administrator enters the upstream credential once. Users get **personal tokens** and **grants**: per server, up to a risk level, or per tool. The gateway shows each client only the tools its token may use, checks every call again, and writes every call to an audit log.
 
-## Quick start (development)
+One Next.js app serves the dashboard and the MCP endpoints. MySQL 8.4 stores everything. The first connector is **Proxmox VE**.
+
+## Features
+
+- **MCP servers from connectors.** An admin creates a server by entering a base URL and an API token. A connection test (DNS/TCP, TLS, authentication, privileges, version) runs before anything is saved. Every server gets its own endpoint `/mcp/<slug>`. The gateway tests each enabled server about once a minute.
+- **Proxmox VE connector.** 31 tools: 19 read, 8 write, 4 destructive. Destructive tools use a two-step confirmation (preview, then a short-lived token). See [docs/proxmox.md](docs/proxmox.md).
+- **Grants and caps.** Users and groups get grants per server: the whole server, every tool up to a risk level (`read` < `write` < `destructive`), or single tools, with an optional expiry. Per server there is a risk cap and a switch for every tool. Access is denied by default; caps win over grants.
+- **Personal access tokens.** Bearer tokens with a mandatory expiry, an optional risk limit and an optional restriction to chosen servers. Shown once, stored as a hash, revocable and rotatable.
+- **Roles.** `admin` manages the dashboard and has no MCP access by itself; `user`. Accounts are people or service accounts.
+- **Two-factor authentication for everyone.** TOTP is mandatory, with 10 recovery codes. Sensitive actions ask for password and code again (re-authentication).
+- **Per-server upstream TLS.** System trust store, custom CA, pinned fingerprint, or (flagged as "TLS unverified") no verification. Plain `http://` upstreams are refused.
+- **Audit log.** Every tool call, allowed or denied, and every dashboard change, with filters, CSV export and a retention period.
+- **Encrypted secrets.** Upstream credentials and authenticator seeds are encrypted with AES-256-GCM using a key file you control.
+- **Connect snippets.** Ready-made configuration for Claude Code, Cursor, VS Code, Claude Desktop (through `mcp-remote`) and curl.
+- **Operations.** Health endpoints, graceful shutdown, a proxy diagnostics page in the dashboard.
+
+## How it works
+
+1. A client sends `POST /mcp/<slug>` with `Authorization: Bearer <token>`. Your reverse proxy terminates TLS in front of the app.
+2. The gateway checks the token first, then the server, the caps and the grants. A failure gives the same `401` or `404` whatever the reason.
+3. `tools/list` returns only the tools this caller may use. `tools/call` is authorized again; a tool that is not permitted looks like an unknown tool.
+4. The connector calls the upstream system (for example the Proxmox API) with the server's stored credential.
+5. The call and its outcome are written to the audit log.
+
+Design decisions and the repository layout are in [docs/architecture.md](docs/architecture.md).
+
+## Quick start with Docker
+
+For a production-like run. You provide the reverse proxy, the public host name and the TLS certificate. The proxy has requirements the app relies on for security decisions, so read the deployment guide before you open the gateway to anyone: [docs/deployment.md](docs/deployment.md).
+
+In short:
+
+1. Copy `compose.prod.example.yaml` to `compose.prod.yaml`.
+2. Create the master key `secrets/master.key` (32 random bytes) and a `.env` next to the compose file with `PUBLIC_BASE_URL=https://gateway.example.com` and `MYSQL_PASSWORD`.
+3. `docker compose -f compose.prod.yaml up -d --build`.
+4. Read the one-time **setup code** from the log (`docker compose -f compose.prod.yaml logs app`), open `https://gateway.example.com/setup` and create the first administrator.
+
+Back up the master key separately from the database. Without it the stored credentials cannot be decrypted. The exact steps, backup, upgrade and the go-live checklist are in the deployment guide.
+
+## Quick start for development
 
 Requirements: Node 26, pnpm 12, Docker.
 
@@ -24,10 +57,24 @@ pnpm db:migrate                 # apply migrations and seed required rows
 pnpm --filter web dev           # http://localhost:3000
 ```
 
-On the first start the server prints a one-time setup code to its log; open
-<http://localhost:3000/setup> and enter it to create the first admin (who then enrolls TOTP).
+On the first start the server prints a one-time **setup code** to its log (valid for 30 minutes; restart the server for a new one):
 
-Check it works:
+```text
+========================================================================
+  FIRST-RUN SETUP
+  Open http://localhost:3000/setup and enter this one-time setup code:
+
+      XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X
+
+  Valid until 2026-01-01T12:30:00.000Z. Restart the server for a new one.
+========================================================================
+```
+
+Open <http://localhost:3000/setup>, enter the code and choose a username and password. You then set up two-step verification (an authenticator app) and save your recovery codes.
+
+**Master key.** If `MASTER_KEY_FILE` is not set (leave it unset in `.env`), `pnpm --filter web dev` and `pnpm --filter web start` use `<repository>/.data/master.key` and create it on the first start, with a loud warning. Back it up if the data matters: it encrypts every upstream secret and authenticator seed. A custom `MASTER_KEY_FILE` must be an absolute path.
+
+Check that it works:
 
 ```sh
 curl -i http://localhost:3000/api/health/live
@@ -35,18 +82,66 @@ curl -i http://localhost:3000/api/health/ready
 curl -i -X POST http://localhost:3000/mcp/example   # 401 without a bearer token
 ```
 
-## Scripts
+To change the port, set it in `PUBLIC_BASE_URL` in `.env` and start with `pnpm --filter web exec next dev -p <port>`. The public URL, the port and the `Host` header must agree: the app refuses requests whose host does not match `PUBLIC_BASE_URL`.
 
-| Script             | What it does                                                               |
-| ------------------ | -------------------------------------------------------------------------- |
-| `pnpm lint`        | ESLint (type-aware) and Prettier check                                     |
-| `pnpm format`      | Prettier write                                                             |
-| `pnpm typecheck`   | `tsc` (TypeScript 7) in every package, after `next typegen` for the app    |
-| `pnpm test`        | Vitest; MySQL integration tests run when `TEST_DATABASE_URL` is set        |
-| `pnpm build`       | Production build of `apps/web` (standalone output)                         |
-| `pnpm db:up`       | Start the development database and wait until it is healthy                |
-| `pnpm db:down`     | Stop it (data stays in the `mysql-data` volume; `docker compose down -v` deletes it) |
-| `pnpm db:generate` | Generate a SQL migration from schema changes in `packages/db/src/schema`   |
-| `pnpm db:migrate`  | Apply pending migrations to `DATABASE_URL`                                 |
+The dev database is shared by everything that uses this compose project. `pnpm db:down` stops it; `docker compose down -v` also deletes its data.
 
 Run the production build locally with `pnpm build && pnpm --filter web start`.
+
+## Repository layout
+
+```text
+apps/web/                 Next.js app (the only deployable): dashboard and /mcp/<slug>
+packages/
+  shared/                 types, schemas, configuration parsing
+  connector-sdk/          what a connector implements; upstream HTTP with TLS modes
+  connectors/proxmox/     the Proxmox VE connector (tools, privilege mapping, test fake)
+  db/                     Drizzle schema, migrations, migrate script
+  auth/                   passwords, TOTP, sessions, tokens, secret encryption, policy
+  core/                   services: servers, users, groups, grants, audit, settings
+  gateway/                MCP request handling (framework-free)
+  jobs/                   in-process scheduler: health checks, purges
+docker/                   Dockerfile and entrypoint
+docs/                     documentation (below)
+compose.yaml              MySQL for development and tests
+compose.prod.example.yaml example production stack
+```
+
+## Scripts
+
+| Script                       | What it does                                                                         |
+| ---------------------------- | ------------------------------------------------------------------------------------ |
+| `pnpm lint`                  | ESLint (type-aware) and Prettier check                                               |
+| `pnpm format`                | Prettier write                                                                       |
+| `pnpm typecheck`             | `tsc` (TypeScript 7) in every package, after `next typegen` for the app              |
+| `pnpm test`                  | Vitest; MySQL integration tests run when `TEST_DATABASE_URL` is set                  |
+| `pnpm build`                 | Production build of `apps/web` (standalone output)                                   |
+| `pnpm db:up`                 | Start the development database and wait until it is healthy                          |
+| `pnpm db:down`               | Stop it (data stays in the `mysql-data` volume; `docker compose down -v` deletes it) |
+| `pnpm db:generate`           | Generate a SQL migration from schema changes in `packages/db/src/schema`             |
+| `pnpm db:migrate`            | Apply pending migrations to `DATABASE_URL`                                           |
+| `pnpm --filter web dev`      | Start the app in development mode                                                    |
+| `pnpm --filter web start`    | Run the standalone production build locally with the repository's `.env`             |
+| `pnpm --filter web test:e2e` | Playwright browser tests (after `pnpm build`; needs `TEST_DATABASE_URL`)             |
+
+## Documentation
+
+| Document                                     | For                                                                                       |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| [docs/admin-guide.md](docs/admin-guide.md)   | Administrators: first run, servers, users, groups, permissions, audit, troubleshooting    |
+| [docs/user-guide.md](docs/user-guide.md)     | Users: invite, tokens, connecting Claude Code, Cursor, VS Code, Claude Desktop            |
+| [docs/proxmox.md](docs/proxmox.md)           | Preparing Proxmox VE, TLS options, and the tool reference                                 |
+| [docs/security.md](docs/security.md)         | Threat model, token and two-factor advice, what is logged                                 |
+| [docs/deployment.md](docs/deployment.md)     | Operators: Docker Compose, reverse proxy requirements, backup, upgrade, go-live checklist |
+| [docs/architecture.md](docs/architecture.md) | Contributors: decisions, request handling, repository conventions                         |
+
+## Current limitations
+
+- **Single replica.** One application instance only. Rate limits, confirmation tokens and caches live in the process.
+- **Bearer tokens only.** There is no OAuth yet. A personal access token is a long-lived secret that works from anywhere until it expires or is revoked.
+- **One connector.** Proxmox VE. Connectors are compiled in; there is no plugin loading.
+- **Proxmox VE 9.x is the target;** 8.x is best effort. The connector has been tested against a fake of the Proxmox API that is checked against the official API schema, **not yet against a real Proxmox cluster**.
+- **Shared upstream credential.** All users of a server act through one API token. The gateway is the only authorization boundary. Use a least-privilege token. See [docs/security.md](docs/security.md).
+- **No master key rotation.** Replacing the key makes stored secrets unreadable.
+- **MySQL 8.4 only.** No MariaDB, no other database.
+- **No built-in account recovery for the only administrator.** Keep a second administrator. See the [administrator guide](docs/admin-guide.md#lost-authenticator-of-the-only-administrator).
