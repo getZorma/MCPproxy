@@ -1,10 +1,10 @@
+import { RESERVED_SLUGS, SLUG_PATTERN } from '@zorma/shared';
+
+export { RESERVED_SLUGS };
+
 /** Same limits as the instance service (`validateSlug` in `@zorma/core`). */
 export const SLUG_MIN = 3;
 export const SLUG_MAX = 48;
-const SLUG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-
-/** Slugs that would collide with a fixed route below `/servers`. */
-export const RESERVED_SLUGS: readonly string[] = ['new'];
 
 /** Suggests a slug from a display name: lower-case words joined by single hyphens. */
 export function slugFromName(name: string): string {

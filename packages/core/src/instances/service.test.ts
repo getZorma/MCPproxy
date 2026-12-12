@@ -184,6 +184,7 @@ describe.skipIf(!hasTestDatabase())('instance service (MySQL)', () => {
         [{ connectorType: 'nope' }, 'connectorType'],
         [{ slug: 'Bad_Slug' }, 'slug'],
         [{ slug: 'ab' }, 'slug'],
+        [{ slug: 'new' }, 'slug'],
         [{ displayName: '   ' }, 'displayName'],
         [{ config: { baseUrl: 'http://pve.example.test' } }, 'config.baseUrl'],
         [{ config: { baseUrl: 'https://user:pw@pve.example.test' } }, 'config.baseUrl'],

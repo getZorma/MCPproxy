@@ -1,3 +1,4 @@
+import { RESERVED_SLUGS } from '@zorma/shared';
 import { describe, expect, it } from 'vitest';
 import { nextFreeSlug, slugBase, validateSlug } from './slug.ts';
 
@@ -12,6 +13,16 @@ describe('validateSlug', () => {
       expect(validateSlug(slug).ok).toBe(false);
     },
   );
+
+  it.each(RESERVED_SLUGS)('rejects the reserved route segment %s', (slug) => {
+    const result = validateSlug(slug);
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.error).toMatch(/reserved/);
+  });
+
+  it('reserves the fixed segments below /servers/', () => {
+    expect(RESERVED_SLUGS).toContain('new');
+  });
 });
 
 describe('nextFreeSlug', () => {
