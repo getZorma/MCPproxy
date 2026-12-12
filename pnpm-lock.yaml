@@ -214,6 +214,9 @@ importers:
       '@zorma/auth':
         specifier: workspace:*
         version: link:../../packages/auth
+      '@zorma/connector-email':
+        specifier: workspace:*
+        version: link:../../packages/connectors/email
       '@zorma/connector-proxmox':
         specifier: workspace:*
         version: link:../../packages/connectors/proxmox
@@ -372,6 +375,9 @@ importers:
       '@zorma/auth':
         specifier: workspace:*
         version: link:../auth
+      '@zorma/connector-email':
+        specifier: workspace:*
+        version: link:../connectors/email
       '@zorma/connector-proxmox':
         specifier: workspace:*
         version: link:../connectors/proxmox
