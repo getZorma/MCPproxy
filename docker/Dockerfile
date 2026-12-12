@@ -45,7 +45,8 @@ FROM ${NODE_IMAGE} AS runtime
 ARG ZORMA_VERSION=""
 ARG ZORMA_COMMIT=""
 LABEL org.opencontainers.image.version="${ZORMA_VERSION}" \
-      org.opencontainers.image.revision="${ZORMA_COMMIT}"
+      org.opencontainers.image.revision="${ZORMA_COMMIT}" \
+      org.opencontainers.image.licenses="AGPL-3.0-only"
 ENV ZORMA_VERSION=${ZORMA_VERSION} \
     ZORMA_COMMIT=${ZORMA_COMMIT}
 ENV NODE_ENV=production \
