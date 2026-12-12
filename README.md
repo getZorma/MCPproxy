@@ -43,7 +43,7 @@ curl -fsSLO https://github.com/getZorma/MCPproxy/releases/latest/download/setup.
 bash setup.sh --url https://gateway.example.com
 ```
 
-It installs Docker if needed, creates the configuration and the master key, starts the app on `127.0.0.1:3000` for your proxy and prints the setup code. `./setup.sh update`, `backup` and `restore <dir>` do what they say. From a checkout, `scripts/setup.sh` builds the image from the source tree instead.
+It installs Docker if needed, creates the configuration and the master key, starts the app on port 3000 (all interfaces; only your proxy may be able to reach it) and prints the setup code. `./setup.sh update`, `backup` and `restore <dir>` do what they say. From a checkout, `scripts/setup.sh` builds the image from the source tree instead.
 
 By hand, in short:
 
