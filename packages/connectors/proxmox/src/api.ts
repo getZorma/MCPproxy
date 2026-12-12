@@ -58,6 +58,55 @@ export const API = {
     params: ['vmid', 'storage', 'mode', 'compress', 'notes-template', 'protected'],
   },
 
+  // Create. Only the parameters the create tool builds itself; restore (`archive`, `restore`,
+  // `force`), passwords and free-form options are deliberately not listed.
+  guestCreate: {
+    method: 'POST',
+    path: '/nodes/{node}/{type}',
+    params: {
+      qemu: [
+        'vmid',
+        'name',
+        'cores',
+        'memory',
+        'ostype',
+        'cpu',
+        'bios',
+        'efidisk0',
+        'scsihw',
+        'scsi0',
+        'ide2',
+        'net0',
+        'boot',
+        'agent',
+        'description',
+        'tags',
+        'onboot',
+        'start',
+        'pool',
+      ],
+      lxc: [
+        'vmid',
+        'hostname',
+        'ostemplate',
+        'cores',
+        'memory',
+        'swap',
+        'rootfs',
+        'net0',
+        'unprivileged',
+        'features',
+        'ssh-public-keys',
+        'description',
+        'tags',
+        'onboot',
+        'start',
+        'pool',
+      ],
+    },
+    types: BOTH,
+  },
+
   guestStatus: { method: 'GET', path: `${G}/status/current`, params: [], types: BOTH },
   guestConfig: { method: 'GET', path: `${G}/config`, params: ['current', 'snapshot'], types: BOTH },
   guestConfigUpdate: {
@@ -149,6 +198,15 @@ export const API = {
 } as const satisfies Record<string, Endpoint>;
 
 export type EndpointId = keyof typeof API;
+
+/**
+ * Name of a parameter in the PVE API schema: indexed options are declared once as `scsi[n]`,
+ * `net[n]`, … and sent as `scsi0`, `net0`, ….
+ */
+export function schemaParamName(param: string): string {
+  const m = /^(scsi|ide|sata|virtio|net)(\d+)$/.exec(param);
+  return m ? `${m[1]}[n]` : param;
+}
 
 /** Parameters an endpoint accepts for a guest type. */
 export function endpointParams(ep: Endpoint, type: GuestType | undefined): readonly string[] {

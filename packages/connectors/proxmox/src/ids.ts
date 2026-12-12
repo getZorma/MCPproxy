@@ -29,6 +29,15 @@ export const snapnameSchema = z
   .regex(SNAPNAME_RE, 'Snapshot names start with a letter and use letters, digits, - and _ (2-40)');
 export const upidSchema = z.string().regex(UPID_RE, 'Expected a Proxmox task UPID');
 
+const DNS_NAME =
+  /^(?=.{1,253}$)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+/** VM name or container hostname. */
+export const dnsNameSchema = z
+  .string()
+  .regex(DNS_NAME, 'Expected a DNS-style name (letters, digits, hyphens, dots)');
+export const poolSchema = z.string().regex(/^[A-Za-z0-9.\-_]{1,64}$/, 'Expected a pool id');
+export const tagSchema = z.string().regex(/^[a-zA-Z0-9_][a-zA-Z0-9_\-+.]{0,63}$/, 'Invalid tag');
+
 export interface ParsedUpid {
   upid: string;
   node: string;

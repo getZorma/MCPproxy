@@ -62,7 +62,7 @@ describe('testConnection', () => {
     expect(r.capabilities!.every((c) => c.status === 'allowed')).toBe(true);
     expect(r.warnings).toEqual([]);
     expect(r.certificate?.fingerprintSha256).toBe(fake.fingerprintSha256);
-    expect(r.message).toMatch(/2 node\(s\).*31 of 31 tools/);
+    expect(r.message).toMatch(/2 node\(s\).*32 of 32 tools/);
   });
 
   it('marks tools the token cannot run and partial grants', async () => {

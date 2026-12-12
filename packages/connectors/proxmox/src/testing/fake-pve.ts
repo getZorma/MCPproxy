@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { createTestCertificates } from '@zorma/connector-sdk/testing';
 import type { TestCertificates } from '@zorma/connector-sdk/testing';
 import type { UpstreamTls } from '@zorma/connector-sdk';
+import { schemaParamName } from '../api.ts';
 import schemaFixture from '../fixtures/pve-api-schema.json' with { type: 'json' };
 import type { PermissionMap } from '../permissions.ts';
 
@@ -208,6 +209,10 @@ export const OPERATOR_PERMISSIONS: PermissionMap = {
       'VM.Config.CPU',
       'VM.Config.Memory',
       'VM.Config.Options',
+      'VM.Config.Disk',
+      'VM.Config.Network',
+      'VM.Config.HWType',
+      'VM.Config.CDROM',
       'VM.GuestAgent.Audit',
     ].map((p) => [p, 1]),
   ),
@@ -358,6 +363,13 @@ export function defaultStorages(): FakeStorage[] {
           content: 'iso',
           format: 'iso',
           size: 700 * 2 ** 20,
+          ctime: t,
+        },
+        {
+          volid: 'local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst',
+          content: 'vztmpl',
+          format: 'tzst',
+          size: 130 * 2 ** 20,
           ctime: t,
         },
       ],
@@ -713,7 +725,7 @@ export class FakePve {
       const vars = { ...m.groups } as Record<string, string>;
       const errors: Record<string, string> = {};
       for (const [name, value] of Object.entries(params)) {
-        const p = def.parameters[name];
+        const p = def.parameters[schemaParamName(name)];
         if (!p)
           errors[name] =
             'property is not defined in schema and the schema does not allow additional properties';
@@ -846,6 +858,121 @@ export class FakePve {
     const s = this.storages.find((x) => x.storage === name && (!x.nodes || x.nodes.includes(node)));
     if (!s) throw new HttpError(500, `storage '${name}' does not exist`);
     return s;
+  }
+
+  /**
+   * `POST /nodes/{node}/qemu|lxc`. Checks what the endpoint documents (VM.Allocate on the new id
+   * or the pool, Datastore.AllocateSpace on the disk storage, SDN.Use on the bridge, Sys.Modify
+   * on / for privileged containers) and the VM.Config.* privilege of every option set.
+   */
+  #create(tokenId: string, type: FakeGuestType, node: string, p: Record<string, string>): string {
+    const vmid = Number(p.vmid);
+    const label = type === 'qemu' ? 'VM' : 'CT';
+    const vmPath = `/vms/${vmid}`;
+    const perms = this.#perms(tokenId);
+    const onGuest = (...privs: string[]) => {
+      if (permitted(perms, vmPath, privs)) return;
+      if (p.pool && permitted(perms, `/pool/${p.pool}`, privs)) return;
+      throw new HttpError(403, `Permission check failed (${vmPath}, ${privs.join(' | ')})`);
+    };
+    onGuest('VM.Allocate');
+    const OPTION_PRIVS: [RegExp, string][] = [
+      [/^(scsi|virtio|sata|efidisk|rootfs)\d*$/, 'VM.Config.Disk'],
+      [/^(cores|cpu|cpulimit|sockets)$/, 'VM.Config.CPU'],
+      [/^(memory|swap|balloon)$/, 'VM.Config.Memory'],
+      [/^net\d+$/, 'VM.Config.Network'],
+      [/^(scsihw|machine|vga)$/, 'VM.Config.HWType'],
+      [
+        /^(name|hostname|ostype|bios|boot|agent|description|tags|onboot|features|ssh-public-keys)$/,
+        'VM.Config.Options',
+      ],
+    ];
+    for (const [key, value] of Object.entries(p)) {
+      if (/^ide\d+$/.test(key)) {
+        onGuest(value.includes('media=cdrom') ? 'VM.Config.CDROM' : 'VM.Config.Disk');
+        continue;
+      }
+      const priv = OPTION_PRIVS.find(([re]) => re.test(key))?.[1];
+      if (priv) onGuest(priv);
+    }
+    if (type === 'lxc' && !(p.unprivileged === '1' || p.unprivileged === 'true')) {
+      this.#check(tokenId, '/', 'Sys.Modify');
+    }
+    const config: Record<string, string | number> = {};
+    for (const [key, value] of Object.entries(p)) {
+      if (!['vmid', 'start', 'pool', 'ostemplate', 'ssh-public-keys'].includes(key)) {
+        config[key] =
+          /^(1|0|true|false)$/.test(value) && key !== 'agent'
+            ? Number(value === '1' || value === 'true')
+            : value;
+      }
+    }
+    for (const key of ['cores', 'memory', 'swap']) {
+      if (config[key] !== undefined) config[key] = Number(config[key]);
+    }
+    for (const storage of guestStorages(config, undefined)) {
+      this.#check(tokenId, `/storage/${storage}`, 'Datastore.AllocateSpace');
+    }
+    if (Number(this.release.split('.')[0]) >= 8) {
+      for (const bridge of guestBridges(config)) {
+        this.#check(tokenId, `/sdn/zones/localnetwork/${bridge}`, 'SDN.Use');
+      }
+    }
+    if (this.guests.has(vmid)) {
+      throw new HttpError(
+        500,
+        `unable to create ${label} ${vmid} - ${label} ${vmid} already exists on node '${this.guests.get(vmid)!.node}'`,
+      );
+    }
+    // New volumes: `<storage>:<size in GiB>[,options]` becomes a volume on that storage.
+    const want = type === 'qemu' ? 'images' : 'rootdir';
+    for (const key of ['scsi0', 'efidisk0', 'rootfs']) {
+      const m = /^([^:,]+):(\d+)((?:,.*)?)$/.exec(String(config[key] ?? ''));
+      if (!m) continue;
+      const storage = this.#storage(m[1]!, node);
+      if (!storage.content.split(',').includes(want))
+        throw new HttpError(500, `storage '${m[1]}' does not support content-type '${want}'`);
+      const disk = key === 'efidisk0' ? 1 : 0;
+      const volume = type === 'qemu' ? `vm-${vmid}-disk-${disk}` : `subvol-${vmid}-disk-0`;
+      config[key] =
+        key === 'efidisk0'
+          ? `${m[1]}:${volume}${m[3]},size=4M`
+          : `${m[1]}:${volume}${m[3]},size=${m[2]}G`;
+    }
+    // Installation image and container template must exist on their storage.
+    const media = [
+      [/^([^:,]+:iso\/[^,]+),media=cdrom$/.exec(String(config.ide2 ?? ''))?.[1], 'iso'],
+      [p.ostemplate, 'vztmpl'],
+    ] as const;
+    for (const [volid, content] of media) {
+      if (!volid) continue;
+      const storage = this.#storage(volid.split(':')[0]!, node);
+      if (!storage.volumes.some((v) => v.volid === volid && v.content === content))
+        throw new HttpError(500, `volume '${volid}' does not exist`);
+    }
+    if (type === 'lxc') {
+      config.ostype = /vztmpl\/([a-z]+)/.exec(p.ostemplate ?? '')?.[1] ?? 'unmanaged';
+      config.arch = 'amd64';
+    }
+    const guest: FakeGuest = {
+      vmid,
+      type,
+      node,
+      status: 'stopped',
+      config,
+      snapshots: [],
+      lock: 'create',
+    };
+    this.guests.set(vmid, guest);
+    return this.#startTask(tokenId, node, type === 'qemu' ? 'qmcreate' : 'vzcreate', String(vmid), {
+      effect: () => {
+        delete guest.lock;
+        if (p.start === '1' || p.start === 'true') {
+          guest.status = 'running';
+          guest.startedAt = Date.now();
+        }
+      },
+    });
   }
 
   #nextId(): number {
@@ -1178,6 +1305,8 @@ export class FakePve {
           }),
         };
       }
+      case 'POST /nodes/{node}/{type}':
+        return { data: this.#create(tokenId, type!, this.#node(vars.node!), p) };
     }
 
     // Guest endpoints.

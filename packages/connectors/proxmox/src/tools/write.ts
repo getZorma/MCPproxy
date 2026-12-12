@@ -1,11 +1,20 @@
 import { z } from 'zod';
 import { PveError } from '../errors.ts';
-import { nodeSchema, snapnameSchema, storageSchema, vmidSchema } from '../ids.ts';
+import {
+  dnsNameSchema,
+  nodeSchema,
+  poolSchema,
+  snapnameSchema,
+  storageSchema,
+  tagSchema,
+  vmidSchema,
+} from '../ids.ts';
 import {
   configName,
   guestArgs,
   guestLabel,
   finishTask,
+  freeVmid,
   pveTool,
   readConfig,
   resolveGuest,
@@ -29,12 +38,7 @@ const dryRunArg = z
   .optional()
   .describe('Only check and show what would happen; change nothing (default false).');
 
-const DNS_NAME =
-  /^(?=.{1,253}$)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
-const dnsName = z
-  .string()
-  .regex(DNS_NAME, 'Expected a DNS-style name (letters, digits, hyphens, dots)');
-const poolSchema = z.string().regex(/^[A-Za-z0-9.\-_]{1,64}$/, 'Expected a pool id');
+const dnsName = dnsNameSchema;
 
 export const guestStart = pveTool({
   name: 'pve_guest_start',
@@ -221,26 +225,7 @@ export const guestClone = pveTool({
   }),
   async run(args, ctx) {
     const g = await resolveGuest(ctx.client, args, ctx.signal);
-    let newid: number;
-    try {
-      newid = Number(
-        await ctx.client.call<number | string>('clusterNextId', {
-          params: { vmid: args.newid },
-          signal: ctx.signal,
-        }),
-      );
-    } catch (err) {
-      if (args.newid !== undefined && err instanceof PveError && err.code === 'invalid_argument') {
-        throw new PveError(
-          'conflict',
-          `vmid ${args.newid} is already in use. Omit newid to use the next free id.`,
-          {
-            details: { fields: { newid: 'already in use' } },
-          },
-        );
-      }
-      throw err;
-    }
+    const newid = await freeVmid(ctx, args.newid, 'newid');
     const params = {
       newid,
       ...(g.type === 'qemu' ? { name: args.name } : { hostname: args.name }),
@@ -348,8 +333,6 @@ export const guestMigrate = pveTool({
   },
 });
 
-const TAG = /^[a-zA-Z0-9_][a-zA-Z0-9_\-+.]{0,63}$/;
-
 const CONFIG_KEYS = [
   'cores',
   'memory',
@@ -412,11 +395,7 @@ export const guestConfigUpdate = pveTool({
           .describe('VMs only: balloon target in MiB (0 disables ballooning).'),
         name: dnsName.optional().describe('VM name / container hostname.'),
         description: z.string().max(8192).optional().describe('Notes shown in the Proxmox UI.'),
-        tags: z
-          .array(z.string().regex(TAG, 'Invalid tag'))
-          .max(32)
-          .optional()
-          .describe('Replaces all tags.'),
+        tags: z.array(tagSchema).max(32).optional().describe('Replaces all tags.'),
         onboot: z.boolean().optional().describe('Start at node boot.'),
         cpulimit: z
           .number()
