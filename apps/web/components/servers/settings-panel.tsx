@@ -25,12 +25,12 @@ import type { ActionResult } from '@/lib/actions/action';
 import type { FieldSpec, FormPayload } from '@/lib/ui/schema-form';
 import {
   formatFingerprint,
-  hostOf,
   shouldOfferObservedFingerprint,
   validateTls,
   type TlsFormValue,
 } from '@/lib/ui/tls';
 import { stripFieldPrefixes, toTlsInput } from '@/lib/ui/tls-input';
+import { endpointChanged, endpointNoun, upstreamHost } from '@/lib/ui/upstream';
 
 export interface SettingsPanelProps {
   server: {
@@ -51,6 +51,8 @@ export interface SettingsPanelProps {
   };
   configFields: FieldSpec[];
   secretFields: FieldSpec[];
+  /** Config keys that decide where the credentials are sent. */
+  endpointKeys: string[];
 }
 
 /** Maps a failed action to the result shape forms expect, with plain field names. */
@@ -65,13 +67,23 @@ function toNull(result: ActionResult<unknown>): ActionResult<null> {
   return result.ok ? { ok: true, data: null } : failure(result);
 }
 
-export function SettingsPanel({ server, configFields, secretFields }: SettingsPanelProps) {
+export function SettingsPanel({
+  server,
+  configFields,
+  secretFields,
+  endpointKeys,
+}: SettingsPanelProps) {
   return (
     <div className="space-y-5">
       <RenameSection server={server} />
-      <ConfigSection server={server} configFields={configFields} secretFields={secretFields} />
+      <ConfigSection
+        server={server}
+        configFields={configFields}
+        secretFields={secretFields}
+        endpointKeys={endpointKeys}
+      />
       <CredentialsSection server={server} secretFields={secretFields} />
-      <SecuritySection server={server} />
+      <SecuritySection server={server} endpointKeys={endpointKeys} />
       <AvailabilitySection server={server} />
       <DeleteSection server={server} />
     </div>
@@ -140,12 +152,14 @@ function ConfigSection({
   server,
   configFields,
   secretFields,
-}: Pick<SettingsPanelProps, 'server' | 'configFields' | 'secretFields'>) {
+  endpointKeys,
+}: Pick<SettingsPanelProps, 'server' | 'configFields' | 'secretFields' | 'endpointKeys'>) {
   const withCsrf = useWithCsrf();
-  const gate = useReauthRetry('Changing the base URL needs a fresh confirmation.');
+  const noun = endpointNoun(endpointKeys);
+  const gate = useReauthRetry(`Changing the ${noun} needs a fresh confirmation.`);
 
   async function onSubmit(payload: FormPayload): Promise<ActionResult<null>> {
-    const urlChanged = payload.config.baseUrl !== server.config.baseUrl;
+    const urlChanged = endpointChanged(server.config, payload.config, endpointKeys);
     const typed = Object.keys(payload.secrets);
     if (!urlChanged && typed.length > 0) {
       return {
@@ -163,12 +177,9 @@ function ConfigSection({
         return {
           ok: false,
           code: 'validation_failed',
-          message: 'Changing the base URL needs the credentials again.',
+          message: `Changing the ${noun} needs the credentials again.`,
           fieldErrors: Object.fromEntries(
-            missing.map((f) => [
-              f.name,
-              'Re-enter this: it is required when the base URL changes.',
-            ]),
+            missing.map((f) => [f.name, `Re-enter this: it is required when the ${noun} changes.`]),
           ),
         };
       }
@@ -188,7 +199,7 @@ function ConfigSection({
   return (
     <Section
       title="Connection"
-      description="Where the gateway connects. Changing the base URL means the stored credentials are no longer trusted for the new address, so you enter them again."
+      description={`Where the gateway connects. Changing the ${noun} means the stored credentials are no longer trusted for the new address, so you enter them again.`}
     >
       <SchemaForm
         className="max-w-xl"
@@ -263,7 +274,10 @@ function CredentialsSection({
   );
 }
 
-function SecuritySection({ server }: Pick<SettingsPanelProps, 'server'>) {
+function SecuritySection({
+  server,
+  endpointKeys,
+}: Pick<SettingsPanelProps, 'server' | 'endpointKeys'>) {
   const withCsrf = useWithCsrf();
   const gate = useReauthRetry(
     'Changing which certificates are trusted needs a fresh confirmation.',
@@ -341,7 +355,7 @@ function SecuritySection({ server }: Pick<SettingsPanelProps, 'server'>) {
             setTls(value);
             setErrors({});
           }}
-          host={hostOf(typeof server.config.baseUrl === 'string' ? server.config.baseUrl : '')}
+          host={upstreamHost(server.config, endpointKeys)}
           errors={errors}
         />
         {message ? (

@@ -108,6 +108,12 @@ export interface ConnectorDefinition<Cfg extends z.ZodObject, Sec extends z.ZodO
   configSchema: Cfg;
   /** Encrypted; write-only in the dashboard. */
   secretSchema: Sec;
+  /**
+   * Config keys that determine where the stored secrets are sent. Changing any of them requires
+   * re-authentication and re-entering the secrets, so a config edit can never redirect a stored
+   * credential to another server. Each must be a key of `configSchema`. Default `['baseUrl']`.
+   */
+  endpointKeys?: readonly string[];
   createClient(cfg: z.infer<Cfg>, secrets: z.infer<Sec>, tls: UpstreamTls): Promise<C>;
   disposeClient?(c: C): Promise<void>;
   testConnection(c: C, signal: AbortSignal): Promise<ProbeResult>;

@@ -7,7 +7,12 @@ import { systemActor, type Actor } from '../actor.ts';
 import { MemoryAuditSink } from '../audit.ts';
 import { syncConnectorCatalogue } from '../connectors/catalogue.ts';
 import { createConnectorRegistry } from '../connectors/registry.ts';
-import { createFakeConnector, FakeSecretBox, TEST_CA_PEM } from '../testing.ts';
+import {
+  createFakeConnector,
+  createFakeEndpointConnector,
+  FakeSecretBox,
+  TEST_CA_PEM,
+} from '../testing.ts';
 import { instanceSecretAad } from './internal.ts';
 import { createInstanceService, type InstanceService } from './service.ts';
 
@@ -21,6 +26,7 @@ describe.skipIf(!hasTestDatabase())('instance service (MySQL)', () => {
   let admin: Actor;
   let plainUser: Actor;
   const fake = createFakeConnector();
+  const hostFake = createFakeEndpointConnector();
   const secretBox = new FakeSecretBox();
   const audit = new MemoryAuditSink();
   let svc: InstanceService;
@@ -42,12 +48,12 @@ describe.skipIf(!hasTestDatabase())('instance service (MySQL)', () => {
     if (admin.kind === 'user') {
       await t.db.insert(users).values({ id: admin.userId, username: 'root', role: 'admin' });
     }
-    await syncConnectorCatalogue(t.db, [fake.connector]);
+    await syncConnectorCatalogue(t.db, [fake.connector, hostFake]);
     svc = createInstanceService({
       db: t.db,
       secretBox,
       audit,
-      connectors: createConnectorRegistry([fake.connector]),
+      connectors: createConnectorRegistry([fake.connector, hostFake]),
       probeTimeoutMs: 100,
     });
   });
@@ -564,6 +570,102 @@ describe.skipIf(!hasTestDatabase())('instance service (MySQL)', () => {
         }),
       );
       expect(error.fieldErrors).toHaveProperty(['config.baseUrl']);
+    });
+  });
+
+  describe('updateInstance with host and port as endpoint keys', () => {
+    const PASSWORD = 'pw-0123456789';
+    const PASSWORD_2 = 'pw-rotated-9876';
+
+    async function createHost() {
+      const result = await svc.createInstance(admin, {
+        connectorType: 'fake-endpoint',
+        slug: nextSlug(),
+        displayName: 'Mailbox',
+        config: { host: 'mail-a.example.test', port: 993, label: 'work' },
+        secrets: { password: PASSWORD },
+        reauthenticated: false,
+      });
+      if (!result.ok) throw new Error(`create failed: ${JSON.stringify(result.error)}`);
+      audit.adminEvents.length = 0;
+      return result.value;
+    }
+
+    it.each([
+      ['host', { host: 'mail-b.example.test', port: 993, label: 'work' }],
+      ['port', { host: 'mail-a.example.test', port: 143, label: 'work' }],
+    ])(
+      'requires re-authentication and re-entered secrets to change the %s',
+      async (_key, config) => {
+        const dto = await createHost();
+
+        const noReauth = await failure(
+          svc.updateInstance(admin, dto.id, {
+            config,
+            secrets: { password: PASSWORD_2 },
+            reauthenticated: false,
+          }),
+        );
+        expect(noReauth.code).toBe(ErrorCode.ReauthRequired);
+        expect(noReauth.message).toContain('change the server address');
+
+        const noSecret = await failure(
+          svc.updateInstance(admin, dto.id, { config, reauthenticated: true }),
+        );
+        expect(noSecret.fieldErrors?.secrets?.[0]).toBe(
+          'Re-enter the secret when changing the server address',
+        );
+        expect((await rowOf(dto.id)).config).toEqual({
+          host: 'mail-a.example.test',
+          port: 993,
+          label: 'work',
+        });
+        expect(audit.adminEvents).toHaveLength(0);
+
+        const ok = await svc.updateInstance(admin, dto.id, {
+          config,
+          secrets: { password: PASSWORD_2 },
+          reauthenticated: true,
+        });
+        expect(ok.ok && ok.value).toMatchObject({ revision: 2, config });
+        const row = await rowOf(dto.id);
+        const opened = await secretBox.open(
+          { keyId: row.secretsKeyId!, ciphertext: row.secretsCiphertext! },
+          instanceSecretAad(dto.id),
+        );
+        expect(JSON.parse(opened.toString())).toEqual({ password: PASSWORD_2 });
+      },
+    );
+
+    it('needs neither re-authentication nor secrets to change a key that is not an endpoint', async () => {
+      const dto = await createHost();
+      const result = await svc.updateInstance(admin, dto.id, {
+        config: { host: 'mail-a.example.test', port: 993, label: 'private' },
+        reauthenticated: false,
+      });
+      expect(result.ok && result.value).toMatchObject({
+        revision: 2,
+        config: { host: 'mail-a.example.test', port: 993, label: 'private' },
+      });
+    });
+
+    it('refuses secrets that do not accompany an endpoint change', async () => {
+      const dto = await createHost();
+      const sameEndpoint = await failure(
+        svc.updateInstance(admin, dto.id, {
+          config: { host: 'mail-a.example.test', port: 993, label: 'private' },
+          secrets: { password: PASSWORD_2 },
+          reauthenticated: true,
+        }),
+      );
+      expect(sameEndpoint.fieldErrors).toHaveProperty('secrets');
+      const noConfig = await failure(
+        svc.updateInstance(admin, dto.id, {
+          secrets: { password: PASSWORD_2 },
+          reauthenticated: true,
+        }),
+      );
+      expect(noConfig.fieldErrors).toHaveProperty('secrets');
     });
   });
 

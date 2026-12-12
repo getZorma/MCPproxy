@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import type { ConnectorDefinition, ToolDefinition } from './types.ts';
+import type { AnyConnectorDefinition, ConnectorDefinition, ToolDefinition } from './types.ts';
 
 const TYPE_RE = /^[a-z][a-z0-9_-]{1,63}$/;
 const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,127}$/;
@@ -22,7 +22,21 @@ export function defineConnector<Cfg extends z.ZodObject, Sec extends z.ZodObject
     }
     seen.add(tool.name);
   }
+  for (const key of def.endpointKeys ?? []) {
+    if (!(key in def.configSchema.shape)) {
+      throw new Error(`Endpoint key "${key}" is not in the config schema of "${def.type}"`);
+    }
+  }
   return def;
+}
+
+const DEFAULT_ENDPOINT_KEYS: readonly string[] = ['baseUrl'];
+
+/** The config keys that decide where a connector sends its stored secrets. */
+export function connectorEndpointKeys(
+  def: Pick<AnyConnectorDefinition, 'endpointKeys'>,
+): readonly string[] {
+  return def.endpointKeys ?? DEFAULT_ENDPOINT_KEYS;
 }
 
 /** Declares one tool with its handler arguments inferred from `input`. */

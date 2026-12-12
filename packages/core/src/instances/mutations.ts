@@ -1,3 +1,4 @@
+import { connectorEndpointKeys } from '@zorma/connector-sdk';
 import { bumpInstanceRevision, bumpPolicyEpoch, connectorTypes, instances } from '@zorma/db';
 import {
   compareRisk,
@@ -62,9 +63,12 @@ export interface UpdateInstanceInput {
   displayName?: string;
   /** Replaces the whole config. */
   config?: unknown;
-  /** Required exactly when the base URL changes; replaces the stored secrets. */
+  /**
+   * Required exactly when an endpoint key of the connector changes (`baseUrl` unless the
+   * connector declares `endpointKeys`); replaces the stored secrets.
+   */
   secrets?: unknown;
-  /** Required when the base URL changes. */
+  /** Required when an endpoint key changes. */
   reauthenticated: boolean;
 }
 
@@ -115,6 +119,18 @@ function changedKeys(
     }
   }
   return { before: b, after: a };
+}
+
+/**
+ * Whether any of the connector's endpoint keys differs. A missing key equals `undefined`; the
+ * values are strings, numbers or booleans, so `===` is value equality.
+ */
+function endpointChanged(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+  keys: readonly string[],
+): boolean {
+  return keys.some((key) => before[key] !== after[key]);
 }
 
 export function createMutations(deps: InstanceServiceDeps) {
@@ -241,8 +257,12 @@ export function createMutations(deps: InstanceServiceDeps) {
         after.displayName = displayName;
       }
 
+      // Wording for a base-URL connector stays as it always was.
+      const endpointKeys = connectorEndpointKeys(def);
+      const address =
+        endpointKeys.length === 1 && endpointKeys[0] === 'baseUrl' ? 'base URL' : 'server address';
       let secretsReplaced = false;
-      let newConfig: Record<string, unknown> | undefined;
+      let addressChanged = false;
       if (input.config !== undefined) {
         const config = parseWithSchema(def.configSchema, input.config, 'config');
         if (!config.ok) abort(config);
@@ -250,24 +270,23 @@ export function createMutations(deps: InstanceServiceDeps) {
         if (urlProblem) abort(invalid('config.baseUrl', urlProblem));
         const diff = changedKeys(row.config, config.value);
         const configChanged = Object.keys(diff.after).length > 0;
-        const baseUrlChanged = row.config.baseUrl !== config.value.baseUrl;
+        addressChanged = endpointChanged(row.config, config.value, endpointKeys);
 
-        if (baseUrlChanged) {
-          if (!input.reauthenticated) abort(reauthRequired('change the base URL'));
+        if (addressChanged) {
+          if (!input.reauthenticated) abort(reauthRequired(`change the ${address}`));
           if (input.secrets === undefined) {
-            abort(invalid('secrets', 'Re-enter the secret when changing the base URL'));
+            abort(invalid('secrets', `Re-enter the secret when changing the ${address}`));
           }
         }
         if (configChanged) {
           set.config = config.value;
-          newConfig = config.value;
           before.config = diff.before;
           after.config = diff.after;
         }
       }
 
       if (input.secrets !== undefined) {
-        if (!newConfig || row.config.baseUrl === newConfig.baseUrl) {
+        if (!addressChanged) {
           abort(invalid('secrets', 'Use secret rotation to replace the secret'));
         }
         const secrets = parseWithSchema(def.secretSchema, input.secrets, 'secrets');

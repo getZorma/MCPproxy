@@ -132,6 +132,43 @@ export function createFakeConnector(type = 'fake') {
   return { connector, state };
 }
 
+/**
+ * A connector without `baseUrl` whose endpoint is `host` and `port` (like an e-mail server), with
+ * `label` as a config key that does not decide where the secret goes.
+ */
+export function createFakeEndpointConnector(type = 'fake-endpoint') {
+  return defineConnector({
+    type,
+    displayName: 'Fake host system',
+    version: '1.0.0',
+    endpointKeys: ['host', 'port'],
+    configSchema: z.object({
+      host: z.string().min(1).meta({ title: 'Host' }),
+      port: z.number().int().min(1).max(65535).default(993).meta({ title: 'Port' }),
+      label: z.string().optional().meta({ title: 'Label' }),
+    }),
+    secretSchema: z.object({
+      password: z.string().min(8).meta({ title: 'Password' }),
+    }),
+    async createClient() {
+      return {};
+    },
+    async testConnection(): Promise<ProbeResult> {
+      return { ok: true };
+    },
+    tools: [
+      defineTool({
+        name: 'fake_host_list',
+        title: 'List things',
+        description: 'Lists things',
+        risk: 'read',
+        input: z.object({}),
+        handler: async () => okResult('ok'),
+      }),
+    ],
+  });
+}
+
 // A syntactically valid, self-signed certificate generated for tests only.
 export const TEST_CA_PEM = `-----BEGIN CERTIFICATE-----
 MIIBtjCCAVugAwIBAgITBmyf1XSXNmY/Owua2eiedgPySjAKBggqhkjOPQQDAjA5

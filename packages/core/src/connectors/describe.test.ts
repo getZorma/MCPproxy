@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createFakeConnector } from '../testing.ts';
+import { createFakeConnector, createFakeEndpointConnector } from '../testing.ts';
 import { describeConnector } from './describe.ts';
 import { createConnectorRegistry } from './registry.ts';
 
@@ -42,6 +42,11 @@ describe('describeConnector', () => {
       secret: true,
       minLength: 8,
     });
+  });
+
+  it("names the endpoint keys: baseUrl by default, the connector's own otherwise", () => {
+    expect(description.endpointKeys).toEqual(['baseUrl']);
+    expect(describeConnector(createFakeEndpointConnector()).endpointKeys).toEqual(['host', 'port']);
   });
 
   it('is plain JSON', () => {
