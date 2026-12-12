@@ -292,7 +292,7 @@ describe.skipIf(!hasTestDatabase())('MCP path end to end (MySQL, fake PVE)', () 
     expect(await toolNames(client)).not.toContain('pve_snapshot_create');
     await expectUnknownTool(client, 'pve_snapshot_create', { vmid: 100, snapname: 'x1' });
     expectedAudit.push(['pve_snapshot_create', 'deny', 'instance_max_risk']);
-    value(await services.instances.setMaxRisk(admin, instance.id, 'destructive'));
+    value(await services.instances.setMaxRisk(admin, instance.id, 'destructive', true));
     expect(await toolNames(client)).toContain('pve_snapshot_create');
   });
 

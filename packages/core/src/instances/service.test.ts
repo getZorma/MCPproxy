@@ -782,7 +782,13 @@ describe.skipIf(!hasTestDatabase())('instance service (MySQL)', () => {
       });
       await svc.setEnabled(admin, dto.id, false);
       expect(await epoch()).toBe(e0 + 1);
-      await svc.setEnabled(admin, dto.id, true);
+      // Enabling again brings the grants back: it needs a fresh re-authentication.
+      expect((await failure(svc.setEnabled(admin, dto.id, true))).code).toBe(
+        ErrorCode.ReauthRequired,
+      );
+      expect((await rowOf(dto.id)).enabled).toBe(false);
+      expect(await epoch()).toBe(e0 + 1);
+      await svc.setEnabled(admin, dto.id, true, true);
       expect(await epoch()).toBe(e0 + 2);
 
       const r = await svc.setMaxRisk(admin, dto.id, 'read');
@@ -795,6 +801,29 @@ describe.skipIf(!hasTestDatabase())('instance service (MySQL)', () => {
         ErrorCode.ValidationFailed,
       );
       expect((await rowOf(dto.id)).revision).toBe(1);
+    });
+
+    it('needs re-authentication to raise the risk cap, not to lower it', async () => {
+      const dto = await create();
+      // Lowering is the emergency path: free.
+      expect((await svc.setMaxRisk(admin, dto.id, 'write')).ok).toBe(true);
+      expect((await svc.setMaxRisk(admin, dto.id, 'read')).ok).toBe(true);
+      const e0 = await epoch();
+      const events = audit.adminEvents.length;
+
+      for (const higher of ['write', 'destructive'] as const) {
+        expect((await failure(svc.setMaxRisk(admin, dto.id, higher))).code).toBe(
+          ErrorCode.ReauthRequired,
+        );
+      }
+      expect((await rowOf(dto.id)).maxRisk).toBe('read');
+      expect(await epoch()).toBe(e0);
+      expect(audit.adminEvents).toHaveLength(events);
+
+      const raised = await svc.setMaxRisk(admin, dto.id, 'destructive', true);
+      expect(raised.ok && raised.value.maxRisk).toBe('destructive');
+      // An unchanged value needs nothing.
+      expect((await svc.setMaxRisk(admin, dto.id, 'destructive')).ok).toBe(true);
     });
   });
 
@@ -861,6 +890,37 @@ describe.skipIf(!hasTestDatabase())('instance service (MySQL)', () => {
       expect((await rowOf(dto.id)).revision).toBe(1);
     });
 
+    it('needs re-authentication to switch write or destructive tools on, not read tools or off', async () => {
+      const dto = await create();
+      const all = ['fake_list', 'fake_restart', 'fake_delete'];
+      expect((await svc.setToolsEnabled(admin, dto.id, all, false)).ok).toBe(true);
+      const e0 = await epoch();
+      const events = audit.adminEvents.length;
+
+      for (const name of ['fake_restart', 'fake_delete']) {
+        expect((await failure(svc.setToolEnabled(admin, dto.id, name, true))).code).toBe(
+          ErrorCode.ReauthRequired,
+        );
+      }
+      // A mixed switch is all or nothing.
+      expect((await failure(svc.setToolsEnabled(admin, dto.id, all, true))).code).toBe(
+        ErrorCode.ReauthRequired,
+      );
+      expect((await failure(svc.setToolsEnabledByRisk(admin, dto.id, ['write'], true))).code).toBe(
+        ErrorCode.ReauthRequired,
+      );
+      expect(await epoch()).toBe(e0);
+      expect(audit.adminEvents).toHaveLength(events);
+
+      // Read tools come back without it; the others with it.
+      expect(await svc.setToolEnabled(admin, dto.id, 'fake_list', true)).toEqual({
+        ok: true,
+        value: { changed: ['fake_list'] },
+      });
+      const back = await svc.setToolsEnabled(admin, dto.id, all, true, true);
+      expect(back.ok && back.value.changed.sort()).toEqual(['fake_delete', 'fake_restart']);
+    });
+
     it('rejects unknown tools and applies nothing', async () => {
       const dto = await create();
       const e0 = await epoch();
@@ -885,7 +945,11 @@ describe.skipIf(!hasTestDatabase())('instance service (MySQL)', () => {
             .map((t) => t.name)
             .sort(),
       ).toEqual(['fake_delete', 'fake_purge']);
-      const re = await svc.setToolsEnabledByRisk(admin, dto.id, ['destructive'], true);
+      // Switching destructive tools back on needs a fresh re-authentication.
+      expect(
+        (await failure(svc.setToolsEnabledByRisk(admin, dto.id, ['destructive'], true))).code,
+      ).toBe(ErrorCode.ReauthRequired);
+      const re = await svc.setToolsEnabledByRisk(admin, dto.id, ['destructive'], true, true);
       expect(re.ok && re.value.changed).toHaveLength(2);
       expect((await failure(svc.setToolsEnabledByRisk(admin, dto.id, [], false))).code).toBe(
         ErrorCode.ValidationFailed,

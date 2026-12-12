@@ -298,11 +298,11 @@ The denial reasons in the audit log: **Token not valid**, **Server unavailable**
 
 Some actions need a fresh **password and authenticator code** ("Confirm it's you"). A confirmation counts for five minutes for every action that needs one. You can use a recovery code instead of the authenticator code.
 
-The reason: these actions widen access, change which server receives a credential, or cannot be undone. A stolen session cookie alone must not be enough to do them.
+The reason: these actions widen access, change which server receives a credential, or cannot be undone. Raising the risk cap, switching a tool back on or enabling a server immediately re-activates every existing grant that the cap, the switch or the stop had blocked. A stolen session cookie alone must not be enough to do them.
 
 | Area            | Needs a fresh confirmation                                                                                                                                                                   |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Servers         | Creating a server in insecure TLS mode; changing the base URL; rotating credentials; changing any TLS setting; deleting a server.                                                            |
+| Servers         | Creating a server in insecure TLS mode; changing the base URL; rotating credentials; changing any TLS setting; deleting a server; raising the risk cap; switching a write or destructive tool back on (one or in bulk); enabling a disabled server. |
 | Access          | Adding or extending a grant at write level or above (a grant that includes destructive tools also needs the slug typed); adding a member to a group whose grants reach write level or above. |
 | Users           | Creating an administrator; changing anyone's role; disabling or enabling an administrator; resetting an administrator's password; deleting a user; resetting two-factor.                     |
 | Settings        | Lowering the audit retention.                                                                                                                                                                |

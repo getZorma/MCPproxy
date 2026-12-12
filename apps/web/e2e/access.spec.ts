@@ -9,6 +9,7 @@ import {
 import { newDashboardContext, signInWithPassword, signInWithSession, viaProxy } from './browser';
 import {
   openSeed,
+  openSession,
   seededAdmin,
   seedHuman,
   uniqueSuffix,
@@ -296,5 +297,51 @@ test.describe('access: grants, my servers, tokens', () => {
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
     });
     expect(response.status).toBe(404);
+  });
+
+  test('raising reach needs a fresh confirmation; lowering it does not', async ({ browser }) => {
+    const context = await newDashboardContext(browser);
+    // A new session of the admin: no recent password + code confirmation.
+    await signInWithSession(context, await openSession(seed.db, admin.id));
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto(`${PUBLIC_ORIGIN}/servers/${slug}/tools`);
+
+    const cap = page.getByLabel('Highest allowed risk');
+    const saved = page.getByRole('status').filter({ hasText: 'Saved' });
+    const tool = page.getByRole('switch', { name: /Delete guest/ });
+    const flip = () => page.locator('label', { has: tool }).click();
+    const dialog = page.getByRole('dialog', { name: /Confirm it/ });
+
+    // The emergency path is free: lowering the cap and switching a tool off.
+    await cap.selectOption('read');
+    await expect(saved).toBeVisible();
+    await flip();
+    await expect(tool).not.toBeChecked();
+    await expect(dialog).toBeHidden();
+
+    // Switching the destructive tool back on asks; cancelling changes nothing.
+    await flip();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByText('Confirmation cancelled. Nothing was changed.')).toBeVisible();
+    await expect(tool).not.toBeChecked();
+
+    // Raising the cap asks too; after the confirmation the same change goes through.
+    await cap.selectOption('destructive');
+    await reauthenticate(page, admin);
+    await expect(saved).toBeVisible();
+    await expect(cap).toHaveValue('destructive');
+    // The confirmation counts for five minutes: the tool comes back without asking again.
+    await flip();
+    await expect(tool).toBeChecked();
+    await expect(dialog).toBeHidden();
+
+    await page.reload();
+    await expect(page.getByLabel('Highest allowed risk')).toHaveValue('destructive');
+    await expect(page.getByRole('switch', { name: /Delete guest/ })).toBeChecked();
+    expect(errors).toEqual([]);
+    await context.close();
   });
 });

@@ -1,5 +1,13 @@
 import { bumpInstanceRevision, bumpPolicyEpoch, connectorTypes, instances } from '@zorma/db';
-import { ErrorCode, newId, Result, riskSchema, type InstanceId, type Risk } from '@zorma/shared';
+import {
+  compareRisk,
+  ErrorCode,
+  newId,
+  Result,
+  riskSchema,
+  type InstanceId,
+  type Risk,
+} from '@zorma/shared';
 import { createHash } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import type { MySqlUpdateSetSource } from 'drizzle-orm/mysql-core';
@@ -392,10 +400,15 @@ export function createMutations(deps: InstanceServiceDeps) {
     });
   }
 
+  /**
+   * Enabling a disabled instance brings every grant on it back at once, so it needs
+   * `reauthenticated`; disabling (the emergency stop) does not.
+   */
   async function setEnabled(
     actor: Actor,
     instanceId: string,
     enabled: boolean,
+    reauthenticated = false,
   ): Promise<Result<InstanceDto, InstanceError>> {
     const guarded = guardInstance(actor, instanceId);
     if (!guarded.ok) return guarded;
@@ -403,6 +416,7 @@ export function createMutations(deps: InstanceServiceDeps) {
     return inTransaction(db, async (tx) => {
       const row = await lockLive(tx, id);
       if (row.enabled === enabled) return loadDto(tx, id);
+      if (enabled && !reauthenticated) abort(reauthRequired('enable the server again'));
       await tx.update(instances).set({ enabled }).where(eq(instances.id, id));
       await bumpPolicyEpoch(tx);
       await recordInstanceEvent(
@@ -420,10 +434,15 @@ export function createMutations(deps: InstanceServiceDeps) {
     });
   }
 
+  /**
+   * Raising the cap re-activates every grant above the old cap at once, so it needs
+   * `reauthenticated`; lowering it (the emergency path) does not.
+   */
   async function setMaxRisk(
     actor: Actor,
     instanceId: string,
     maxRisk: Risk,
+    reauthenticated = false,
   ): Promise<Result<InstanceDto, InstanceError>> {
     const guarded = guardInstance(actor, instanceId);
     if (!guarded.ok) return guarded;
@@ -432,6 +451,9 @@ export function createMutations(deps: InstanceServiceDeps) {
     return inTransaction(db, async (tx) => {
       const row = await lockLive(tx, id);
       if (row.maxRisk === maxRisk) return loadDto(tx, id);
+      if (compareRisk(maxRisk, row.maxRisk) > 0 && !reauthenticated) {
+        abort(reauthRequired('raise the risk cap'));
+      }
       await tx.update(instances).set({ maxRisk }).where(eq(instances.id, id));
       await bumpPolicyEpoch(tx);
       await recordInstanceEvent(deps, tx, actor, 'instance.set_max_risk', row, {

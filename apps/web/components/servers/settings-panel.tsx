@@ -363,6 +363,8 @@ function SecuritySection({ server }: Pick<SettingsPanelProps, 'server'>) {
 
 function AvailabilitySection({ server }: Pick<SettingsPanelProps, 'server'>) {
   const withCsrf = useWithCsrf();
+  // Enabling brings every grant back at once and needs a fresh confirmation; disabling never does.
+  const gate = useReauthRetry('Enabling the server again needs a fresh confirmation.');
   const [enabled, setEnabled] = useState(server.enabled);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -371,7 +373,9 @@ function AvailabilitySection({ server }: Pick<SettingsPanelProps, 'server'>) {
     setPending(true);
     setError(null);
     try {
-      const result = await setServerEnabled(withCsrf({ id: server.id, enabled: next }));
+      const result = await gate.run(() =>
+        setServerEnabled(withCsrf({ id: server.id, enabled: next })),
+      );
       if (result.ok) setEnabled(next);
       else setError(result.message);
     } catch {
@@ -414,6 +418,7 @@ function AvailabilitySection({ server }: Pick<SettingsPanelProps, 'server'>) {
           </Button>
         )}
       </div>
+      {gate.dialog}
     </Section>
   );
 }

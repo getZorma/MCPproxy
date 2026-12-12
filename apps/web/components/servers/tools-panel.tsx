@@ -13,6 +13,7 @@ import {
 } from '@/app/(app)/servers/actions';
 import { useWithCsrf } from '@/components/csrf';
 import { ConfirmDialog } from '@/components/dialogs/confirm-dialog';
+import { useReauthRetry } from '@/components/dialogs/use-reauth-retry';
 import { cn } from '@/components/ui/cn';
 import { RiskBadge } from '@/components/ui/risk-badge';
 import { Section } from '@/components/ui/section';
@@ -34,6 +35,9 @@ export function ToolsPanel({
   tools: initialTools,
 }: ToolsPanelProps) {
   const withCsrf = useWithCsrf();
+  // Switching write or destructive tools back on and raising the cap re-activate existing
+  // grants, so the service asks for a fresh confirmation; switching off and lowering never do.
+  const gate = useReauthRetry('Giving this server more reach needs a fresh confirmation.');
   const capId = useId();
   const [tools, setTools] = useState(initialTools);
   const [cap, setCap] = useState<Risk>(initialCap);
@@ -51,7 +55,9 @@ export function ToolsPanel({
     setError(null);
     setTools((current) => current.map((t) => (t.name === tool.name ? { ...t, enabled } : t)));
     try {
-      const result = await setServerTool(withCsrf({ id: serverId, tool: tool.name, enabled }));
+      const result = await gate.run(() =>
+        setServerTool(withCsrf({ id: serverId, tool: tool.name, enabled })),
+      );
       if (!result.ok) throw new Error(result.message);
     } catch (caught) {
       setTools((current) =>
@@ -71,7 +77,9 @@ export function ToolsPanel({
     setCapSaved(false);
     setError(null);
     try {
-      const result = await setServerMaxRisk(withCsrf({ id: serverId, maxRisk: next }));
+      const result = await gate.run(() =>
+        setServerMaxRisk(withCsrf({ id: serverId, maxRisk: next })),
+      );
       if (!result.ok) throw new Error(result.message);
       setCapSaved(true);
     } catch (caught) {
@@ -191,8 +199,10 @@ export function ToolsPanel({
                   size="sm"
                   variant="secondary"
                   onPress={async () => {
-                    const result = await setServerToolsByRisk(
-                      withCsrf({ id: serverId, risks: ['destructive' as const], enabled: true }),
+                    const result = await gate.run(() =>
+                      setServerToolsByRisk(
+                        withCsrf({ id: serverId, risks: ['destructive' as const], enabled: true }),
+                      ),
                     );
                     if (result.ok) {
                       setTools((current) =>
@@ -282,6 +292,7 @@ export function ToolsPanel({
           ))}
         </div>
       </Section>
+      {gate.dialog}
     </div>
   );
 }
