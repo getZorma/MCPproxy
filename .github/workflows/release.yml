@@ -1,0 +1,66 @@
+# Release: a tag like v1.2.0 builds the application image and pushes it to the GitHub Container
+# Registry, then publishes the installer (setup.sh) and an offline package of the images as
+# release assets. A server only needs setup.sh:
+#   curl -fsSLO https://github.com/getZorma/MCPproxy/releases/latest/download/setup.sh
+#   bash setup.sh --url https://mcp.example.com
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Version and image name
+        id: meta
+        run: |
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to the registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+
+      - name: Build and push the image
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          docker build --file docker/Dockerfile \
+            --build-arg ZORMA_VERSION="$VERSION" \
+            --build-arg ZORMA_COMMIT="${GITHUB_SHA::12}" \
+            --label org.opencontainers.image.source="https://github.com/${GITHUB_REPOSITORY}" \
+            --tag "$IMAGE:$VERSION" --tag "$IMAGE:latest" .
+          docker push "$IMAGE:$VERSION"
+          docker push "$IMAGE:latest"
+
+      - name: Build the installer
+        run: |
+          scripts/build-installer.sh \
+            --image "${{ steps.meta.outputs.image }}" \
+            --version "${{ steps.meta.outputs.version }}" \
+            --release-url "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download" \
+            --out dist/setup.sh
+
+      - name: Offline package (for servers without internet access)
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          mysql=$(grep -oE 'mysql:[0-9][^ ]*' compose.release.yaml | head -1)
+          docker pull "$mysql"
+          docker save "$IMAGE:$VERSION" "$mysql" | gzip > "dist/zorma-mcptools-images-$VERSION.tar.gz"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "zorma-mcptools ${{ steps.meta.outputs.version }}" --generate-notes

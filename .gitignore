@@ -23,3 +23,6 @@ next-env.d.ts
 .idea/
 /test-results/
 /playwright-report/
+
+# Installation made by scripts/setup.sh from a checkout
+/instance/
