@@ -7,6 +7,11 @@ import type { NextConfig } from 'next';
 // container, not from this file.
 const rootEnv = fileURLToPath(new URL('../../.env', import.meta.url));
 if (existsSync(rootEnv)) process.loadEnvFile(rootEnv);
+// Development convenience: the key lives in <repo>/.data/ unless MASTER_KEY_FILE says otherwise
+// (it must be an absolute path; a missing file is created on first start).
+if (process.env.NODE_ENV !== 'production') {
+  process.env.MASTER_KEY_FILE ||= fileURLToPath(new URL('../../.data/master.key', import.meta.url));
+}
 
 const nextConfig: NextConfig = {
   output: 'standalone',

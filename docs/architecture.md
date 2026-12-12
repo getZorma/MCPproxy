@@ -127,7 +127,7 @@ Rules that are easy to get wrong:
 |---|---|
 | `DATABASE_URL` | `mysql://user:pass@host:port/db` |
 | `PUBLIC_BASE_URL` | Required. Public origin, e.g. `https://mcp.example.com`. All absolute URLs and cookie flags derive from it, never from request headers. |
-| `MASTER_KEY_FILE` | Path to the 32-byte key for upstream secrets. |
+| `MASTER_KEY_FILE` | Absolute path to the 32-byte key for upstream secrets (relative paths are refused at start). |
 | `TRUSTED_PROXY_HOPS` | Number of trusted proxies in front of the app (default 1). The client IP is the Nth entry from the right of `X-Forwarded-For`. |
 | `MCP_ALLOWED_ORIGINS` | Comma-separated browser origins allowed to call `/mcp/*` (default empty). |
 | `ADMIN_ALLOWED_CIDRS` | Optional allow-list for the dashboard. |

@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build && node scripts/copy-standalone-assets.mjs",
-    "start": "node --env-file-if-exists=../../.env .next/standalone/apps/web/server.js",
+    "start": "node scripts/start.mjs",
     "typecheck": "next typegen && tsc --noEmit -p .",
     "test:e2e": "playwright test"
   },

@@ -73,8 +73,22 @@ const RequiredSchema = z.object({
       }
     }, 'must be a mysql:// URL with host and database name (value not shown)'),
   PUBLIC_BASE_URL: z.string({ error: 'is required' }).trim().min(1, 'is required'),
-  MASTER_KEY_FILE: z.string({ error: 'is required' }).trim().min(1, 'is required'),
+  MASTER_KEY_FILE: z
+    .string({ error: 'is required' })
+    .trim()
+    .min(1, 'is required')
+    // The standalone server changes its working directory at start, so a relative path would
+    // silently point somewhere else (and a missing key file is created there).
+    .refine(isAbsolutePath, {
+      error: (issue) =>
+        `must be an absolute path, got "${String(issue.input)}" (the server changes its working directory, so a relative path would point elsewhere)`,
+    }),
 });
+
+/** POSIX `/…`, Windows `C:\…` / `C:/…` or a UNC path; no `node:path`, this module also runs in browsers. */
+function isAbsolutePath(value: string): boolean {
+  return /^\//.test(value) || /^[A-Za-z]:[\\/]/.test(value) || /^\\\\/.test(value);
+}
 
 /**
  * Parses and validates configuration from `env`. Pure; use `getConfig()` in application code.

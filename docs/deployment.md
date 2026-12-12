@@ -79,7 +79,7 @@ The application reads its configuration once at start-up and refuses to start wi
 | --- | --- | --- | --- |
 | `DATABASE_URL` | yes | – | `mysql://user:password@host:port/database`. URL-encode special characters in the password (or use a hex password). Query parameters are passed to the MySQL driver as connection options: use `ssl` for a database outside the private network; `allowPublicKeyRetrieval=true` is only for the private compose network. Contains a secret; never log it. |
 | `PUBLIC_BASE_URL` | yes | – | Public origin, e.g. `https://mcp.example.com`: scheme, host and optional port, no path. Must be `https://` when `NODE_ENV=production` (the container's setting). Absolute URLs, the `Secure` flag of cookies and the expected `Host`/`Origin` derive from it, never from request headers. |
-| `MASTER_KEY_FILE` | yes | – | Path to a file with exactly 32 bytes; encrypts upstream secrets with AES-256-GCM. See [Master key](#master-key). |
+| `MASTER_KEY_FILE` | yes | – | Absolute path to a file with exactly 32 bytes; encrypts upstream secrets with AES-256-GCM. Relative paths are refused (the server changes its working directory at start). See [Master key](#master-key). |
 | `TRUSTED_PROXY_HOPS` | no | `1` | Number of trusted reverse proxies in front of the app (0 to 10). `0` means "no trustworthy client address": rate limits share one bucket and `ADMIN_ALLOWED_CIDRS` denies everything. |
 | `MCP_ALLOWED_ORIGINS` | no | empty | Comma-separated browser origins allowed to call `/mcp/*` (e.g. `https://app.example.com`). Empty means no browser origin is allowed; non-browser clients send no `Origin` and are unaffected. No wildcards. |
 | `ADMIN_ALLOWED_CIDRS` | no | unset | Comma-separated IPv4/IPv6 addresses or CIDR ranges (`10.0.0.0/8,2001:db8::/32`) allowed to reach the dashboard. Unset means no restriction. |
@@ -141,7 +141,7 @@ chmod 0400 secrets/master.key
 sudo chown 1000:1000 secrets/master.key     # the container runs as uid 1000
 ```
 
-The entrypoint refuses to start when the file is missing, unreadable or not exactly 32 bytes.
+The entrypoint refuses to start when the path is not absolute, or the file is missing, unreadable or not exactly 32 bytes. The compose file mounts it as a secret at `/run/secrets/master_key`.
 
 Rules:
 

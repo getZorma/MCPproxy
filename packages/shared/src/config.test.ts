@@ -157,6 +157,20 @@ describe('parseConfig', () => {
       expect(list.join('\n')).toContain('"10.0.0.0/33"');
     });
 
+    it('refuses a relative master key path, naming it', () => {
+      for (const path of ['./.data/master.key', '.data/master.key', 'master.key', '~/key']) {
+        expect(problems({ ...base, MASTER_KEY_FILE: path })).toEqual([
+          `MASTER_KEY_FILE: must be an absolute path, got "${path}" (the server changes its working directory, so a relative path would point elsewhere)`,
+        ]);
+      }
+    });
+
+    it('accepts absolute master key paths, also on Windows', () => {
+      for (const path of ['/run/secrets/master_key', 'C:\\zorma\\master.key', 'D:/keys/m.key']) {
+        expect(parseConfig({ ...base, MASTER_KEY_FILE: path }).masterKeyFile).toBe(path);
+      }
+    });
+
     it('collects problems across variables', () => {
       expect(
         problems({
