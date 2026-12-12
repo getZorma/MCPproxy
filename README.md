@@ -32,7 +32,8 @@ Check it works:
 ```sh
 curl -i http://localhost:3000/api/health/live
 curl -i http://localhost:3000/api/health/ready
-curl -i -X POST http://localhost:3000/mcp/example   # 401 without a bearer token
+curl -i -X POST -H 'Content-Type: application/json' -d '{}' \
+  http://localhost:3000/mcp/example                 # 401 without a bearer token
 ```
 
 ## Scripts

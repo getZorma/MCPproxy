@@ -34,10 +34,12 @@ The application takes the client address and the requested host from headers you
 | `X-Forwarded-For` | Set to the address the proxy received the connection from, **discarding** any value sent by the client. With one proxy the header then has exactly one entry. |
 | `X-Forwarded-Proto` | Set to `https`, discarding the client's value. The application does not use it for security decisions (the scheme comes from `PUBLIC_BASE_URL`), but other tools in the chain may. |
 | `X-Forwarded-Host` | Set to the public host (or remove it), discarding the client's value. If present, every entry must equal the public host or the request is refused with `421`. |
-| `Host` | Forward the **public** host name unchanged. A different `Host` (including the internal upstream name) is refused with `421`. |
+| `Host` | Forward the **public** host name unchanged. A different `Host` (including the internal upstream name) is refused: `421` on the dashboard, `403` on `/mcp/*`. |
 | `X-Real-IP`, `Forwarded` | Ignored by the application. Remove or overwrite them anyway, so nothing else in your stack trusts a forged copy. |
 
-How the client address is derived: the application takes the entry that is `TRUSTED_PROXY_HOPS` positions from the **right** of `X-Forwarded-For`. It never takes the leftmost entry. If you run exactly one proxy (the default), that proxy overwrites the header and the single entry is the client. If your proxy sits behind another trusted proxy (for example a CDN or an external load balancer) that **appends** to the header, set `TRUSTED_PROXY_HOPS=2`. When the header has fewer entries than configured, the client address is unknown: rate limits then share one bucket and `ADMIN_ALLOWED_CIDRS` denies the request.
+How the client address is derived: the application takes the entry that is `TRUSTED_PROXY_HOPS` positions from the **right** of `X-Forwarded-For`. It never takes the leftmost entry. If you run exactly one proxy (the default), that proxy overwrites the header and the single entry is the client. If your proxy sits behind another trusted proxy (for example a CDN or an external load balancer) that **appends** to the header, set `TRUSTED_PROXY_HOPS=2`. When the header has fewer entries than configured, the client address is unknown: rate limits then share one bucket and `ADMIN_ALLOWED_CIDRS` denies the request. If the proxy sends no `X-Forwarded-For` at all, the server fills in the address of the connection, which is the proxy itself: every request then appears to come from the proxy.
+
+The application believes this header from whoever connects to it. That is why the application port must be reachable only from the proxy: anyone who can connect to it directly can claim any client address.
 
 A quick check after every proxy change, from outside:
 
@@ -46,7 +48,7 @@ curl -sk -H 'X-Forwarded-For: 10.9.9.9' -H 'X-Forwarded-Host: evil.example.net' 
   -o /dev/null -w '%{http_code}\n' https://<public-host>/
 ```
 
-The result must be the normal page (the proxy replaced both headers), not `421`, and the application must see your real address, not `10.9.9.9`.
+The result must be the normal answer (`303` to `/login` when you are not signed in), not `421`: the proxy replaced both headers. Then sign in and open **Settings → Proxy diagnostics** through the public address: "Client IP seen by the app" must be your real address (not `10.9.9.9`, not the proxy's), the host must match and the public URL must use https.
 
 ### `/mcp/*`: streaming, timeouts, body size
 
@@ -69,7 +71,7 @@ If the dashboard has to be public, you still get defence in depth from `ADMIN_AL
 The application also enforces, regardless of the proxy:
 
 - Dashboard: `Host` must be the public host (`421`), non-`GET` requests need an `Origin` header equal to the public origin (`403`), and `ADMIN_ALLOWED_CIDRS` is checked against the client address when set.
-- `/mcp/*`: `Host` must be the public host, an `Origin` header (only sent by browsers) must be listed in `MCP_ALLOWED_ORIGINS`, and the bearer token is checked before anything else.
+- `/mcp/*`: `Host` must be the public host (`403`), an `Origin` header (only sent by browsers) must be listed in `MCP_ALLOWED_ORIGINS`, and the bearer token is checked before anything else.
 
 ## Environment variables
 
@@ -92,27 +94,31 @@ Container-only settings (set by the image; change only if you know why):
 | `PORT` | `3000` | Listening port inside the container. |
 | `HOSTNAME` | `0.0.0.0` | Listening address inside the container (forced by the entrypoint). |
 | `MIGRATIONS_FOLDER` | `/app/migrations` | Where the entrypoint finds the SQL migrations. |
+| `ZORMA_VERSION`, `ZORMA_COMMIT` | build arguments, empty by default | Shown under Settings → Deployment. Set them when building (`--build-arg`, or the variables of the same name for `compose.prod.yaml`). |
 
 ## Running with Docker Compose
 
 Requirements: Docker with Compose v2, a reverse proxy as described above.
 
-1. Copy `compose.prod.example.yaml` to `compose.prod.yaml` next to a checkout of the repository.
+1. Copy `compose.prod.example.yaml` to `compose.prod.yaml` in the root of a checkout of the repository (the build context is the checkout). Use a checkout dedicated to the deployment: the development tooling (`pnpm dev`, `pnpm db:migrate`, the tests) reads the same `.env` file. `compose.prod.yaml`, `.env` and `secrets/` are ignored by git. The file sets the Compose project name `zorma` (`name:`); change it if another stack on the host already uses that name.
 2. Create the master key (see below) in `secrets/master.key`.
-3. Create `.env` next to the compose file. It is read by Compose only, not by the repository's development tooling:
+3. Create `.env` next to the compose file (Compose reads it for the variables in the file):
 
    ```sh
    PUBLIC_BASE_URL=https://mcp.example.com
    MYSQL_PASSWORD=<output of: openssl rand -hex 24>
    # optional: APP_PORT, TRUSTED_PROXY_HOPS, MCP_ALLOWED_ORIGINS, ADMIN_ALLOWED_CIDRS
+   # optional, shown under Settings → Deployment: ZORMA_VERSION, ZORMA_COMMIT (build arguments)
    ```
 
 4. Build and start:
 
    ```sh
-   docker compose -f compose.prod.yaml up -d --build
+   ZORMA_COMMIT=$(git rev-parse --short HEAD) docker compose -f compose.prod.yaml up -d --build
    docker compose -f compose.prod.yaml ps      # app and mysql must be "healthy"
    ```
+
+   The first start initialises MySQL (about 20 seconds) before the app starts; later starts take a few seconds. While no administrator exists, the app prints a one-time setup code to its log: `docker compose -f compose.prod.yaml logs app`, then open `https://<public-host>/setup`. The code is valid for 30 minutes; restart the app for a new one.
 
 On every start the entrypoint validates the configuration, applies pending database migrations (serialised by a database lock, safe to repeat) and starts the server. The app container runs as a non-root user with a read-only root file system and no capabilities.
 
@@ -121,12 +127,13 @@ Check it from the host, then through your proxy:
 ```sh
 curl -i http://127.0.0.1:3000/api/health/live      # 200 {"status":"ok"}
 curl -i http://127.0.0.1:3000/api/health/ready     # 200 once the database answers
-curl -i -X POST https://<public-host>/mcp/example  # 401 with WWW-Authenticate: Bearer
+curl -i -X POST -H 'Content-Type: application/json' -d '{}' \
+  https://<public-host>/mcp/example                # 401 with WWW-Authenticate: Bearer
 ```
 
 `/api/health/live` only says the process is up (used by the container health check). `/api/health/ready` also queries the database.
 
-Shutdown: the compose file allows 30 seconds (`stop_grace_period`). Requests still running when the process receives `SIGTERM` are not drained in v1; clients simply retry.
+Shutdown: on `SIGTERM` the app stops accepting connections and lets MCP requests that are already running finish for up to 20 seconds, so their results reach the client and their audit rows are written. Tool calls still running after that are cancelled (audited with the outcome `cancelled`), token usage is written and the process exits. The compose file allows 30 seconds (`stop_grace_period`, which `docker stop` on that container uses too); keep it at least that long, or the process is killed before it has written everything. An idle keep-alive connection from the proxy can add up to 5 seconds.
 
 ## Master key
 
@@ -141,7 +148,7 @@ chmod 0400 secrets/master.key
 sudo chown 1000:1000 secrets/master.key     # the container runs as uid 1000
 ```
 
-The entrypoint refuses to start when the path is not absolute, or the file is missing, unreadable or not exactly 32 bytes. The compose file mounts it as a secret at `/run/secrets/master_key`.
+The entrypoint refuses to start when the path is not absolute, or the file is missing, unreadable or not exactly 32 bytes. The compose file mounts it as a secret at `/run/secrets/master_key`. The app also refuses to start when the key is not the one the stored secrets were encrypted with (for example a fresh key after restoring a database); the log then names the key id the data expects. Nothing is changed in that case: put the right key in place and start again.
 
 Rules:
 
@@ -178,8 +185,10 @@ Into an empty database, for example on a new host:
 2. Start only the database and wait until it is healthy:
 
    ```sh
-   docker compose -f compose.prod.yaml up -d mysql
+   docker compose -f compose.prod.yaml up -d --wait mysql
    ```
+
+   Without `--wait` the next step can reach the database before it accepts connections (`ERROR 2002`); on the very first start this takes about 20 seconds.
 
 3. Load the dump:
 
@@ -196,7 +205,7 @@ Into an empty database, for example on a new host:
    docker compose -f compose.prod.yaml up -d app
    ```
 
-5. Verify: `ps` shows both services healthy, `/api/health/ready` answers `200`, you can sign in, and an instance's connection test succeeds (this proves the key matches).
+5. Verify: `ps` shows both services healthy, `/api/health/ready` answers `200`, you can sign in (this decrypts your TOTP secret), and an instance's connection test succeeds (this decrypts its upstream secret). If the app keeps restarting with "Start-up refused: MASTER_KEY_FILE does not contain the key …", the key does not belong to this dump.
 
 Test this procedure on a spare machine before you need it.
 
@@ -237,9 +246,9 @@ Work through this list on the real host name, from outside the network.
 
 1. **DNS and certificate**: the public host resolves to the proxy, the certificate is valid and not self-signed, TLS 1.0 and 1.1 are rejected.
 2. **HSTS** is sent on responses from the proxy.
-3. **Forwarded headers are overwritten**: the check in [Forwarded headers](#forwarded-headers-overwrite-never-append) passes, and `TRUSTED_PROXY_HOPS` equals the number of proxies that really sit in front of the app.
+3. **Forwarded headers are overwritten**: the check in [Forwarded headers](#forwarded-headers-overwrite-never-append) passes, Settings → Proxy diagnostics shows your real address and https, and `TRUSTED_PROXY_HOPS` equals the number of proxies that really sit in front of the app.
 4. **Public Host is forwarded**: a request with a different `Host` header to the dashboard answers `421`.
-5. **`/mcp/*` streaming works**: no buffering, read timeout above 60 seconds, a request body above 1 MiB is rejected, `POST /mcp/example` without a token answers `401` with `WWW-Authenticate`, and `GET /mcp/example` answers `405`.
+5. **`/mcp/*` streaming works**: no buffering, read timeout above 60 seconds, a request body above 1 MiB is rejected, `POST /mcp/example` with `Content-Type: application/json` and no token answers `401` with `WWW-Authenticate` (without the content type it is `415`), and `GET /mcp/example` answers `405`.
 6. **Dashboard access is restricted**: only `/mcp/*` is public, or the dashboard is limited by IP at the proxy and/or `ADMIN_ALLOWED_CIDRS`. `/api/health/*` is not reachable from the internet.
 7. **The application port is loopback only** and MySQL is not published; a port scan of the host shows only the proxy ports (and SSH, if you use it).
 8. **`PUBLIC_BASE_URL` is the exact public origin** (`https://`, same host and port the browser uses). In the browser's developer tools, the session cookie shows `Secure`, `HttpOnly` and `SameSite`.

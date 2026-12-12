@@ -12,6 +12,10 @@ next-env.d.ts
 .data/
 *.key
 
+# Production deployment from a checkout (docs/deployment.md)
+/compose.prod.yaml
+/secrets/
+
 .DS_Store
 *.log
 .vscode/*
