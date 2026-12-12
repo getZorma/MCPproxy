@@ -5,7 +5,8 @@
 # release installer carries a copy of this file (scripts/build-installer.sh embeds it).
 # Own changes belong in docker-compose.override.yml next to it; setup.sh never touches that file.
 #
-# The application listens on loopback by default. The reverse proxy you run in front of it
+# The application listens on port 3000 of all interfaces by default, so a firewall has to make
+# sure that only the reverse proxy can reach it. The reverse proxy you run in front of it
 # terminates TLS and must satisfy the requirements in docs/deployment.md. MySQL is not published.
 
 name: zorma-mcp
@@ -19,7 +20,7 @@ services:
       mysql:
         condition: service_healthy
     ports:
-      - '${ZORMA_HTTP_BIND:-127.0.0.1:3000}:3000'
+      - '${ZORMA_HTTP_BIND:-3000}:3000'
     environment:
       # Public origin of the deployment; must be https://. Cookies and absolute URLs derive from it.
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL is missing in .env - run setup.sh --url https://...}

@@ -13,7 +13,7 @@ Internet ──TLS──▶ your reverse proxy ──HTTP──▶ app (127.0.0.
 ```
 
 - One public host name serves everything: the dashboard at `/` and the MCP endpoints at `/mcp/<slug>`.
-- The application speaks plain HTTP and must only be reachable from the proxy. The example compose file publishes it on `127.0.0.1` only. MySQL is not published at all.
+- The application speaks plain HTTP and must only be reachable from the proxy. The example compose file publishes it on `127.0.0.1` only; an installation made by `setup.sh` listens on all interfaces by default and needs a firewall for this (see [Installing with setup.sh](#installing-with-setupsh)). MySQL is not published at all.
 - v1 is specified for a **single application replica**. Do not scale it out.
 
 ## Reverse proxy requirements
@@ -109,7 +109,7 @@ curl -fsSLO https://github.com/getZorma/MCPproxy/releases/latest/download/setup.
 bash setup.sh --url https://mcp.example.com
 ```
 
-`--url` is the public address your proxy serves. The app then listens on `127.0.0.1:3000`; point the proxy there. From a checkout of the repository, `scripts/setup.sh` does the same but builds the image from the source tree and installs into `<repository>/instance`.
+`--url` is the public address your proxy serves. The app then listens on port 3000 of **all interfaces**; point the proxy there. The app believes the `X-Forwarded-For` header of whoever connects to it, so a firewall must make sure that only the proxy reaches this port. Note that ports published by Docker bypass host firewalls such as `ufw`: restrict the port in the `DOCKER-USER` chain or in a firewall in front of the host. If the proxy runs on the same host, use `--port 127.0.0.1:3000` instead and no firewall rule is needed. From a checkout of the repository, `scripts/setup.sh` does the same but builds the image from the source tree and installs into `<repository>/instance`.
 
 | Command | What it does |
 | --- | --- |
@@ -123,7 +123,7 @@ bash setup.sh --url https://mcp.example.com
 | Option | Meaning |
 | --- | --- |
 | `--url <https://host>` | `PUBLIC_BASE_URL`. Required for the first installation. |
-| `--port <port\|ip:port>` | Where the app listens for the proxy (default `127.0.0.1:3000`). A bare port listens on all interfaces: a firewall must then make sure only the proxy can connect. |
+| `--port <port\|ip:port>` | Where the app listens for the proxy (default `3000`). A bare port listens on all interfaces: a firewall must then make sure only the proxy can connect. `127.0.0.1:3000` or a private address restricts it. |
 | `--proxy-hops <n>` | `TRUSTED_PROXY_HOPS`. |
 | `--admin-cidrs <list\|none>` | `ADMIN_ALLOWED_CIDRS`. |
 | `--mcp-origins <list\|none>` | `MCP_ALLOWED_ORIGINS`. |
@@ -317,7 +317,7 @@ Work through this list on the real host name, from outside the network.
 4. **Public Host is forwarded**: a request with a different `Host` header to the dashboard answers `421`.
 5. **`/mcp/*` streaming works**: no buffering, read timeout above 60 seconds, a request body above 1 MiB is rejected, `POST /mcp/example` with `Content-Type: application/json` and no token answers `401` with `WWW-Authenticate` (without the content type it is `415`), and `GET /mcp/example` answers `405`.
 6. **Dashboard access is restricted**: only `/mcp/*` is public, or the dashboard is limited by IP at the proxy and/or `ADMIN_ALLOWED_CIDRS`. `/api/health/*` is not reachable from the internet.
-7. **The application port is loopback only** and MySQL is not published; a port scan of the host shows only the proxy ports (and SSH, if you use it).
+7. **The application port is reachable only from the proxy** (bound to loopback or a private address, or closed by a firewall) and MySQL is not published; a port scan of the host shows only the proxy ports (and SSH, if you use it).
 8. **`PUBLIC_BASE_URL` is the exact public origin** (`https://`, same host and port the browser uses). In the browser's developer tools, the session cookie shows `Secure`, `HttpOnly` and `SameSite`.
 9. **Master key**: exactly 32 bytes, mode `0400`, readable by uid 1000, and a copy exists somewhere other than where the database backups are kept.
 10. **Database backups run on a schedule, are copied off the host, and a restore has been rehearsed** on another machine.

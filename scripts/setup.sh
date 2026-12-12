@@ -19,7 +19,8 @@
 #  Options:
 #    --url <https://host>       public address of the gateway, as the reverse proxy serves it.
 #                               Required for the first installation; later it changes the address
-#    --port <port|ip:port>      where the app listens for the reverse proxy (default 127.0.0.1:3000).
+#    --port <port|ip:port>      where the app listens for the reverse proxy (default 3000, on all
+#                               interfaces). Use 127.0.0.1:3000 if the proxy runs on this host.
 #                               A bare port listens on all interfaces: firewall it so that only
 #                               the proxy can connect
 #    --proxy-hops <n>           number of trusted reverse proxies in front of the app (default 1)
@@ -217,8 +218,9 @@ MYSQL_PASSWORD=$(random_hex)
 
 # Public address, exactly as the browser and the MCP clients use it (https, no path)
 PUBLIC_BASE_URL=${url}
-# Where the app listens for your reverse proxy. Keep it on loopback or a private address.
-ZORMA_HTTP_BIND=${port:-127.0.0.1:3000}
+# Where the app listens for your reverse proxy: "3000" = all interfaces (only the proxy may reach
+# it, see the firewall note in docs/deployment.md), "127.0.0.1:3000" = this host only.
+ZORMA_HTTP_BIND=${port:-3000}
 # Number of trusted reverse proxies in front of the app
 TRUSTED_PROXY_HOPS=${hops:-1}
 # Optional: networks allowed to open the dashboard (comma-separated addresses or CIDR ranges)
@@ -232,7 +234,7 @@ EOF
 # Adds values missing in older installations and applies the options
 upgrade_env() {
   [[ -n $(env_get MYSQL_PASSWORD) ]] || die ".env has no MYSQL_PASSWORD. Restore .env from a backup (env.backup)."
-  [[ -n $(env_get ZORMA_HTTP_BIND) ]] || env_set ZORMA_HTTP_BIND 127.0.0.1:3000
+  [[ -n $(env_get ZORMA_HTTP_BIND) ]] || env_set ZORMA_HTTP_BIND 3000
   [[ -n $(env_get TRUSTED_PROXY_HOPS) ]] || env_set TRUSTED_PROXY_HOPS 1
   grep -q '^ADMIN_ALLOWED_CIDRS=' .env || env_set ADMIN_ALLOWED_CIDRS ""
   grep -q '^MCP_ALLOWED_ORIGINS=' .env || env_set MCP_ALLOWED_ORIGINS ""
