@@ -38,7 +38,13 @@ export default defineConfig({
     ? [['github'], ['html', { open: 'never', outputFolder: '../../playwright-report' }]]
     : [['list']],
   outputDir: '../../test-results',
+  // Generous limits: the suite runs next to other builds on shared machines and CI runners, and
+  // nothing here waits for a fixed time, so a longer limit only costs time when something fails.
+  timeout: 60_000,
+  expect: { timeout: 10_000 },
   use: {
+    actionTimeout: 15_000,
+    navigationTimeout: 30_000,
     baseURL: PUBLIC_ORIGIN,
     ignoreHTTPSErrors: true,
     trace: 'retain-on-failure',

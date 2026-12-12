@@ -13,7 +13,7 @@ import { Authenticator } from './support';
  * database (see `https-app.ts`). One app and one account for the whole file; the tests build on
  * each other.
  */
-test.describe.configure({ mode: 'serial', timeout: 90_000 });
+test.describe.configure({ mode: 'serial', timeout: 120_000 });
 
 const USERNAME = 'first-admin';
 const PASSWORD = 'correct horse battery staple';
@@ -64,13 +64,31 @@ async function signInPassword(password = PASSWORD) {
   await page.getByRole('button', { name: 'Sign in' }).click();
 }
 
+/**
+ * Signs in with a password up to the second-factor prompt. A recent failure locks the account
+ * for a moment, so this retries; a slow answer is waited for, never submitted twice.
+ */
+async function reachSecondFactor(password = PASSWORD) {
+  let submitted = false;
+  await expect(async () => {
+    // A previous step may have left the browser on the code prompt: always submit once.
+    if (!submitted || !/\/login\/verify$/.test(page.url())) {
+      submitted = true;
+      await signInPassword(password);
+    }
+    await expect(page).toHaveURL(/\/login\/verify$/, { timeout: 5_000 });
+  }).toPass({ intervals: [1_000, 2_000, 3_000], timeout: 45_000 });
+}
+
 /** Submits a second-factor code; a failed attempt locks the account briefly, so retry. */
 async function submitTotp(expectedUrl: RegExp) {
   const code = await authenticator.next();
   await expect(async () => {
-    await page.getByRole('textbox', { name: 'Authentication code' }).fill(code);
-    await expect(page).toHaveURL(expectedUrl, { timeout: 2_500 });
-  }).toPass({ intervals: [1_000, 2_000, 3_000], timeout: 20_000 });
+    if (!expectedUrl.test(page.url())) {
+      await page.getByRole('textbox', { name: 'Authentication code' }).fill(code);
+    }
+    await expect(page).toHaveURL(expectedUrl, { timeout: 5_000 });
+  }).toPass({ intervals: [1_000, 2_000, 3_000], timeout: 45_000 });
 }
 
 async function signOut() {
@@ -134,13 +152,14 @@ test('setup creates the administrator and enforces authenticator enrollment', as
   await expect(page.getByText('That code is not correct.')).toBeVisible();
 
   const code = await authenticator.next();
+  const codesList = page.getByRole('list', { name: 'Recovery codes' });
   await expect(async () => {
-    await page.getByLabel('Authentication code').fill(code);
-    await page.getByRole('button', { name: 'Confirm and continue' }).click();
-    await expect(page.getByRole('list', { name: 'Recovery codes' })).toBeVisible({
-      timeout: 3_000,
-    });
-  }).toPass({ intervals: [1_000, 2_000], timeout: 15_000 });
+    if (!(await codesList.isVisible())) {
+      await page.getByLabel('Authentication code').fill(code);
+      await page.getByRole('button', { name: 'Confirm and continue' }).click();
+    }
+    await expect(codesList).toBeVisible({ timeout: 10_000 });
+  }).toPass({ intervals: [1_000, 2_000], timeout: 45_000 });
 
   recoveryCodes = await page
     .getByRole('list', { name: 'Recovery codes' })
@@ -166,10 +185,7 @@ test('sign-in needs the second factor, and a wrong code is refused', async () =>
   await signInPassword('not the password');
   await expect(page.getByText('Username, password or code is not correct.')).toBeVisible();
 
-  await expect(async () => {
-    await signInPassword();
-    await expect(page).toHaveURL(/\/login\/verify$/, { timeout: 2_500 });
-  }).toPass({ intervals: [1_000, 2_000, 3_000], timeout: 20_000 });
+  await reachSecondFactor();
 
   // Still signed out: the dashboard bounces back to the code prompt.
   await page.goto('/me/profile');
@@ -191,10 +207,7 @@ test('a recovery code signs in exactly once', async () => {
   await ensureSignedOut();
 
   const signInWithRecoveryCode = async (code: string) => {
-    await expect(async () => {
-      await signInPassword();
-      await expect(page).toHaveURL(/\/login\/verify$/, { timeout: 2_500 });
-    }).toPass({ intervals: [1_000, 2_000, 3_000], timeout: 20_000 });
+    await reachSecondFactor();
     await page.getByRole('button', { name: 'Use a recovery code instead' }).click();
     await page.getByLabel('Recovery code').fill(code);
     await page.getByRole('button', { name: 'Verify' }).click();
@@ -213,10 +226,7 @@ test('a recovery code signs in exactly once', async () => {
 
 test('the password can be changed, and the new one signs in', async () => {
   // Back in with another recovery code (the account may still be locked for a second).
-  await expect(async () => {
-    await signInPassword();
-    await expect(page).toHaveURL(/\/login\/verify$/, { timeout: 2_500 });
-  }).toPass({ intervals: [1_000, 2_000, 3_000], timeout: 20_000 });
+  await reachSecondFactor();
   await page.getByRole('button', { name: 'Use a recovery code instead' }).click();
   await page.getByLabel('Recovery code').fill(recoveryCodes[1]!);
   await page.getByRole('button', { name: 'Verify' }).click();
@@ -238,10 +248,7 @@ test('the password can be changed, and the new one signs in', async () => {
   // The old password no longer works; the new one reaches the second factor.
   await signInPassword(PASSWORD);
   await expect(page.getByText('Username, password or code is not correct.')).toBeVisible();
-  await expect(async () => {
-    await signInPassword(NEW_PASSWORD);
-    await expect(page).toHaveURL(/\/login\/verify$/, { timeout: 2_500 });
-  }).toPass({ intervals: [1_000, 2_000, 3_000], timeout: 20_000 });
+  await reachSecondFactor(NEW_PASSWORD);
 });
 
 test('an unknown invitation link says so', async () => {
