@@ -80,6 +80,21 @@ export function toolRequirements(pveMajor: number | undefined): Record<string, N
       { ...vm('VM.Config.Memory'), onlyFor: 'memory, balloon' },
       { ...vm('VM.Config.Options'), onlyFor: 'name, description, tags, onboot' },
     ],
+    // VM.Allocate on the new id (/vms/<vmid>) or on the pool, plus the VM.Config.* privilege of
+    // every option the tool sets (Proxmox checks them on create as on a config change), space on
+    // the disk storage and the bridge. The guest is not looked up first, so no VM.Audit.
+    pve_guest_create: [
+      vm('VM.Allocate'),
+      vm('VM.Config.Disk'),
+      vm('VM.Config.CPU'),
+      vm('VM.Config.Memory'),
+      vm('VM.Config.Network'),
+      vm('VM.Config.Options'),
+      { ...vm('VM.Config.HWType'), onlyFor: 'VMs (type qemu)' },
+      { ...vm('VM.Config.CDROM'), onlyFor: 'iso' },
+      ALLOCATE_SPACE,
+      ...bridge,
+    ],
     pve_guest_stop: [AUDIT, vm('VM.PowerMgmt')],
     pve_snapshot_rollback: [AUDIT, vm('VM.Snapshot', 'VM.Snapshot.Rollback')],
     pve_snapshot_delete: [AUDIT, vm('VM.Snapshot')],

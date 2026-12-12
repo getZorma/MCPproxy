@@ -143,6 +143,34 @@ export async function resolveGuest(
   };
 }
 
+/**
+ * The vmid for a new guest: the given one after checking that it is free, else the next free id
+ * of the cluster. `field` names the argument in the error. The id is only checked, not reserved.
+ */
+export async function freeVmid(
+  ctx: Ctx,
+  wanted: number | undefined,
+  field: string,
+): Promise<number> {
+  try {
+    return Number(
+      await ctx.client.call<number | string>('clusterNextId', {
+        params: { vmid: wanted },
+        signal: ctx.signal,
+      }),
+    );
+  } catch (err) {
+    if (wanted !== undefined && err instanceof PveError && err.code === 'invalid_argument') {
+      throw new PveError(
+        'conflict',
+        `vmid ${wanted} is already in use. Omit ${field} to use the next free id.`,
+        { details: { fields: { [field]: 'already in use' } } },
+      );
+    }
+    throw err;
+  }
+}
+
 export function guestLabel(g: { type: GuestType }): string {
   return g.type === 'qemu' ? 'VM' : 'container';
 }

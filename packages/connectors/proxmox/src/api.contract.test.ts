@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { API, endpointParams } from './api.ts';
+import { API, endpointParams, schemaParamName } from './api.ts';
 import type { Endpoint } from './api.ts';
 import schemaFixture from './fixtures/pve-api-schema.json' with { type: 'json' };
 import { toolRequirements } from './permissions.ts';
@@ -48,7 +48,9 @@ describe('PVE API contract', () => {
       );
     }
     for (const param of endpointParams(c.ep, c.type)) {
-      expect(method!.parameters, `parameter ${param}`).toHaveProperty(param);
+      expect(Object.keys(method!.parameters), `parameter ${param}`).toContain(
+        schemaParamName(param),
+      );
     }
   });
 

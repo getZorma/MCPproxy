@@ -9,7 +9,7 @@
  * The file is parsed as data (the JSON array assigned to `apiSchema`), never executed.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
-import { API, endpointParams } from '../src/api.ts';
+import { API, endpointParams, schemaParamName } from '../src/api.ts';
 import type { Endpoint } from '../src/api.ts';
 
 interface SchemaNode {
@@ -50,7 +50,7 @@ for (const ep of Object.values(API) as Endpoint[]) {
     if (!info) throw new Error(`${ep.method} ${path} is not in the schema`);
     const props = info.parameters?.properties ?? {};
     const wanted = new Set([
-      ...endpointParams(ep, type),
+      ...endpointParams(ep, type).map(schemaParamName),
       ...(path.match(/\{(\w+)\}/g) ?? []).map((p) => p.slice(1, -1)),
     ]);
     const parameters: Record<string, Record<string, unknown>> = {};

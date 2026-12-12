@@ -586,6 +586,208 @@ describe('write tools', () => {
     expect(await ok('pve_guest_clone', { vmid: 102, name: 'web02' })).toMatchObject({ ok: true });
   });
 
+  it('pve_guest_create creates a VM (KVM) with disk, network and installation image', async () => {
+    const args = {
+      type: 'qemu',
+      node: 'pve1',
+      name: 'build01',
+      storage: 'local-lvm',
+      disk_gb: 40,
+      cores: 4,
+      memory_mb: 8192,
+      vlan: 20,
+      iso: 'local:iso/debian-13.iso',
+      tags: ['ci', 'linux'],
+    };
+    const dry = await ok('pve_guest_create', { ...args, dry_run: true });
+    expect(dry).toMatchObject({
+      dry_run: true,
+      vmid: 103,
+      vmid_source: 'next free id',
+      type: 'qemu',
+      node: 'pve1',
+      disk_gb: 40,
+      bridge: 'vmbr0',
+      firmware: 'seabios',
+      start: false,
+    });
+    expect(fake.guests.has(103)).toBe(false);
+
+    const d = await ok('pve_guest_create', args);
+    expect(d).toMatchObject({ vmid: 103, type: 'qemu', ok: true, task_type: 'qmcreate' });
+    expect(fake.guest(103)).toMatchObject({
+      type: 'qemu',
+      node: 'pve1',
+      status: 'stopped',
+      config: {
+        name: 'build01',
+        cores: 4,
+        memory: 8192,
+        ostype: 'l26',
+        cpu: 'x86-64-v2-AES',
+        scsihw: 'virtio-scsi-single',
+        scsi0: 'local-lvm:vm-103-disk-0,iothread=1,size=40G',
+        ide2: 'local:iso/debian-13.iso,media=cdrom',
+        net0: 'virtio,bridge=vmbr0,tag=20',
+        boot: 'order=scsi0;ide2;net0',
+        tags: 'ci;linux',
+      },
+    });
+    // The new guest is a normal guest for every other tool.
+    expect(await ok('pve_guest_status', { vmid: 103 })).toMatchObject({ type: 'qemu' });
+    expect(await ok('pve_guest_start', { vmid: 103 })).toMatchObject({ ok: true });
+  });
+
+  it('pve_guest_create: UEFI VM with a given id, started after creation', async () => {
+    const d = await ok('pve_guest_create', {
+      type: 'qemu',
+      node: 'pve2',
+      vmid: 500,
+      name: 'uefi01',
+      storage: 'local-lvm',
+      bios: 'ovmf',
+      cpu_type: 'host',
+      guest_agent: true,
+      start: true,
+    });
+    expect(d).toMatchObject({ vmid: 500, vmid_source: 'given (verified free)', ok: true });
+    expect(d.hints[0]).toMatch(/No iso given/);
+    expect(fake.guest(500)).toMatchObject({
+      node: 'pve2',
+      status: 'running',
+      config: {
+        bios: 'ovmf',
+        efidisk0: 'local-lvm:vm-500-disk-1,efitype=4m,pre-enrolled-keys=1,size=4M',
+        scsi0: 'local-lvm:vm-500-disk-0,iothread=1,size=32G',
+        cpu: 'host',
+        agent: '1',
+        boot: 'order=scsi0;net0',
+      },
+    });
+  });
+
+  it('pve_guest_create creates an unprivileged container (LXC) from a template', async () => {
+    const key =
+      'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGJhZGtleWJhZGtleWJhZGtleWJhZGtleWJhZGtleWJh ops@example';
+    const d = await ok('pve_guest_create', {
+      type: 'lxc',
+      node: 'pve1',
+      name: 'cache02',
+      storage: 'local-lvm',
+      template: 'local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst',
+      ip: '10.0.20.15/24',
+      gateway: '10.0.20.1',
+      nesting: true,
+      ssh_public_keys: [key],
+    });
+    expect(d).toMatchObject({
+      vmid: 103,
+      type: 'lxc',
+      unprivileged: true,
+      ssh_public_keys: 1,
+      ok: true,
+      task_type: 'vzcreate',
+    });
+    expect(d.hints).toBeUndefined();
+    expect(fake.guest(103)).toMatchObject({
+      type: 'lxc',
+      status: 'stopped',
+      config: {
+        hostname: 'cache02',
+        cores: 1,
+        memory: 512,
+        swap: 512,
+        rootfs: 'local-lvm:subvol-103-disk-0,size=8G',
+        net0: 'name=eth0,bridge=vmbr0,ip=10.0.20.15/24,gw=10.0.20.1',
+        unprivileged: 1,
+        features: 'nesting=1',
+        ostype: 'debian',
+      },
+    });
+    const sent = fake.requests.find((r) => r.method === 'POST' && r.path === '/nodes/pve1/lxc');
+    expect(sent?.params).toMatchObject({ unprivileged: '1', 'ssh-public-keys': key });
+    expect(sent?.params).not.toHaveProperty('password');
+    expect(await ok('pve_guest_config', { vmid: 103 })).toMatchObject({ type: 'lxc' });
+  });
+
+  it('pve_guest_create refuses arguments of the other guest type and unsafe values', async () => {
+    const vm = { type: 'qemu', node: 'pve1', name: 'x1', storage: 'local-lvm' };
+    const ct = { type: 'lxc', node: 'pve1', name: 'x1', storage: 'local-lvm' };
+    const template = 'local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst';
+    expect(await fails('pve_guest_create', { ...vm, template })).toMatchObject({
+      code: 'invalid_argument',
+      details: { fields: { template: expect.stringContaining('containers') } },
+    });
+    expect(
+      await fails('pve_guest_create', { ...ct, template, iso: 'local:iso/debian-13.iso' }),
+    ).toMatchObject({ code: 'invalid_argument' });
+    expect(await fails('pve_guest_create', ct)).toMatchObject({
+      code: 'invalid_argument',
+      details: { fields: { template: 'required for type lxc' } },
+    });
+    expect(await fails('pve_guest_create', { ...ct, template, gateway: '10.0.0.1' })).toMatchObject(
+      { code: 'invalid_argument' },
+    );
+    expect(await fails('pve_guest_create', { ...vm, vmid: 100 })).toMatchObject({
+      code: 'conflict',
+      details: { fields: { vmid: 'already in use' } },
+    });
+    expect(fake.requests.some((r) => r.method === 'POST')).toBe(false);
+
+    // Nothing that could smuggle an extra option into a Proxmox option string is accepted.
+    const input = proxmoxConnector.tools.find((t) => t.name === 'pve_guest_create')!.input;
+    const bad: Record<string, unknown>[] = [
+      { ...vm, iso: 'local:iso/a.iso,media=disk' },
+      { ...vm, iso: '/etc/shadow' },
+      { ...vm, bridge: 'vmbr0,firewall=0' },
+      { ...vm, storage: 'local-lvm:1,backup=0' },
+      { ...vm, cpu_type: 'host,flags=+aes' },
+      { ...ct, template: 'local:vztmpl/../../etc/passwd.tar.gz' },
+      { ...ct, template, ip: 'dhcp,gw=10.0.0.1' },
+      { ...ct, template, ssh_public_keys: ['ssh-ed25519 AAAA\nmp0: /etc,mp=/host'] },
+      { ...ct, template, name: 'bad name' },
+    ];
+    for (const args of bad) expect(input.safeParse(args).success, JSON.stringify(args)).toBe(false);
+    // Unknown keys (raw Proxmox options) are dropped, never passed on.
+    const parsed = input.parse({ ...ct, template, unprivileged: false, mp0: '/etc,mp=/host' });
+    expect(parsed).not.toHaveProperty('unprivileged');
+    expect(parsed).not.toHaveProperty('mp0');
+  });
+
+  it('pve_guest_create reports missing media, unsuitable storage and missing privileges', async () => {
+    const vm = { type: 'qemu', node: 'pve1', name: 'x1', storage: 'local-lvm' };
+    expect(
+      (await fails('pve_guest_create', { ...vm, iso: 'local:iso/missing.iso' })).message,
+    ).toMatch(/does not exist/);
+    expect((await fails('pve_guest_create', { ...vm, storage: 'backup-nfs' })).message).toMatch(
+      /does not support/,
+    );
+    expect(fake.guests.has(103)).toBe(false);
+
+    const vmPrivs = {
+      'VM.Allocate': 1,
+      'VM.Config.Disk': 1,
+      'VM.Config.CPU': 1,
+      'VM.Config.Memory': 1,
+      'VM.Config.Network': 1,
+      'VM.Config.Options': 1,
+      'VM.Config.HWType': 1,
+    };
+    const rest = {
+      '/storage': { 'Datastore.AllocateSpace': 1 },
+      '/sdn/zones/localnetwork/vmbr0': { 'SDN.Use': 0 },
+    };
+    fake.tokens[FAKE_TOKEN_ID]!.permissions = { '/vms': vmPrivs };
+    expect(await fails('pve_guest_create', vm)).toMatchObject({ code: 'permission_denied' });
+    fake.tokens[FAKE_TOKEN_ID]!.permissions = { '/vms': { 'VM.Allocate': 1 }, ...rest };
+    expect(await fails('pve_guest_create', vm)).toMatchObject({ code: 'permission_denied' });
+    fake.tokens[FAKE_TOKEN_ID]!.permissions = { '/vms': vmPrivs, ...rest };
+    expect(
+      await fails('pve_guest_create', { ...vm, iso: 'local:iso/debian-13.iso' }),
+    ).toMatchObject({ code: 'permission_denied' });
+    expect(await ok('pve_guest_create', vm)).toMatchObject({ ok: true, vmid: 103 });
+  });
+
   it('pve_guest_migrate with dry_run and real move', async () => {
     const dry = await ok('pve_guest_migrate', { vmid: 100, target: 'pve2', dry_run: true });
     expect(dry).toMatchObject({ dry_run: true, target_allowed: true, running: true });

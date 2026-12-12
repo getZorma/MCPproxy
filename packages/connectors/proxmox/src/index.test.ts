@@ -35,6 +35,7 @@ const CATALOGUE = {
     'pve_guest_clone',
     'pve_guest_migrate',
     'pve_guest_config_update',
+    'pve_guest_create',
   ],
   destructive: [
     'pve_guest_stop',
@@ -47,7 +48,7 @@ const CATALOGUE = {
 describe('proxmox connector', () => {
   it('declares its identity', () => {
     expect(proxmoxConnector.type).toBe('proxmox');
-    expect(proxmoxConnector.version).toBe('1.0.0');
+    expect(proxmoxConnector.version).toBe('1.1.0');
   });
 
   it('exposes exactly the tool catalogue with the declared risks', () => {
