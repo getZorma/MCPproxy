@@ -11,7 +11,16 @@ import {
   SETUP_CODE_SETTING,
 } from './bootstrap.ts';
 import { MINUTE, SECOND } from './clock.ts';
-import { createLoginService, loginBackoffMs, type LoginService } from './login.ts';
+import {
+  ACCOUNT_FAILURE_WINDOW,
+  createLoginService,
+  LOGIN_BACKOFF_MAX_MS,
+  loginBackoffMs,
+  type LoginService,
+} from './login.ts';
+
+/** The per-account throttle must never exceed a few seconds (no remote account lockout). */
+const THROTTLE_CAP_MS = 8 * SECOND;
 import { hashPassword } from './password.ts';
 import { createAuthFailureLimiter, createDbRateLimiter, purgeRateCounters } from './rate-limit.ts';
 import { isReauthFresh, validateSession } from './sessions.ts';
@@ -21,10 +30,17 @@ import { beginTotpEnrollment, confirmTotpEnrollment } from './totp.ts';
 const PASSWORD = 'violet-tractor-glides';
 
 describe('loginBackoffMs', () => {
-  it('doubles from one second up to 15 minutes', () => {
-    expect([0, 1, 2, 3, 4, 10].map(loginBackoffMs)).toEqual([0, 1000, 2000, 4000, 8000, 512_000]);
-    expect(loginBackoffMs(11)).toBe(15 * MINUTE);
-    expect(loginBackoffMs(1000)).toBe(15 * MINUTE);
+  it('doubles from one second up to a short cap of 8 seconds', () => {
+    expect([0, 1, 2, 3, 4, 10].map((n) => loginBackoffMs(n))).toEqual([
+      0, 1000, 2000, 4000, 8000, 8000,
+    ]);
+    expect(loginBackoffMs(1000)).toBe(LOGIN_BACKOFF_MAX_MS);
+    expect(LOGIN_BACKOFF_MAX_MS).toBe(8 * SECOND);
+  });
+
+  it('stays at the cap above the hourly per-account ceiling', () => {
+    expect(loginBackoffMs(1, true)).toBe(LOGIN_BACKOFF_MAX_MS);
+    expect(loginBackoffMs(0, true)).toBe(0);
   });
 });
 
@@ -77,7 +93,12 @@ describe.skipIf(!hasTestDatabase())('login, bootstrap and rate limits (MySQL)', 
       expect(begun.status).toBe('totp_required');
       if (begun.status !== 'totp_required') return;
 
-      const pending = await validateSession(t.db, begun.pendingToken, { now: clock.now });
+      // Not signed in yet: only the login flow sees the pending session.
+      expect(await validateSession(t.db, begun.pendingToken, { now: clock.now })).toBeNull();
+      const pending = await validateSession(t.db, begun.pendingToken, {
+        now: clock.now,
+        allowPending: true,
+      });
       expect(pending!.mfaAt).toBeNull();
       expect(pending!.expiresAt).toEqual(new Date(clock.current().getTime() + 10 * MINUTE));
 
@@ -171,7 +192,7 @@ describe.skipIf(!hasTestDatabase())('login, bootstrap and rate limits (MySQL)', 
       }
     });
 
-    it('applies exponential per-account backoff and never locks permanently', async () => {
+    it('applies a short exponential per-account throttle and never locks', async () => {
       const { userId } = await enrolledUser('login-backoff');
       expect((await login.beginLogin('login-backoff', 'wrong-password-1', null)).status).toBe(
         'failure',
@@ -180,7 +201,7 @@ describe.skipIf(!hasTestDatabase())('login, bootstrap and rate limits (MySQL)', 
       expect(row.failedLogins).toBe(1);
       expect(row.lockedUntil).toEqual(new Date(clock.current().getTime() + 1000));
 
-      // While locked, even the right password fails and the counter does not grow.
+      // During the throttle even the right password fails and the counter does not grow.
       expect((await login.beginLogin('login-backoff', PASSWORD, null)).status).toBe('failure');
       expect((await userRow(userId)).failedLogins).toBe(1);
 
@@ -196,13 +217,72 @@ describe.skipIf(!hasTestDatabase())('login, bootstrap and rate limits (MySQL)', 
       clock.advance(2 * SECOND);
       await login.beginLogin('login-backoff', 'wrong-password-3', null);
       row = await userRow(userId);
-      expect(row.lockedUntil).toEqual(new Date(clock.current().getTime() + 15 * MINUTE));
+      expect(row.lockedUntil).toEqual(new Date(clock.current().getTime() + THROTTLE_CAP_MS));
 
-      clock.advance(15 * MINUTE);
+      clock.advance(THROTTLE_CAP_MS);
       const ok = await login.beginLogin('login-backoff', PASSWORD, null);
       expect(ok.status).toBe('totp_required');
       // The counter resets only after the second factor.
       expect((await userRow(userId)).failedLogins).toBe(41);
+    });
+
+    it('lets the right password in from another IP within the cap after many failures from one IP', async () => {
+      const limiter = createAuthFailureLimiter(createDbRateLimiter(t.db, { now: clock.now }));
+      const limited = createLoginService({
+        db: t.db,
+        secretBox,
+        now: clock.now,
+        authFailures: limiter,
+      });
+      const { userId } = await enrolledUser('login-target');
+      // Each wrong attempt arrives just as the previous throttle lapses, so every one reaches the
+      // account; 25 stay below the per-IP limit of 30.
+      let lastFailureAt = clock.current();
+      for (let i = 0; i < 25; i++) {
+        const r = await limited.beginLogin('login-target', `guess-${i}-password`, '203.0.113.66');
+        expect(r.status).toBe('failure');
+        lastFailureAt = clock.current();
+        const { lockedUntil } = await userRow(userId);
+        clock.advance(Math.max(0, lockedUntil!.getTime() - clock.current().getTime()));
+      }
+      expect((await userRow(userId)).failedLogins).toBe(25);
+      // The victim, from elsewhere, one throttle cap after the attacker's last try.
+      clock.set(new Date(lastFailureAt.getTime() + THROTTLE_CAP_MS));
+      expect((await limited.beginLogin('login-target', PASSWORD, '198.51.100.20')).status).toBe(
+        'totp_required',
+      );
+    });
+
+    it('degrades to the short throttle, not a lock, above the hourly per-account ceiling', async () => {
+      const { userId } = await enrolledUser('login-ceiling');
+      // Many addresses, each failure after the previous throttle has passed.
+      for (let i = 0; i <= ACCOUNT_FAILURE_WINDOW.limit + 5; i++) {
+        expect(
+          (await login.beginLogin('login-ceiling', 'wrong-password!', `192.0.2.${i + 1}`)).status,
+        ).toBe('failure');
+        clock.advance(THROTTLE_CAP_MS);
+      }
+      // A successful login resets the consecutive counter …
+      await t.db.update(users).set({ failedLogins: 0 }).where(eq(users.id, userId));
+      await login.beginLogin('login-ceiling', 'wrong-password!', '192.0.2.200');
+      // … but above the ceiling the next failure gets the full (short) throttle at once.
+      const row = await userRow(userId);
+      expect(row.lockedUntil).toEqual(new Date(clock.current().getTime() + THROTTLE_CAP_MS));
+      clock.advance(THROTTLE_CAP_MS);
+      expect((await login.beginLogin('login-ceiling', PASSWORD, '192.0.2.201')).status).toBe(
+        'totp_required',
+      );
+    });
+
+    it('ignores a long lock left behind by the earlier lockout design', async () => {
+      const { userId } = await enrolledUser('login-legacy-lock');
+      await t.db
+        .update(users)
+        .set({ failedLogins: 30, lockedUntil: new Date(clock.current().getTime() + 15 * MINUTE) })
+        .where(eq(users.id, userId));
+      expect((await login.beginLogin('login-legacy-lock', PASSWORD, null)).status).toBe(
+        'totp_required',
+      );
     });
 
     it('counts wrong TOTP codes towards the backoff and resets on success', async () => {

@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm';
 import type { Actor } from '../actor.ts';
 import type { AuditSink } from '../audit.ts';
 import {
+  changeNeedsReauth,
   checkConsistency,
   defaultSettings,
   isSettingKey,
@@ -14,8 +15,13 @@ import {
 } from './definitions.ts';
 
 export interface SettingsFailure {
-  code: 'forbidden' | 'validation_failed';
+  code: 'forbidden' | 'validation_failed' | 'reauth_required';
   message: string;
+}
+
+export interface SetSettingOptions {
+  /** The caller verified password and TOTP recently; needed to weaken a protection. */
+  reauthenticated?: boolean;
 }
 
 export interface SettingChange<K extends SettingKey = SettingKey> {
@@ -78,11 +84,15 @@ export class SettingsService {
     return { ...loaded };
   }
 
-  /** Validates and stores one setting. Admin (or system) only; recorded as `settings.update`. */
+  /**
+   * Validates and stores one setting. Admin (or system) only; recorded as `settings.update` in the
+   * same transaction. Lowering `audit.retention_days` needs `reauthenticated`.
+   */
   async set<K extends SettingKey>(
     actor: Actor,
     key: K,
     value: unknown,
+    options: SetSettingOptions = {},
   ): Promise<Result<SettingChange<K>, SettingsFailure>> {
     if (actor.kind === 'user' && actor.role !== 'admin') {
       return Result.err({ code: 'forbidden', message: 'Administrator access required' });
@@ -108,6 +118,12 @@ export class SettingsService {
       if (consistency)
         return Result.err({ code: 'validation_failed', message: consistency } as const);
       if (sameValue(before, next)) return Result.ok({ key, before, after: next, changed: false });
+      if (changeNeedsReauth(key, before, next) && !options.reauthenticated) {
+        return Result.err({
+          code: 'reauth_required',
+          message: `Re-authentication required to lower ${key}`,
+        } as const);
+      }
 
       await tx
         .insert(settingsTable)
@@ -119,20 +135,22 @@ export class SettingsService {
         .onDuplicateKeyUpdate({
           set: { value: next, updatedBy: actor.kind === 'user' ? actor.userId : null },
         });
+      // Same transaction: a failed audit write rolls the change back.
+      await this.#audit.recordAdminEvent(
+        {
+          actor,
+          action: 'settings.update',
+          targetType: 'setting',
+          targetId: key,
+          targetLabel: key,
+          diff: { before, after: next },
+        },
+        tx,
+      );
       return Result.ok({ key, before, after: next, changed: true });
     });
 
-    if (outcome.ok && outcome.value.changed) {
-      getRuntime().settingsCache?.delete(this.#db);
-      await this.#audit.recordAdminEvent({
-        actor,
-        action: 'settings.update',
-        targetType: 'setting',
-        targetId: key,
-        targetLabel: key,
-        diff: { before: outcome.value.before, after: outcome.value.after },
-      });
-    }
+    if (outcome.ok && outcome.value.changed) getRuntime().settingsCache?.delete(this.#db);
     return outcome;
   }
 

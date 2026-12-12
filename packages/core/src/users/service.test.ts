@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createFirstAdmin, issueSetupCode } from '@zorma/auth';
 import {
   apiTokens,
   grants,
@@ -21,6 +22,7 @@ import {
   SlowAuditSink,
   actorFor,
   addMember,
+  confirmTotp,
   policyEpoch,
   resetIdentity,
   seedAdmin,
@@ -461,7 +463,7 @@ describe.skipIf(!hasTestDatabase())('user service (MySQL)', () => {
         error: { code: 'conflict', details: { reason: 'last_admin' } },
       };
       expect(await svc.setRole(actor, user.id, 'user', true)).toMatchObject(expected);
-      expect(await svc.setStatus(actor, user.id, 'disabled')).toMatchObject(expected);
+      expect(await svc.setStatus(actor, user.id, 'disabled', true)).toMatchObject(expected);
       expect(await svc.deleteUser(actor, user.id, true)).toMatchObject(expected);
       const [row] = await db.select().from(users).where(eq(users.id, user.id));
       expect(row).toMatchObject({ role: 'admin', status: 'active' });
@@ -480,11 +482,11 @@ describe.skipIf(!hasTestDatabase())('user service (MySQL)', () => {
       const second = await seedUser(db, { username: 'second', role: 'admin' });
       expect((await svc.setRole(actor, second.id, 'user', true)).ok).toBe(true);
       expect((await svc.setRole(actor, second.id, 'admin', true)).ok).toBe(true);
-      expect((await svc.setStatus(actor, second.id, 'disabled')).ok).toBe(true);
-      expect((await svc.setStatus(actor, second.id, 'active')).ok).toBe(true);
+      expect((await svc.setStatus(actor, second.id, 'disabled', true)).ok).toBe(true);
+      expect((await svc.setStatus(actor, second.id, 'active', true)).ok).toBe(true);
       expect((await svc.deleteUser(actor, second.id, true)).ok).toBe(true);
       // Now only one remains again.
-      expect(await svc.setStatus(actor, user.id, 'disabled')).toMatchObject({ ok: false });
+      expect(await svc.setStatus(actor, user.id, 'disabled', true)).toMatchObject({ ok: false });
     });
 
     it('allows deleting or demoting a disabled admin', async () => {
@@ -495,11 +497,69 @@ describe.skipIf(!hasTestDatabase())('user service (MySQL)', () => {
       expect((await svc.deleteUser(actor, old2.id, true)).ok).toBe(true);
     });
 
+    it('does not count admins who cannot sign in (no password, no confirmed TOTP)', async () => {
+      const { user, actor } = await seedAdmin(db);
+      // Invited (no password yet), never finished TOTP enrolment, and enrolment not confirmed.
+      await seedUser(db, { username: 'invited-admin', role: 'admin', password: false });
+      await seedUser(db, { username: 'no-totp-admin', role: 'admin', totp: false });
+      const pending = await seedUser(db, { username: 'pending-totp', role: 'admin', totp: false });
+      await db.insert(userTotp).values({
+        userId: pending.id,
+        secretCiphertext: Buffer.from('x'),
+        secretKeyId: 'k',
+      });
+      const expected = { ok: false, error: { details: { reason: 'last_admin' } } };
+      expect(await svc.setRole(actor, user.id, 'user', true)).toMatchObject(expected);
+      expect(await svc.setStatus(actor, user.id, 'disabled', true)).toMatchObject(expected);
+      expect(await svc.deleteUser(actor, user.id, true)).toMatchObject(expected);
+
+      // Once one of them can sign in, the guard lets go.
+      await confirmTotp(
+        db,
+        (await seedUser(db, { username: 'real', role: 'admin', totp: false })).id,
+      );
+      expect((await svc.setRole(actor, user.id, 'user', true)).ok).toBe(true);
+    });
+
+    it('lets the bootstrap admin work normally and protects it until a second admin can sign in', async () => {
+      const setup = await issueSetupCode(db);
+      if (!setup.ok) throw new Error(setup.error);
+      const created = await createFirstAdmin(db, setup.value.code, 'founder', 'amber-falcon-rises');
+      if (!created.ok) throw new Error(created.error.kind);
+      const founder = { id: created.value.userId, username: 'founder', role: 'admin' as const };
+      // The first sign-in forces TOTP enrolment.
+      await confirmTotp(db, founder.id);
+      const actor = actorFor(founder);
+
+      const second = await svc.createUser(
+        actor,
+        { username: 'second', role: 'admin', kind: 'human' },
+        true,
+      );
+      if (!second.ok) throw new Error(second.error.message);
+      const secondId = second.value.user.id;
+      // Managing the not-yet-usable admin is not blocked by the guard.
+      expect((await svc.setStatus(actor, secondId, 'disabled', true)).ok).toBe(true);
+      expect((await svc.setStatus(actor, secondId, 'active', true)).ok).toBe(true);
+      const invite = await svc.resetPassword(actor, secondId, true);
+      if (!invite.ok) throw new Error(invite.error.message);
+      // But the founder cannot give up admin rights while the invited admin cannot sign in.
+      expect(await svc.setRole(actor, founder.id, 'user', true)).toMatchObject({
+        ok: false,
+        error: { details: { reason: 'last_admin' } },
+      });
+
+      expect((await svc.acceptInvite(invite.value.token, 'a-long-password')).ok).toBe(true);
+      expect(await svc.setRole(actor, founder.id, 'user', true)).toMatchObject({ ok: false });
+      await confirmTotp(db, secondId);
+      expect((await svc.setRole(actor, founder.id, 'user', true)).ok).toBe(true);
+    });
+
     const operations = {
       demote: (s: ReturnType<typeof make>, a: ReturnType<typeof actorFor>, id: UserId) =>
         s.setRole(a, id, 'user', true),
       disable: (s: ReturnType<typeof make>, a: ReturnType<typeof actorFor>, id: UserId) =>
-        s.setStatus(a, id, 'disabled'),
+        s.setStatus(a, id, 'disabled', true),
       delete: (s: ReturnType<typeof make>, a: ReturnType<typeof actorFor>, id: UserId) =>
         s.deleteUser(a, id, true),
     };
@@ -528,6 +588,62 @@ describe.skipIf(!hasTestDatabase())('user service (MySQL)', () => {
         });
       }
     }
+  });
+
+  describe('re-authentication for administrator accounts', () => {
+    it('is required to create an administrator', async () => {
+      const { actor } = await seedAdmin(db);
+      const input = { username: 'new-admin', role: 'admin', kind: 'human' } as const;
+      expect(await svc.createUser(actor, input)).toMatchObject({
+        ok: false,
+        error: { code: 'reauth_required' },
+      });
+      expect(await db.select().from(users).where(eq(users.username, 'new-admin'))).toHaveLength(0);
+      expect(await svc.createUser(actor, input, true)).toMatchObject({
+        ok: true,
+        value: { user: { role: 'admin' } },
+      });
+      // Ordinary users still need none.
+      expect(
+        (await svc.createUser(actor, { username: 'plain', role: 'user', kind: 'human' })).ok,
+      ).toBe(true);
+    });
+
+    it('is required to disable or re-enable an administrator', async () => {
+      const { actor } = await seedAdmin(db);
+      const other = await seedUser(db, { username: 'other-admin', role: 'admin' });
+      expect(await svc.setStatus(actor, other.id, 'disabled')).toMatchObject({
+        ok: false,
+        error: { code: 'reauth_required' },
+      });
+      const [row] = await db.select().from(users).where(eq(users.id, other.id));
+      expect(row?.status).toBe('active');
+      expect(sessions.revoked).toHaveLength(0);
+      expect((await svc.setStatus(actor, other.id, 'disabled', true)).ok).toBe(true);
+      expect(await svc.setStatus(actor, other.id, 'active')).toMatchObject({
+        ok: false,
+        error: { code: 'reauth_required' },
+      });
+      expect((await svc.setStatus(actor, other.id, 'active', true)).ok).toBe(true);
+      // Ordinary users still need none.
+      const bob = await seedUser(db, { username: 'bob' });
+      expect((await svc.setStatus(actor, bob.id, 'disabled')).ok).toBe(true);
+    });
+
+    it("is required to reset an administrator's password", async () => {
+      const { actor } = await seedAdmin(db);
+      const other = await seedUser(db, { username: 'other-admin', role: 'admin' });
+      expect(await svc.resetPassword(actor, other.id)).toMatchObject({
+        ok: false,
+        error: { code: 'reauth_required' },
+      });
+      expect(
+        await db.select().from(userInvites).where(eq(userInvites.userId, other.id)),
+      ).toHaveLength(0);
+      expect((await svc.resetPassword(actor, other.id, true)).ok).toBe(true);
+      const bob = await seedUser(db, { username: 'bob' });
+      expect((await svc.resetPassword(actor, bob.id)).ok).toBe(true);
+    });
   });
 
   describe('deleteUser', () => {

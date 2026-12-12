@@ -8,13 +8,14 @@ import {
   groupMembers,
   instances,
   userGroups,
+  userTotp,
   users,
   type Database,
 } from '@zorma/db';
 import { Result, newId, type GroupId, type InstanceId, type UserId } from '@zorma/shared';
 import { eq } from 'drizzle-orm';
 import type { Actor } from './actor.ts';
-import type { AdminEvent } from './audit.ts';
+import type { AdminEvent, AuditExecutor } from './audit.ts';
 import { MemoryAuditSink } from './audit.ts';
 import type { PasswordHasher, SessionRevoker } from './users/ports.ts';
 import type { DbTransaction } from './users/support.ts';
@@ -43,9 +44,9 @@ export class SlowAuditSink extends MemoryAuditSink {
     super();
     this.delayMs = delayMs;
   }
-  override async recordAdminEvent(event: AdminEvent): Promise<void> {
+  override async recordAdminEvent(event: AdminEvent, tx?: AuditExecutor): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, this.delayMs));
-    await super.recordAdminEvent(event);
+    await super.recordAdminEvent(event, tx);
   }
 }
 
@@ -53,6 +54,18 @@ export class SlowAuditSink extends MemoryAuditSink {
 export class FailingAuditSink extends MemoryAuditSink {
   override async recordAdminEvent(): Promise<void> {
     throw new Error('audit store unavailable');
+  }
+}
+
+/**
+ * Memory sink that also remembers the executor each admin event was recorded with, so tests can
+ * assert that services pass their transaction.
+ */
+export class TxRecordingAuditSink extends MemoryAuditSink {
+  readonly executors: (AuditExecutor | undefined)[] = [];
+  override async recordAdminEvent(event: AdminEvent, tx?: AuditExecutor): Promise<void> {
+    this.executors.push(tx);
+    await super.recordAdminEvent(event, tx);
   }
 }
 
@@ -77,6 +90,8 @@ export async function seedUser(
     kind?: 'human' | 'service';
     status?: 'active' | 'disabled';
     password?: boolean;
+    /** Confirmed TOTP enrolment; default true for administrators, so they can sign in. */
+    totp?: boolean;
   },
 ) {
   const id = newId<UserId>();
@@ -90,7 +105,18 @@ export async function seedUser(
     status: input.status ?? 'active',
     passwordHash: kind === 'human' && input.password !== false ? 'fake$password' : null,
   });
+  if (input.totp ?? (role === 'admin' && kind === 'human')) await confirmTotp(db, id);
   return { id, username: input.username, role };
+}
+
+/** Stores a confirmed TOTP enrolment, as completing the first sign-in does. */
+export async function confirmTotp(db: Database, userId: UserId) {
+  await db.insert(userTotp).values({
+    userId,
+    secretCiphertext: Buffer.from('test-totp-secret'),
+    secretKeyId: 'test-key',
+    confirmedAt: new Date(),
+  });
 }
 
 export async function seedAdmin(db: Database, username = 'root') {
