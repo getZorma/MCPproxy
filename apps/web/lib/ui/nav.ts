@@ -10,7 +10,8 @@ export type NavIcon =
   | 'tokens'
   | 'connect'
   | 'security'
-  | 'profile';
+  | 'profile'
+  | 'activity';
 
 export interface NavItem {
   href: string;
@@ -39,6 +40,7 @@ export const ME_NAV: NavItem[] = [
   { href: '/me/connect', label: 'Connect', icon: 'connect' },
   { href: '/me/security', label: 'Security', icon: 'security' },
   { href: '/me/profile', label: 'Profile', icon: 'profile' },
+  { href: '/me/activity', label: 'My activity', icon: 'activity' },
 ];
 
 /** Sections visible to a role. The admin section never appears for plain users. */
