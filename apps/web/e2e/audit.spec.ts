@@ -176,7 +176,7 @@ test.describe('audit log, activity and settings', () => {
     // Validation message per field, nothing saved.
     await field.fill('0');
     await page.getByRole('button', { name: 'Save settings' }).click();
-    await expect(page.getByText('Enter a whole number from 1 to 3650.')).toBeVisible();
+    await expect(page.getByText('Enter a whole number from 30 to 3650.')).toBeVisible();
 
     await field.fill(String(after));
     await page.getByRole('button', { name: 'Save settings' }).click();

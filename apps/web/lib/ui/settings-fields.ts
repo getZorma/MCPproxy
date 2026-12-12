@@ -62,7 +62,7 @@ export const SETTING_FIELDS: SettingField[] = [
     key: 'audit.retention_days',
     label: 'Audit log retention',
     unit: 'days',
-    min: 1,
+    min: 30,
     max: 3650,
     help: 'Audit rows older than this are deleted permanently by a daily job. Lowering it deletes history that cannot be recovered.',
   },
