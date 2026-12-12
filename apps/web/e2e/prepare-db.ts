@@ -1,9 +1,9 @@
 // Runs before the server under test starts (see playwright.config.ts): creates and migrates the
 // run's database and seeds the first admin, so the app is past first-run setup.
-import { createFirstAdmin, issueSetupCode } from '@zorma/auth';
+import { createFirstAdmin, createSecretBox, issueSetupCode, loadMasterKey } from '@zorma/auth';
 import { createDb, createPool, userTotp } from '@zorma/db';
 import { createMigratedDatabase } from '@zorma/db/testing';
-import { E2E_ADMIN } from './support.ts';
+import { base32Decode, E2E_ADMIN } from './support.ts';
 
 const name = process.env.ZORMA_E2E_DATABASE;
 if (!name) throw new Error('ZORMA_E2E_DATABASE is not set');
@@ -21,12 +21,19 @@ try {
       E2E_ADMIN.password,
     );
     if (!created.ok) throw new Error(`seeding the admin failed: ${JSON.stringify(created.error)}`);
-    // Specs sign in through a seeded session, so the stored secret is never used. The confirmed
-    // row matters: the last-admin guard only counts admins who are able to sign in.
+    // A confirmed authenticator with the fixed test secret: specs can sign in or re-authenticate
+    // as this admin with real codes, and the last-admin guard counts them as able to sign in.
+    const masterKeyFile = process.env.MASTER_KEY_FILE;
+    if (!masterKeyFile) throw new Error('MASTER_KEY_FILE is not set');
+    const box = createSecretBox({ current: await loadMasterKey(masterKeyFile) });
+    const sealed = await box.seal(
+      base32Decode(E2E_ADMIN.totpSecret),
+      `totp:${created.value.userId}`,
+    );
     await db.insert(userTotp).values({
       userId: created.value.userId,
-      secretCiphertext: Buffer.alloc(32),
-      secretKeyId: 'e2e-placeholder',
+      secretCiphertext: sealed.ciphertext,
+      secretKeyId: sealed.keyId,
       confirmedAt: new Date(),
     });
   }
