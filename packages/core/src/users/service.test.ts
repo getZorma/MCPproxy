@@ -521,6 +521,44 @@ describe.skipIf(!hasTestDatabase())('user service (MySQL)', () => {
       expect((await svc.setRole(actor, user.id, 'user', true)).ok).toBe(true);
     });
 
+    it('does not let the only admin remove themselves when they cannot sign in either', async () => {
+      // The only admin has a session but no confirmed authenticator (e.g. right after a reset).
+      const user = await seedUser(db, { username: 'lone', role: 'admin', totp: false });
+      const actor = actorFor(user);
+      const expected = {
+        ok: false,
+        error: {
+          code: 'conflict',
+          message: 'No other administrator can sign in, so this administrator cannot be removed',
+          details: { reason: 'last_admin' },
+        },
+      };
+      expect(await svc.setRole(actor, user.id, 'user', true)).toMatchObject(expected);
+      expect(await svc.setStatus(actor, user.id, 'disabled', true)).toMatchObject(expected);
+      expect(await svc.deleteUser(actor, user.id, true)).toMatchObject(expected);
+      const [row] = await db.select().from(users).where(eq(users.id, user.id));
+      expect(row).toMatchObject({ role: 'admin', status: 'active' });
+      expect(audit.adminEvents).toHaveLength(0);
+    });
+
+    it('keeps the remaining admins when none of them can sign in', async () => {
+      const actor = actorFor(await seedUser(db, { username: 'lone', role: 'admin', totp: false }));
+      const invited = await seedUser(db, { username: 'invited', role: 'admin', password: false });
+      const expected = { ok: false, error: { details: { reason: 'last_admin' } } };
+      expect(await svc.setRole(actor, invited.id, 'user', true)).toMatchObject(expected);
+      expect(await svc.setStatus(actor, invited.id, 'disabled', true)).toMatchObject(expected);
+      expect(await svc.deleteUser(actor, invited.id, true)).toMatchObject(expected);
+    });
+
+    it('lets an admin who can sign in remove admins who cannot', async () => {
+      const { actor } = await seedAdmin(db);
+      const invited = await seedUser(db, { username: 'invited', role: 'admin', password: false });
+      const noTotp = await seedUser(db, { username: 'no-totp', role: 'admin', totp: false });
+      expect((await svc.setRole(actor, invited.id, 'user', true)).ok).toBe(true);
+      expect((await svc.setStatus(actor, noTotp.id, 'disabled', true)).ok).toBe(true);
+      expect((await svc.deleteUser(actor, noTotp.id, true)).ok).toBe(true);
+    });
+
     it('lets the bootstrap admin work normally and protects it until a second admin can sign in', async () => {
       const setup = await issueSetupCode(db);
       if (!setup.ok) throw new Error(setup.error);
