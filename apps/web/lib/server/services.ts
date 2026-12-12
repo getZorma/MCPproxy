@@ -296,22 +296,16 @@ export function createServices(deps: ServiceDeps) {
     },
 
     /**
-     * Replaces one of the acting user's active tokens with a new secret (same name and caps).
-     * Expired and revoked tokens are `not_found`; a token that can use destructive tools needs
-     * `reauthenticated`, like creating one.
+     * Replaces one of the acting user's active tokens with a new secret; name, caps, servers and
+     * expiry stay as they were (rotation never extends a token's life). Expired and revoked
+     * tokens are `not_found`; a token that can use destructive tools needs `reauthenticated`,
+     * like creating one.
      */
-    async rotate(
-      actor: UserActor,
-      tokenId: ApiTokenId,
-      options: { reauthenticated: boolean; expiresAt?: Date },
-    ) {
-      const settings = await tokenExpirySettings();
+    async rotate(actor: UserActor, tokenId: ApiTokenId, options: { reauthenticated: boolean }) {
       return db.transaction(async (tx) => {
         const rotated = await rotateToken(tx, tokenId, {
           ownerId: actor.userId,
-          settings,
           reauthenticated: options.reauthenticated,
-          ...(options.expiresAt && { expiresAt: options.expiresAt }),
         });
         if (!rotated.ok) return tokenFailure(rotated.error);
         await audit.recordAdminEvent(
@@ -321,7 +315,10 @@ export function createServices(deps: ServiceDeps) {
             targetType: 'token',
             targetId: rotated.value.id,
             targetLabel: null,
-            diff: { before: { tokenId }, after: { tokenId: rotated.value.id } },
+            diff: {
+              before: { tokenId },
+              after: { tokenId: rotated.value.id, expiresAt: rotated.value.expiresAt },
+            },
           },
           tx,
         );

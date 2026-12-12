@@ -125,7 +125,7 @@ export function TokensManager({
           if (!open) setRotating(null);
         }}
         title={`Rotate “${rotating?.name ?? ''}”?`}
-        description="A new secret replaces this one, with the same name, servers and limits. The old token stops working immediately, so update every client that uses it."
+        description="A new secret replaces this one, with the same name, servers, limits and expiry date. The old token stops working immediately, so update every client that uses it."
         confirmLabel="Rotate token"
         onConfirm={async () => {
           if (!rotating) return;

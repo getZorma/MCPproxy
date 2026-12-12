@@ -333,6 +333,43 @@ describe.skipIf(!hasTestDatabase())('tokens and authenticator (MySQL)', () => {
     ).toBe(true);
   });
 
+  it('keeps the original expiry when rotating, whatever the lifetime settings say', async () => {
+    const kim = await createUser(t.db);
+    const expiresAt = new Date(clock.current().getTime() + 10 * DAY);
+    const old = await createToken(
+      t.db,
+      kim,
+      { name: 'short', maxRisk: 'read', expiresAt },
+      { now: clock.now, reauthenticated: true },
+    );
+    if (!old.ok) throw new Error(old.error);
+    // Days later, under settings whose default lifetime would be much longer.
+    const later = () => new Date(clock.current().getTime() + 5 * DAY);
+    const rotated = await rotateToken(t.db, old.value.id, {
+      ownerId: kim,
+      now: later,
+      reauthenticated: false,
+    });
+    if (!rotated.ok) throw new Error(rotated.error);
+    expect(rotated.value.expiresAt).toEqual(expiresAt);
+    const listed = await listTokens(t.db, kim, { now: later });
+    expect(listed).toMatchObject([{ id: rotated.value.id, expiresAt, maxRisk: 'read' }]);
+
+    // A second rotation keeps it too, and the token still expires on the original date.
+    const again = await rotateToken(t.db, rotated.value.id, {
+      ownerId: kim,
+      now: later,
+      reauthenticated: false,
+    });
+    expect(again.ok && again.value.expiresAt).toEqual(expiresAt);
+    if (!again.ok) return;
+    const afterExpiry = createDbAuthenticator(t.db, {
+      now: () => new Date(expiresAt.getTime() + MINUTE),
+      usage: createTokenUsageTracker(),
+    });
+    expect((await afterExpiry.authenticate(again.value.plaintext, { ip: null })).ok).toBe(false);
+  });
+
   it('refuses to rotate an expired token instead of reviving it', async () => {
     const judy = await createUser(t.db);
     const old = await createToken(

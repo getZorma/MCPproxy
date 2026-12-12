@@ -96,4 +96,23 @@ describe.skipIf(!hasTestDatabase())('token service re-authentication (MySQL)', (
       await services.tokens.rotate(actor, token.value.id, { reauthenticated: true }),
     ).toMatchObject({ ok: false, error: { code: ErrorCode.NotFound } });
   });
+
+  it('rotation keeps the expiry, even after the default lifetime was changed', async () => {
+    const expiresAt = new Date(Date.now() + 3 * 86_400_000);
+    const token = await services.tokens.create(actor, {
+      name: 'short-lived',
+      maxRisk: 'read',
+      expiresAt,
+      reauthenticated: false,
+    });
+    if (!token.ok) throw new Error(token.error.message);
+    const rotated = await services.tokens.rotate(actor, token.value.id, {
+      reauthenticated: false,
+    });
+    if (!rotated.ok) throw new Error(rotated.error.message);
+    expect(rotated.value.expiresAt).toEqual(expiresAt);
+    const [row] = await t.db.select().from(apiTokens).where(eq(apiTokens.id, rotated.value.id));
+    expect(row!.expiresAt).toEqual(expiresAt);
+    expect(row!.maxRisk).toBe('read');
+  });
 });
