@@ -53,6 +53,7 @@ export class PveError extends Error {
       message: this.message,
       retryable: this.retryable,
       ...(this.details ? { details: this.details } : {}),
+      ...(this.status !== undefined ? { upstreamStatus: this.status } : {}),
     };
   }
 }

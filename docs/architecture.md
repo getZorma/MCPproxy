@@ -88,6 +88,11 @@ export interface ToolContext<C> {
   log: Logger;
 }
 
+export interface ToolResult {                 // MCP CallToolResult, plus:
+  content: ToolContent[]; structuredContent?: Record<string, unknown>; isError?: boolean;
+  failure?: { code: string; upstreamStatus?: number };   // gateway-only, set by toolFailure()
+}
+
 export interface ConnectorDefinition<Cfg extends z.ZodObject, Sec extends z.ZodObject, C> {
   type: string; displayName: string; version: string;
   configSchema: Cfg;       // non-secret; rendered as the dashboard form via .meta()
@@ -158,5 +163,5 @@ Details fixed while building the skeleton. They follow from the decisions above;
 - **Request ids.** `proxy.ts` generates `X-Request-Id` for every dashboard request (client values are overwritten) and returns it; `getRequestMeta()` exposes it with the client IP for `Actor`s. The gateway generates its own per MCP request.
 - **Upstream secret AAD.** Sealed instance secrets use `instanceSecretAad(id)` = `instance:<id>` from `@zorma/core`, both when sealing (instance service) and opening (gateway client cache); TOTP seeds use `totp:<userId>`.
 - **Plain `http://` upstreams** are refused by `assertHttpsUrl` in `@zorma/connector-sdk`; the instance service applies it to dashboard input and the SDK's HTTP transport to every request.
-- **Tool-call outcomes** are `ok`, `tool_error`, `upstream_error`, `timeout`, `not_executed` and `cancelled` (client cancelled); `TOOL_CALL_OUTCOMES` and the `audit_tool_calls.outcome` enum are kept equal by a test. Appending an enum value is a `MODIFY COLUMN` migration; the hand-added table options rule applies only to `CREATE TABLE`.
+- **Tool-call outcomes** are `ok`, `tool_error`, `upstream_error`, `timeout`, `not_executed` and `cancelled` (client cancelled). An error result built with `toolFailure()` carries a gateway-only `failure: { code, upstreamStatus? }` (never sent to the client); `classifyFailureCode()` in `@zorma/connector-sdk` maps `unavailable`, `unauthenticated`, `tls_error` and `upstream_error` to `upstream_error`, `timeout` to `timeout`, and every other code to `tool_error` (results without `failure` are classified by `structuredContent.code`), and `upstreamStatus` becomes `audit_tool_calls.upstream_status`; `TOOL_CALL_OUTCOMES` and the `audit_tool_calls.outcome` enum are kept equal by a test. Appending an enum value is a `MODIFY COLUMN` migration; the hand-added table options rule applies only to `CREATE TABLE`.
 

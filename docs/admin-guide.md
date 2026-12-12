@@ -324,7 +324,7 @@ No confirmation is needed to take access away or to stop things: removing a gran
 - `tools/list` is not recorded.
 - Arguments are stored redacted: values under keys that look secret (`password`, `token`, `secret`, `authorization`, `key` and similar) and values that look like credentials are replaced by `[REDACTED]`. A SHA-256 of the full arguments is kept. Stored JSON is capped at 4 KB.
 - Results are not stored, only their size.
-- Outcomes: **OK**, **Tool error**, **Upstream error**, **Timed out**, **Not executed** (denied, rate limited), **Cancelled**.
+- Outcomes: **OK**, **Tool error** (the upstream answered, and the answer concerns this call: invalid arguments, not found, not permitted for this object, conflict), **Upstream error** (the server could not be reached, refused the stored credential, failed the TLS check, or answered with an unexpected error), **Timed out**, **Not executed** (denied, rate limited), **Cancelled**. **Upstream status** is the HTTP status the upstream answered with, when there was an answer.
 - A flood of invalid tokens from one address is rate limited and not recorded, so it cannot fill the log.
 
 **Admin events.** Every change made in the dashboard: who (actor), what (action), the target, and the change (before and after, never secrets). Examples: `instance.create`, `instance.set_tls`, `grant.create`, `grant.self_granted`, `user.set_role`, `user.reset_totp`, `token.revoke`, `settings.update`, `audit.export`. Sign-ins and failed sign-ins are not part of the log. The event is written in the same transaction as the change: if the event cannot be written, the change does not happen.
@@ -401,7 +401,7 @@ A tool that is missing from `tools/list`, or answers "Unknown tool", is filtered
 
 A host name that is not in the certificate fails like any other certificate error. Use the name that is in the certificate, or a custom CA whose certificate covers it.
 
-At run time, the same problems reach users as tool errors, for example "The Proxmox VE certificate is not trusted (SELF_SIGNED_CERT_IN_CHAIN). An administrator has to check the instance TLS settings." The health status on **Servers** goes to **Down** and the overview shows the last error.
+At run time, the same problems reach users as error results and appear in the audit log as **Upstream error**, for example "The Proxmox VE certificate is not trusted (SELF_SIGNED_CERT_IN_CHAIN). An administrator has to check the instance TLS settings." The health status on **Servers** goes to **Down** and the overview shows the last error.
 
 ### "This is the last administrator who can sign in"
 

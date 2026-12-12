@@ -452,6 +452,41 @@ describe('write tools', () => {
     });
   });
 
+  it('tells the gateway which failures came from the upstream, with its HTTP status', async () => {
+    fake.injectError({ path: /status\/current$/, status: 596, message: 'Broken pipe' });
+    const unavailable = await call('pve_guest_status', { vmid: 200 });
+    expect(unavailable.result.failure).toEqual({ code: 'unavailable', upstreamStatus: 596 });
+    // The status is for the audit log, not part of what the model reads.
+    expect(unavailable.data).not.toHaveProperty('upstreamStatus');
+
+    fake.tokens[FAKE_TOKEN_ID]!.permissions = { '/vms': { 'VM.Audit': 1 } };
+    const denied = await call('pve_guest_start', { vmid: 201 });
+    expect(denied.result.failure).toEqual({ code: 'permission_denied', upstreamStatus: 403 });
+  });
+
+  it('reports TLS and connection failures as such, without an HTTP status', async () => {
+    const untrusted = createFakeClient(fake, { tls: fake.tls('system') });
+    try {
+      const tool = proxmoxConnector.tools.find((t) => t.name === 'pve_node_list')!;
+      const result = await tool.handler({}, createTestToolContext(untrusted));
+      expect(result.failure).toEqual({ code: 'tls_error' });
+    } finally {
+      await untrusted.close();
+    }
+
+    const closed = await startFakePve();
+    const url = closed.url;
+    await closed.close();
+    const unreachable = createFakeClient(fake, { baseUrl: url });
+    try {
+      const tool = proxmoxConnector.tools.find((t) => t.name === 'pve_node_list')!;
+      const result = await tool.handler({}, createTestToolContext(unreachable));
+      expect(result.failure).toEqual({ code: 'unavailable' });
+    } finally {
+      await unreachable.close();
+    }
+  });
+
   it('pve_snapshot_create (vmstate only for QEMU)', async () => {
     const d = await ok('pve_snapshot_create', {
       vmid: 100,
