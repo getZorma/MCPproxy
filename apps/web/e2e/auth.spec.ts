@@ -5,7 +5,7 @@ import { parseConfig, type UserId } from '@zorma/shared';
 import { eq } from 'drizzle-orm';
 import { createServices, type UserActor } from '../lib/server/services';
 import { startHttpsApp, type HttpsApp } from './https-app';
-import { stepAt, totpCode } from './totp';
+import { Authenticator } from './support';
 
 /**
  * First-run setup, mandatory authenticator enrollment, sign-in with a TOTP code, a rejected code
@@ -21,10 +21,9 @@ const NEW_PASSWORD = 'another long passphrase 2026';
 
 let app: HttpsApp;
 let page: Page;
-let secret = '';
+/** The first admin's authenticator app; it hands out every code once. */
+let authenticator: Authenticator;
 let recoveryCodes: string[] = [];
-/** Newest TOTP step the server has accepted; every code is single-use. */
-let lastUsedStep = 0;
 const problems: string[] = [];
 
 /** Collects console errors and CSP violations of a page into `problems`. */
@@ -58,20 +57,6 @@ test.afterAll(async () => {
   await app?.stop();
 });
 
-/**
- * The next code the server has not seen yet (each step is accepted once). It is only valid from
- * one step before its own, so a code for a later step may need a short wait.
- */
-async function nextTotp(
-  key = secret,
-  lastUsed = lastUsedStep,
-): Promise<{ code: string; step: number }> {
-  const step = Math.max(stepAt(Date.now()), lastUsed + 1);
-  const waitMs = (step - 1) * 30_000 - Date.now() + 500;
-  if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
-  return { code: totpCode(key, step), step };
-}
-
 async function signInPassword(password = PASSWORD) {
   await page.goto('/login');
   await page.getByLabel('Username').fill(USERNAME);
@@ -81,12 +66,11 @@ async function signInPassword(password = PASSWORD) {
 
 /** Submits a second-factor code; a failed attempt locks the account briefly, so retry. */
 async function submitTotp(expectedUrl: RegExp) {
-  const { code, step } = await nextTotp();
+  const code = await authenticator.next();
   await expect(async () => {
     await page.getByRole('textbox', { name: 'Authentication code' }).fill(code);
     await expect(page).toHaveURL(expectedUrl, { timeout: 2_500 });
   }).toPass({ intervals: [1_000, 2_000, 3_000], timeout: 20_000 });
-  lastUsedStep = step;
 }
 
 async function signOut() {
@@ -134,21 +118,22 @@ test('setup creates the administrator and enforces authenticator enrollment', as
 
   await expect(page).toHaveURL(/\/login\/enroll$/);
   await expect(page.getByRole('img', { name: /QR code/ })).toBeVisible();
-  secret = ((await page.getByLabel('Setup key', { exact: true }).textContent()) ?? '').trim();
-  expect(secret).toMatch(/^[A-Z2-7]{32}$/);
+  const first = ((await page.getByLabel('Setup key', { exact: true }).textContent()) ?? '').trim();
+  expect(first).toMatch(/^[A-Z2-7]{32}$/);
 
   // A pending login cannot reach the dashboard.
   await page.goto('/me/profile');
   await expect(page).toHaveURL(/\/login\/enroll$/);
   const again = ((await page.getByLabel('Setup key', { exact: true }).textContent()) ?? '').trim();
-  secret = again; // every visit of the page issues a new, still unconfirmed secret
+  // Every visit of the page issues a new, still unconfirmed secret.
+  authenticator = new Authenticator(again);
 
   // A wrong code is refused, the right one shows the recovery codes once.
   await page.getByLabel('Authentication code').fill('000000');
   await page.getByRole('button', { name: 'Confirm and continue' }).click();
   await expect(page.getByText('That code is not correct.')).toBeVisible();
 
-  const { code, step } = await nextTotp();
+  const code = await authenticator.next();
   await expect(async () => {
     await page.getByLabel('Authentication code').fill(code);
     await page.getByRole('button', { name: 'Confirm and continue' }).click();
@@ -156,7 +141,6 @@ test('setup creates the administrator and enforces authenticator enrollment', as
       timeout: 3_000,
     });
   }).toPass({ intervals: [1_000, 2_000], timeout: 15_000 });
-  lastUsedStep = step;
 
   recoveryCodes = await page
     .getByRole('list', { name: 'Recovery codes' })
@@ -327,8 +311,8 @@ test('an invited user sets a password, enrolls, and regenerates recovery codes',
   const carolSecret = (
     (await carol.getByLabel('Setup key', { exact: true }).textContent()) ?? ''
   ).trim();
-  const enrolled = await nextTotp(carolSecret, 0);
-  await carol.getByLabel('Authentication code').fill(enrolled.code);
+  const carolApp = new Authenticator(carolSecret);
+  await carol.getByLabel('Authentication code').fill(await carolApp.next());
   await carol.getByRole('button', { name: 'Confirm and continue' }).click();
   await expect(carol.getByRole('list', { name: 'Recovery codes' })).toBeVisible();
   const firstCodes = await carol
@@ -350,9 +334,8 @@ test('an invited user sets a password, enrolls, and regenerates recovery codes',
   await carol.getByRole('button', { name: 'Generate new codes' }).click();
   const dialog = carol.getByRole('dialog', { name: /Confirm it/ });
   await expect(dialog).toBeVisible();
-  const again = await nextTotp(carolSecret, enrolled.step);
   await dialog.getByLabel('Password').fill(password);
-  await dialog.getByRole('textbox', { name: 'Authentication code' }).fill(again.code);
+  await dialog.getByRole('textbox', { name: 'Authentication code' }).fill(await carolApp.next());
   await dialog.getByRole('button', { name: 'Confirm' }).click();
   await expect(carol.getByRole('list', { name: 'Recovery codes' })).toBeVisible();
   const newCodes = await carol

@@ -1,49 +1,12 @@
-import { expect, test, type BrowserContext } from '@playwright/test';
-import { createSession } from '@zorma/auth';
+import { expect, test } from '@playwright/test';
 import {
   startFakePve,
   FAKE_TOKEN_ID,
   FAKE_TOKEN_SECRET,
   type FakePve,
 } from '@zorma/connector-proxmox/testing';
-import { createDb, createPool, users } from '@zorma/db';
-import { testDatabaseUrl } from '@zorma/db/testing';
-import type { UserId } from '@zorma/shared';
-import { eq } from 'drizzle-orm';
-import { DIRECT, E2E_ADMIN, PUBLIC_HOST, PUBLIC_ORIGIN } from './support';
-
-/**
- * Signs the browser in as the seeded admin. The app is configured with an https origin while the
- * test server speaks plain http, so the browser could neither keep the `Secure` session cookie nor
- * send the https `Origin` the app requires on writes: requests are forwarded from Node with both set.
- */
-async function signInAsAdmin(context: BrowserContext): Promise<void> {
-  const pool = createPool(testDatabaseUrl(process.env.ZORMA_E2E_DATABASE!), { connectionLimit: 1 });
-  try {
-    const db = createDb(pool);
-    const [admin] = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.username, E2E_ADMIN.username));
-    const issued = await createSession(db, { userId: admin!.id as UserId, mfaAt: new Date() });
-    await context.route(`${PUBLIC_ORIGIN.replace('https:', 'http:')}/**`, async (route) => {
-      const request = route.request();
-      const headers: Record<string, string> = {
-        ...request.headers(),
-        cookie: `__Host-zorma_session=${issued.token}`,
-        host: PUBLIC_HOST,
-        'x-forwarded-for': '203.0.113.7',
-      };
-      if (!['GET', 'HEAD'].includes(request.method())) headers.origin = PUBLIC_ORIGIN;
-      // `continue()` ignores Cookie and Origin overrides in Chromium; a request from Node honours them.
-      const target = new URL(request.url());
-      const url = `${DIRECT}${target.pathname}${target.search}`;
-      await route.fulfill({ response: await route.fetch({ url, headers, maxRedirects: 0 }) });
-    });
-  } finally {
-    await pool.end();
-  }
-}
+import { signInAs } from './browser';
+import { E2E_ADMIN, PUBLIC_ORIGIN } from './support';
 
 test.describe('MCP servers: create, restrict, disable', () => {
   let fake: FakePve;
@@ -65,7 +28,7 @@ test.describe('MCP servers: create, restrict, disable', () => {
   }) => {
     const problems: string[] = [];
     page.on('pageerror', (error) => problems.push(`pageerror: ${error.message}`));
-    await signInAsAdmin(context);
+    await signInAs(context, E2E_ADMIN.username);
 
     // Wizard: connector, then the form.
     await page.goto('/servers/new');

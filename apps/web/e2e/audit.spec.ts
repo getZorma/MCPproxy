@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import {
   startFakePve,
   type FakePve,
@@ -8,65 +8,28 @@ import {
 } from '@zorma/connector-proxmox/testing';
 import { auditToolCalls } from '@zorma/db';
 import type { InstanceId } from '@zorma/shared';
-import {
-  openSeedContext,
-  seedAdminEvents,
-  seedToolCalls,
-  signInSession,
-  type SeedContext,
-  type SeededAudit,
-} from './audit-seed';
-import { DIRECT, E2E_ADMIN, PUBLIC_HOST, PUBLIC_ORIGIN, proxied } from './support';
-
-const COOKIE = '__Host-zorma_session';
-
-/**
- * Signs the browser in. The app is configured with an https public origin, so its session cookie
- * is `Secure` and mutating requests must carry the https `Origin`, while the server under test
- * speaks plain http. The browser therefore addresses the https origin, and this route plays the
- * TLS-terminating reverse proxy: it forwards each request to the listener with the public Host,
- * a client address and the session cookie. Requests carry `Origin` as the browser sent it.
- */
-async function signIn(context: BrowserContext, token: string): Promise<void> {
-  await context.route(`${PUBLIC_ORIGIN}/**`, async (route) => {
-    const request = route.request();
-    const url = new URL(request.url());
-    // Background prefetches can still be in flight when a test ends; their failure is harmless.
-    const response = await route
-      .fetch({
-        url: `${DIRECT}${url.pathname}${url.search}`,
-        headers: {
-          ...request.headers(),
-          host: PUBLIC_HOST,
-          'x-forwarded-for': '203.0.113.7',
-          cookie: `${COOKIE}=${token}`,
-        },
-        maxRedirects: 0,
-      })
-      .catch(() => null);
-    if (response) await route.fulfill({ response }).catch(() => undefined);
-  });
-}
-
-test.use({ baseURL: PUBLIC_ORIGIN });
+import { seedAdminEvents, seedToolCalls, type SeededAudit } from './audit-seed';
+import { SESSION_COOKIE, signInWithSession } from './browser';
+import { openSeed, openSession, uniqueSuffix, type Seed } from './seed';
+import { DIRECT, E2E_ADMIN, proxied } from './support';
 
 const callButtons = (page: Page) => page.getByRole('button', { name: /^Details of call/ });
 
 test.describe('audit log, activity and settings', () => {
   // Per beforeAll run (hooks can run more than once in a worker; names must stay unique).
   let tag: string;
-  let ctx: SeedContext;
+  let ctx: Seed;
   let seeded: SeededAudit;
   let adminToken: string;
   let aliceToken: string;
 
   test.beforeAll(async () => {
-    tag = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
-    ctx = await openSeedContext();
+    tag = uniqueSuffix();
+    ctx = await openSeed();
     seeded = await seedToolCalls(ctx, tag);
     await seedAdminEvents(ctx, tag);
-    adminToken = await signInSession(ctx, ctx.admin.userId);
-    aliceToken = await signInSession(ctx, seeded.alice.id);
+    adminToken = await openSession(ctx.db, ctx.admin.userId, { reauthenticated: true });
+    aliceToken = await openSession(ctx.db, seeded.alice.id, { reauthenticated: true });
   });
 
   test.afterAll(async () => {
@@ -77,7 +40,7 @@ test.describe('audit log, activity and settings', () => {
     page,
     context,
   }) => {
-    await signIn(context, adminToken);
+    await signInWithSession(context, adminToken);
     await page.goto('/audit');
     await expect(page.getByRole('heading', { name: 'Audit log' })).toBeVisible();
 
@@ -117,7 +80,7 @@ test.describe('audit log, activity and settings', () => {
   });
 
   test('renders hostile values as text', async ({ page, context }) => {
-    await signIn(context, adminToken);
+    await signInWithSession(context, adminToken);
     await page.goto(`/audit?user=${encodeURIComponent(seeded.evil.name)}`);
     await expect(callButtons(page)).toHaveCount(seeded.evil.rows);
     await expect(page.getByText(seeded.evil.name).first()).toBeVisible();
@@ -127,7 +90,7 @@ test.describe('audit log, activity and settings', () => {
   });
 
   test('exports the filtered rows as CSV with formulas neutralised', async ({ page, context }) => {
-    await signIn(context, adminToken);
+    await signInWithSession(context, adminToken);
     await page.goto(`/audit?user=${encodeURIComponent(seeded.evil.name)}`);
     await expect(callButtons(page)).toHaveCount(seeded.evil.rows);
 
@@ -159,7 +122,7 @@ test.describe('audit log, activity and settings', () => {
     });
     expect(anonymous.status()).toBe(303);
     const user = await request.get(`${DIRECT}/audit/export`, {
-      headers: proxied({ Cookie: `${COOKIE}=${aliceToken}` }),
+      headers: proxied({ Cookie: `${SESSION_COOKIE}=${aliceToken}` }),
       maxRedirects: 0,
     });
     expect(user.status()).toBe(404);
@@ -167,7 +130,7 @@ test.describe('audit log, activity and settings', () => {
   });
 
   test('a change of the audit retention shows up as an admin event', async ({ page, context }) => {
-    await signIn(context, adminToken);
+    await signInWithSession(context, adminToken);
     await page.goto('/settings');
     const field = page.getByLabel('Audit log retention');
     const before = Number(await field.inputValue());
@@ -200,7 +163,7 @@ test.describe('audit log, activity and settings', () => {
     page,
     context,
   }) => {
-    await signIn(context, await signInSession(ctx, ctx.admin.userId, { reauthenticated: false }));
+    await signInWithSession(context, await openSession(ctx.db, ctx.admin.userId));
     await page.goto('/settings');
     const field = page.getByLabel('Audit log retention');
     await field.fill(String(Number(await field.inputValue()) - 1));
@@ -215,7 +178,7 @@ test.describe('audit log, activity and settings', () => {
     page,
     context,
   }) => {
-    await signIn(context, aliceToken);
+    await signInWithSession(context, aliceToken);
     await page.goto('/me/activity');
     await expect(page.getByRole('heading', { name: 'My activity' })).toBeVisible();
     await expect(page.getByRole('row')).toHaveCount(1 + 50);
@@ -301,7 +264,7 @@ test.describe('audit log, activity and settings', () => {
       page,
       context,
     }) => {
-      await signIn(context, adminToken);
+      await signInWithSession(context, adminToken);
       await page.goto(`/servers/${slug}/activity`);
       await expect(page.getByText(/^Allowed/).first()).toBeVisible();
       await expect(page.locator('dd', { hasText: /^3\s*calls that ran/ })).toBeVisible();

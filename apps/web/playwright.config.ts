@@ -1,13 +1,11 @@
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, devices } from '@playwright/test';
+import { PORT, PUBLIC_ORIGIN, TLS_PORT } from './e2e/support.ts';
 
 // Same convention as vitest.config.ts: a local .env supplies TEST_DATABASE_URL; CI sets it directly.
 const rootEnv = fileURLToPath(new URL('../../.env', import.meta.url));
 if (existsSync(rootEnv)) process.loadEnvFile(rootEnv);
-
-/** Port of the production server under test (`E2E_PORT`, default 3108). */
-const PORT = Number(process.env.E2E_PORT ?? 3108);
 
 // Every run gets its own database on the TEST_DATABASE_URL server: created, migrated and seeded
 // by e2e/prepare-db.ts before the server starts, dropped by e2e/global-teardown.ts. The name is
@@ -26,12 +24,11 @@ process.env.ZORMA_E2E_MASTER_KEY_FILE ??= fileURLToPath(
   new URL('../../.data/e2e-master.key', import.meta.url),
 );
 /**
- * The app is configured with an https public origin (required in production) and addressed
- * through this name. Chromium maps it to loopback; API-style requests send it as the Host header.
- * No proxy sits in between, so these tests use the plain-http listener directly.
+ * The app is configured with an https public origin (required in production). Browsers reach it
+ * through the TLS front (`e2e/tls-front.ts`, the reverse proxy of these tests) under the name
+ * `zorma.test`, which Chromium maps to loopback; API-style requests go to the plain-http listener
+ * directly and send the public name as the Host header.
  */
-const PUBLIC_HOST = `zorma.test:${PORT}`;
-
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
@@ -42,7 +39,8 @@ export default defineConfig({
     : [['list']],
   outputDir: '../../test-results',
   use: {
-    baseURL: `http://${PUBLIC_HOST}`,
+    baseURL: PUBLIC_ORIGIN,
+    ignoreHTTPSErrors: true,
     trace: 'retain-on-failure',
     launchOptions: { args: [`--host-resolver-rules=MAP zorma.test 127.0.0.1`] },
   },
@@ -50,26 +48,35 @@ export default defineConfig({
   globalTeardown: './e2e/global-teardown.ts',
   // Serves the output of `pnpm build` (the standalone server), exactly as the container does,
   // after preparing the run's database (migrations, first admin).
-  webServer: {
-    command: 'node e2e/prepare-db.ts && node .next/standalone/apps/web/server.js',
-    url: `http://127.0.0.1:${PORT}/api/health/live`,
-    reuseExistingServer: false,
-    timeout: 60_000,
-    stdout: 'pipe',
-    stderr: 'pipe',
-    env: {
-      NODE_ENV: 'production',
-      PORT: String(PORT),
-      HOSTNAME: '127.0.0.1',
-      NEXT_TELEMETRY_DISABLED: '1',
-      DATABASE_URL: e2eDatabaseUrl,
-      TEST_DATABASE_URL: process.env.TEST_DATABASE_URL,
-      ZORMA_E2E_DATABASE: process.env.ZORMA_E2E_DATABASE,
-      PUBLIC_BASE_URL: `https://${PUBLIC_HOST}`,
-      MASTER_KEY_FILE: process.env.ZORMA_E2E_MASTER_KEY_FILE,
-      TRUSTED_PROXY_HOPS: '1',
-      MCP_ALLOWED_ORIGINS: '',
-      ADMIN_ALLOWED_CIDRS: '',
+  webServer: [
+    {
+      command: 'node e2e/prepare-db.ts && node .next/standalone/apps/web/server.js',
+      url: `http://127.0.0.1:${PORT}/api/health/live`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: {
+        NODE_ENV: 'production',
+        PORT: String(PORT),
+        HOSTNAME: '127.0.0.1',
+        NEXT_TELEMETRY_DISABLED: '1',
+        DATABASE_URL: e2eDatabaseUrl,
+        TEST_DATABASE_URL: process.env.TEST_DATABASE_URL,
+        ZORMA_E2E_DATABASE: process.env.ZORMA_E2E_DATABASE,
+        PUBLIC_BASE_URL: PUBLIC_ORIGIN,
+        MASTER_KEY_FILE: process.env.ZORMA_E2E_MASTER_KEY_FILE,
+        TRUSTED_PROXY_HOPS: '1',
+        MCP_ALLOWED_ORIGINS: '',
+        ADMIN_ALLOWED_CIDRS: '',
+      },
     },
-  },
+    {
+      command: `node e2e/tls-front.ts ${TLS_PORT} ${PORT}`,
+      url: `https://127.0.0.1:${TLS_PORT}/api/health/live`,
+      ignoreHTTPSErrors: true,
+      reuseExistingServer: false,
+      timeout: 60_000,
+    },
+  ],
 });

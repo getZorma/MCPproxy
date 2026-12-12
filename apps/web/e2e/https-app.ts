@@ -1,7 +1,7 @@
 /**
  * A second instance of the production build for specs that need a browser session or an empty
- * database (first-run setup): its own database, started the way the container runs it, behind a
- * small TLS front.
+ * database (first-run setup): its own database, started the way the container runs it, behind its
+ * own TLS front (`tls-front.ts`).
  *
  * The app insists on an https public origin (Secure `__Host-` cookie, same-origin check on every
  * POST), which a plain-http listener cannot satisfy for a real browser. The front terminates TLS
@@ -11,11 +11,9 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer as createNetServer } from 'node:net';
-import { createServer as createHttpsServer } from 'node:https';
-import { request as httpRequest } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { createTestCertificates } from '@zorma/connector-sdk/testing';
 import { createMigratedDatabase, dropTestDatabase } from '@zorma/db/testing';
+import { startTlsFront } from './tls-front';
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url));
 
@@ -79,27 +77,7 @@ export async function startHttpsApp(): Promise<HttpsApp> {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
 
-  const { leaf } = createTestCertificates({ hosts: ['zorma.test'] });
-  const front = createHttpsServer({ key: leaf.keyPem, cert: leaf.certPem }, (req, res) => {
-    const upstream = httpRequest(
-      {
-        host: '127.0.0.1',
-        port: backendPort,
-        method: req.method,
-        path: req.url,
-        headers: { ...req.headers, 'x-forwarded-for': '203.0.113.7' },
-      },
-      (response) => {
-        res.writeHead(response.statusCode ?? 502, response.headers);
-        response.pipe(res);
-      },
-    );
-    upstream.on('error', () => {
-      res.writeHead(502).end();
-    });
-    req.pipe(upstream);
-  });
-  await new Promise<void>((resolve) => front.listen(httpsPort, '127.0.0.1', resolve));
+  const front = await startTlsFront({ listenPort: httpsPort, backendPort });
 
   return {
     origin,

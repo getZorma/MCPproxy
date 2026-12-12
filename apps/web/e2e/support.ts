@@ -1,11 +1,13 @@
 import { createHmac } from 'node:crypto';
 
-/** Port of the production server under test (`E2E_PORT`, default 3108). */
+/** Port of the production server under test, plain http (`E2E_PORT`, default 3108). */
 export const PORT = Number(process.env.E2E_PORT ?? 3108);
-/** Public host the app is configured with (see playwright.config.ts). */
-export const PUBLIC_HOST = `zorma.test:${PORT}`;
+/** Port of the TLS front for the public origin (`E2E_TLS_PORT`, default `E2E_PORT` + 1). */
+export const TLS_PORT = Number(process.env.E2E_TLS_PORT ?? PORT + 1);
+/** Public host the app is configured with; browsers reach it through `e2e/tls-front.ts`. */
+export const PUBLIC_HOST = `zorma.test:${TLS_PORT}`;
 export const PUBLIC_ORIGIN = `https://${PUBLIC_HOST}`;
-/** Where the server really listens; requests carry the public Host explicitly. */
+/** Where the server really listens; requests sent here carry the public Host explicitly. */
 export const DIRECT = `http://127.0.0.1:${PORT}`;
 
 /** Headers a correctly configured reverse proxy would send. */
@@ -65,7 +67,7 @@ export class Authenticator {
     const step = Math.max(Math.floor(Date.now() / STEP_MS), this.#last + 1);
     // Usable once the server's current step is at least `step - 1`.
     const wait = (step - 1) * STEP_MS - Date.now();
-    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait + 50));
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait + 500));
     this.#last = step;
     const counter = Buffer.alloc(8);
     counter.writeBigUInt64BE(BigInt(step));
