@@ -1,5 +1,5 @@
 import type { UserId } from '@zorma/shared';
-import { index, mysqlTable, varchar } from 'drizzle-orm/mysql-core';
+import { index, int, mysqlTable, varchar } from 'drizzle-orm/mysql-core';
 import { asciiVarchar, binaryBytes, createdAt, datetime3, uuid } from './columns.ts';
 import { users } from './users.ts';
 
@@ -15,6 +15,12 @@ export const sessions = mysqlTable(
     csrfSecret: binaryBytes('csrf_secret', { length: 32 }).notNull(),
     mfaAt: datetime3('mfa_at'),
     reauthAt: datetime3('reauth_at'),
+    /**
+     * Wrong credentials entered through this session in a row: second-factor codes while the
+     * login is pending, password/code confirmations once signed in. Counted before the check;
+     * the session ends when it reaches the limit (`SESSION_AUTH_FAILURE_LIMIT` in `@zorma/auth`).
+     */
+    authFailures: int('auth_failures', { unsigned: true }).notNull().default(0),
     ip: asciiVarchar('ip', { length: 45 }),
     userAgent: varchar('user_agent', { length: 255 }),
     createdAt: createdAt(),

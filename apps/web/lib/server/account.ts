@@ -101,8 +101,9 @@ export async function changeOwnPassword(
   const services = await getServices();
   const { db, audit, rateLimits } = services;
 
-  const allowed = await rateLimits.authFailures.checkAuthFailures(actor.ip);
-  if (!allowed.allowed) {
+  // Counted before the check (a parallel burst gets at most the limit), refunded when right.
+  const attempt = await rateLimits.authFailures.takeAuthAttempt(actor.ip);
+  if (!attempt.allowed) {
     return { ok: false, field: 'form', message: 'Too many attempts. Try again later.' };
   }
 
@@ -112,9 +113,9 @@ export async function changeOwnPassword(
     .where(eq(users.id, actor.userId));
   const verified = await verifyPassword(row?.passwordHash, input.currentPassword);
   if (!verified.ok) {
-    await rateLimits.authFailures.takeAuthFailure(actor.ip);
     return { ok: false, field: 'currentPassword', message: 'The current password is not correct.' };
   }
+  await attempt.refund();
 
   const policy = checkPasswordPolicy(input.newPassword, { username: actor.username });
   if (!policy.ok) {

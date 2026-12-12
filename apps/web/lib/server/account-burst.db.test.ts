@@ -5,8 +5,14 @@
  * pool (row-lock waiters plus the lock holder waiting for a connection) until MySQL's lock wait
  * timeout, stalling every other request, the gateway included.
  */
+import type * as AuthModule from '@zorma/auth';
 import { randomBytes } from 'node:crypto';
-import { createSecretBox, createSession, type IssuedSession } from '@zorma/auth';
+import {
+  AUTH_FAILURE_WINDOW,
+  createSecretBox,
+  createSession,
+  type IssuedSession,
+} from '@zorma/auth';
 import { auditAdminEvents } from '@zorma/db';
 import { createTestDatabase, hasTestDatabase, type TestDatabase } from '@zorma/db/testing';
 import { parseConfig } from '@zorma/shared';
@@ -14,8 +20,18 @@ import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Services, UserActor } from './services';
 
-const holder = vi.hoisted(() => ({ services: undefined as unknown }));
+const holder = vi.hoisted(() => ({ services: undefined as unknown, verifications: 0 }));
 vi.mock('./container', () => ({ getServices: async () => holder.services }));
+vi.mock('@zorma/auth', async (importOriginal) => {
+  const real = await importOriginal<typeof AuthModule>();
+  return {
+    ...real,
+    verifyPassword: async (...args: Parameters<typeof real.verifyPassword>) => {
+      if (args[0]) holder.verifications++;
+      return real.verifyPassword(...args);
+    },
+  };
+});
 
 const { createServices } = await import('./services');
 const account = await import('./account');
@@ -112,5 +128,21 @@ describe.skipIf(!hasTestDatabase())('a burst of own-account changes (MySQL)', ()
     const results = await within(burst, 2 * QUICK_MS, 'password burst');
     expect(results.some((r) => r.ok)).toBe(true);
     expect(Date.now() - started).toBeLessThan(2 * QUICK_MS);
+  });
+
+  it('a burst of wrong current passwords is checked at most the per-IP limit times', async () => {
+    holder.verifications = 0;
+    const attacker = { ...actor, ip: '192.0.2.77' };
+    const results = await Promise.all(
+      Array.from({ length: 100 }, (_, i) =>
+        account.changeOwnPassword(attacker, current.token, {
+          currentPassword: `guess number ${i}`,
+          newPassword: 'a brand new passphrase x',
+        }),
+      ),
+    );
+    expect(holder.verifications).toBeLessThanOrEqual(AUTH_FAILURE_WINDOW.limit);
+    expect(results.every((r) => !r.ok)).toBe(true);
+    expect(results.some((r) => !r.ok && r.field === 'form')).toBe(true);
   });
 });

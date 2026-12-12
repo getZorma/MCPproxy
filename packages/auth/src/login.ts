@@ -1,6 +1,6 @@
 import { users, type Database } from '@zorma/db';
 import type { UserId } from '@zorma/shared';
-import { eq } from 'drizzle-orm';
+import { and, eq, gt, isNull, lte, or } from 'drizzle-orm';
 import { addMs, HOUR, MINUTE, SECOND, systemClock, type Clock } from './clock.ts';
 import { hashPassword, verifyPassword } from './password.ts';
 import { createDbRateLimiter, type AuthFailureLimiter, type FixedWindow } from './rate-limit.ts';
@@ -8,9 +8,11 @@ import type { SecretBox } from './secret-box.ts';
 import {
   createSession,
   DEFAULT_SESSION_TIMEOUTS,
+  endSessionIfAttemptsExhausted,
   markSessionReauthenticated,
   revokeSession,
   rotateSession,
+  takeSessionAuthAttempt,
   validateSession,
   type IssuedSession,
   type Session,
@@ -48,6 +50,22 @@ import {
  * An attacker who keeps sending wrong passwords at least every 8 s (which the per-IP limit forces
  * to come from several addresses) can delay a login, but the account is usable again at most 8 s
  * after they stop. Every refusal returns the same `{ status: 'failure' }`.
+ *
+ * Count before checking. Every limit is taken atomically *before* the credential is checked, so
+ * a parallel burst gets no more checks than the limits allow (reading a limit first and counting
+ * after the check let thousands of concurrent guesses through):
+ * - the per-IP slot is taken with an atomic increment (`takeAuthAttempt`) and refunded when the
+ *   credential was right;
+ * - the account attempt is claimed with one conditional `UPDATE` that already counts it as a
+ *   failure and sets the throttle (`claimAccount`); only the request whose `UPDATE` changed the
+ *   row checks its credential, every other one fails unchecked. A right password hands the
+ *   attempt back; a completed login resets the counter;
+ * - second-factor codes (and re-authentications) are also counted per session, before the check:
+ *   after `SESSION_AUTH_FAILURE_LIMIT` wrong ones the session ends, so a pending login
+ *   allows at most that many TOTP or recovery-code guesses before the password step (Argon2, the
+ *   per-IP limit and the throttle) has to be repeated;
+ * - Argon2 runs through a small process-wide semaphore (`argon2Slots`), so a burst queues instead
+ *   of occupying every libuv threadpool thread.
  */
 
 /** Throttle after the first failure; doubles per further consecutive failure. */
@@ -109,7 +127,10 @@ export interface LoginService {
     ip: string | null,
     userAgent?: string | null,
   ): Promise<BeginLoginResult>;
-  /** Second step with a TOTP code or a recovery code. Rotates the session id on success. */
+  /**
+   * Second step with a TOTP code or a recovery code. Rotates the session id on success. After
+   * `SESSION_AUTH_FAILURE_LIMIT` wrong codes the pending login ends.
+   */
   completeLogin(
     pendingToken: string,
     code: string,
@@ -125,7 +146,8 @@ export interface LoginService {
   ): Promise<CompleteEnrollmentResult>;
   /**
    * Re-authentication (password + TOTP or recovery code) for sensitive actions; valid for
-   * five minutes, see `isReauthFresh`. Failures count towards the account throttle.
+   * five minutes, see `isReauthFresh`. Failures count towards the account throttle, and after
+   * `SESSION_AUTH_FAILURE_LIMIT` wrong confirmations in a row the session ends.
    */
   reauthenticate(
     sessionToken: string,
@@ -139,6 +161,23 @@ export interface LoginService {
 
 type Limited = { status: 'rate_limited'; retryAfterMs: number };
 
+/** The per-IP slot of one attempt: handed back when the credential was correct. */
+interface IpSlot {
+  refund(): Promise<void>;
+}
+
+const NO_IP_LIMIT: IpSlot = { refund: async () => undefined };
+
+/**
+ * The account's next attempt, taken by {@link createLoginService}'s `claimAccount`: the values it
+ * wrote, so that later updates only apply while no other attempt has taken the account since.
+ */
+interface AccountClaim {
+  userId: UserId;
+  failedLogins: number;
+  lockedUntil: Date;
+}
+
 export function createLoginService(deps: LoginServiceDeps): LoginService {
   const { db, secretBox } = deps;
   const clock = deps.now ?? systemClock;
@@ -147,16 +186,16 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
   const totpDeps = { secretBox, now: clock };
   const accountFailures = createDbRateLimiter(db, { now: clock });
 
-  async function ipBlocked(ip: string | null): Promise<Limited | null> {
-    if (!deps.authFailures) return null;
-    const decision = await deps.authFailures.checkAuthFailures(ip);
-    return decision.allowed
-      ? null
-      : { status: 'rate_limited', retryAfterMs: decision.retryAfterMs };
-  }
-
-  async function countIpFailure(ip: string | null): Promise<void> {
-    await deps.authFailures?.takeAuthFailure(ip);
+  /**
+   * Takes the per-IP slot for one attempt before anything is checked (count before checking):
+   * of a parallel burst at most the limit gets through. Refund it when the credential was right.
+   */
+  async function takeIpSlot(ip: string | null): Promise<IpSlot | Limited> {
+    if (!deps.authFailures) return NO_IP_LIMIT;
+    const attempt = await deps.authFailures.takeAuthAttempt(ip);
+    return attempt.allowed
+      ? attempt
+      : { status: 'rate_limited', retryAfterMs: attempt.retryAfterMs };
   }
 
   async function loadUser(where: { username: string } | { id: UserId }) {
@@ -176,36 +215,71 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
     return row;
   }
 
-  /** Inside the short per-account throttle (at most {@link LOGIN_BACKOFF_MAX_MS}). */
-  function isThrottled(user: { lockedUntil: Date | null }, now: Date): boolean {
-    if (user.lockedUntil === null) return false;
-    const left = user.lockedUntil.getTime() - now.getTime();
-    // A longer value can only be a lock written by the earlier design; it is not honoured.
-    return left > 0 && left <= LOGIN_BACKOFF_MAX_MS;
+  /** Outside the short per-account throttle (a longer value is a lock of the earlier design). */
+  const notThrottled = (now: Date) =>
+    or(
+      isNull(users.lockedUntil),
+      lte(users.lockedUntil, now),
+      gt(users.lockedUntil, addMs(now, LOGIN_BACKOFF_MAX_MS)),
+    );
+
+  /**
+   * Takes the account's next attempt atomically, before the credential is checked: one
+   * conditional `UPDATE` that counts the attempt as a failure in advance (`failed_logins + 1`,
+   * throttle 1 s · 2^n) and only matches while the account is outside its throttle and nobody
+   * else took it since `user` was read. Of a parallel burst exactly one request gets the claim and
+   * checks its credential; the others fail without a check. Returns `null` when not claimed.
+   */
+  async function claimAccount(user: {
+    id: UserId;
+    failedLogins: number;
+    lockedUntil: Date | null;
+  }): Promise<AccountClaim | null> {
+    const now = clock();
+    const failedLogins = user.failedLogins + 1;
+    const lockedUntil = addMs(now, loginBackoffMs(failedLogins));
+    const [result] = await db
+      .update(users)
+      .set({ failedLogins, lockedUntil })
+      .where(
+        and(eq(users.id, user.id), eq(users.failedLogins, user.failedLogins), notThrottled(now)),
+      );
+    return result.affectedRows === 1 ? { userId: user.id, failedLogins, lockedUntil } : null;
+  }
+
+  /** The claim's own row state: later writes apply only if no other attempt took the account. */
+  const stillClaimed = (claim: AccountClaim) =>
+    and(
+      eq(users.id, claim.userId),
+      eq(users.failedLogins, claim.failedLogins),
+      eq(users.lockedUntil, claim.lockedUntil),
+    );
+
+  /**
+   * The claimed attempt failed. It is already counted; above the hourly per-account ceiling the
+   * throttle is raised to its maximum.
+   */
+  async function claimFailed(claim: AccountClaim): Promise<void> {
+    const hourly = await accountFailures.hit(
+      `login-fail:user:${claim.userId}`,
+      ACCOUNT_FAILURE_WINDOW,
+    );
+    if (hourly.allowed) return;
+    await db
+      .update(users)
+      .set({ lockedUntil: addMs(clock(), LOGIN_BACKOFF_MAX_MS) })
+      .where(stillClaimed(claim));
   }
 
   /**
-   * Increments `failed_logins` and sets the short throttle in `locked_until` atomically (row
-   * lock). The hourly per-account count keeps the throttle at its maximum once over the ceiling.
+   * The claimed attempt was right, but the login is not complete yet (password step) or the
+   * counter is not reset by it (re-authentication): hands the attempt back.
    */
-  async function recordAccountFailure(userId: UserId): Promise<void> {
-    const hourly = await accountFailures.hit(`login-fail:user:${userId}`, ACCOUNT_FAILURE_WINDOW);
-    await db.transaction(async (tx) => {
-      const [row] = await tx
-        .select({ failedLogins: users.failedLogins })
-        .from(users)
-        .where(eq(users.id, userId))
-        .for('update');
-      if (!row) return;
-      const failed = row.failedLogins + 1;
-      await tx
-        .update(users)
-        .set({
-          failedLogins: failed,
-          lockedUntil: addMs(clock(), loginBackoffMs(failed, !hourly.allowed)),
-        })
-        .where(eq(users.id, userId));
-    });
+  async function releaseClaim(claim: AccountClaim): Promise<void> {
+    await db
+      .update(users)
+      .set({ failedLogins: claim.failedLogins - 1, lockedUntil: null })
+      .where(stillClaimed(claim));
   }
 
   async function recordAccountSuccess(userId: UserId): Promise<void> {
@@ -227,6 +301,33 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
     const user = await loadUser({ id: session.userId });
     if (!user || user.status !== 'active') return null;
     return { session, user };
+  }
+
+  /**
+   * Takes the account claim and then the session's attempt (both counted before the check).
+   * `null`: no check may run (throttled, taken by a parallel request, or the session used up its
+   * attempts and is gone).
+   */
+  async function claimForSession(
+    user: { id: UserId; failedLogins: number; lockedUntil: Date | null },
+    sessionToken: string,
+  ): Promise<{ claim: AccountClaim; attempt: number } | null> {
+    const claim = await claimAccount(user);
+    if (!claim) return null;
+    const attempt = await takeSessionAuthAttempt(db, sessionToken);
+    if (attempt === null) {
+      await releaseClaim(claim);
+      return null;
+    }
+    return { claim, attempt };
+  }
+
+  async function sessionAttemptFailed(
+    taken: { claim: AccountClaim; attempt: number },
+    sessionToken: string,
+  ): Promise<void> {
+    await claimFailed(taken.claim);
+    await endSessionIfAttemptsExhausted(db, sessionToken, taken.attempt);
   }
 
   async function finishLogin(pendingToken: string, userId: UserId): Promise<IssuedSession | null> {
@@ -253,35 +354,33 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
 
   return {
     async beginLogin(username, password, ip, userAgent) {
-      const limited = await ipBlocked(ip);
-      if (limited) return limited;
-      const now = clock();
+      const slot = await takeIpSlot(ip);
+      if ('status' in slot) return slot;
       const name = username.trim();
       const user =
         name.length > 0 && name.length <= 64 ? await loadUser({ username: name }) : undefined;
-      const usable =
-        user !== undefined &&
-        user.kind === 'human' &&
-        user.status === 'active' &&
-        !isThrottled(user, now);
-      const result = await verifyPassword(usable ? user.passwordHash : null, password);
+      const eligible = user !== undefined && user.kind === 'human' && user.status === 'active';
+      const claim = eligible ? await claimAccount(user) : null;
+      // Exactly one Argon2 verification, a dummy one without a claim.
+      const result = await verifyPassword(claim ? user!.passwordHash : null, password);
 
-      if (!usable || !result.ok) {
-        await countIpFailure(ip);
-        // Attempts during the throttle do not extend it; there is no lockout.
-        if (user && usable) await recordAccountFailure(user.id);
+      if (!claim || !result.ok) {
+        if (claim) await claimFailed(claim);
         return { status: 'failure' };
       }
+      // The password step alone does not reset the counter; only a completed login does.
+      await releaseClaim(claim);
+      await slot.refund();
       if (result.needsRehash) {
         await db
           .update(users)
           .set({ passwordHash: await hashPassword(password) })
-          .where(eq(users.id, user.id));
+          .where(eq(users.id, claim.userId));
       }
-      const enrolled = await hasConfirmedTotp(db, user.id);
+      const enrolled = await hasConfirmedTotp(db, claim.userId);
       const pending = await createSession(
         db,
-        { userId: user.id, ip, userAgent, mfaAt: null, absoluteMs: PENDING_LOGIN_MS },
+        { userId: claim.userId, ip, userAgent, mfaAt: null, absoluteMs: PENDING_LOGIN_MS },
         { now: clock, timeouts },
       );
       return {
@@ -291,21 +390,19 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
     },
 
     async completeLogin(pendingToken, code, ip) {
-      const limited = await ipBlocked(ip);
-      if (limited) return limited;
+      const slot = await takeIpSlot(ip);
+      if ('status' in slot) return slot;
       const pending = await loadPending(pendingToken);
-      if (!pending || isThrottled(pending.user, clock())) {
-        await countIpFailure(ip);
-        return { status: 'failure' };
-      }
+      const taken = pending ? await claimForSession(pending.user, pendingToken) : null;
+      if (!pending || !taken) return { status: 'failure' };
       const factor = await verifySecondFactor(pending.user.id, code);
       if (!factor.ok) {
-        await countIpFailure(ip);
-        await recordAccountFailure(pending.user.id);
+        await sessionAttemptFailed(taken, pendingToken);
         return { status: 'failure' };
       }
       const session = await finishLogin(pendingToken, pending.user.id);
       if (!session) return { status: 'failure' };
+      await slot.refund();
       return { status: 'success', session, usedRecoveryCode: factor.recovery };
     },
 
@@ -322,41 +419,43 @@ export function createLoginService(deps: LoginServiceDeps): LoginService {
     },
 
     async completeTotpEnrollment(pendingToken, code, ip) {
-      const limited = await ipBlocked(ip);
-      if (limited) return limited;
+      const slot = await takeIpSlot(ip);
+      if ('status' in slot) return slot;
       const pending = await loadPending(pendingToken);
-      if (!pending || isThrottled(pending.user, clock())) {
-        await countIpFailure(ip);
-        return { status: 'failure' };
-      }
+      const taken = pending ? await claimForSession(pending.user, pendingToken) : null;
+      if (!pending || !taken) return { status: 'failure' };
       const confirmed = await confirmTotpEnrollment(db, pending.user.id, code, totpDeps);
       if (!confirmed.ok) {
-        await countIpFailure(ip);
-        await recordAccountFailure(pending.user.id);
+        await sessionAttemptFailed(taken, pendingToken);
         return { status: 'failure' };
       }
       const session = await finishLogin(pendingToken, pending.user.id);
       if (!session) return { status: 'failure' };
+      await slot.refund();
       return { status: 'success', session, recoveryCodes: confirmed.value.recoveryCodes };
     },
 
     async reauthenticate(sessionToken, password, code, ip) {
-      const limited = await ipBlocked(ip);
-      if (limited) return limited;
+      const slot = await takeIpSlot(ip);
+      if ('status' in slot) return slot;
       const session: Session | null = await validateSession(db, sessionToken, {
         now: clock,
         timeouts,
       });
       const user = session?.mfaAt ? await loadUser({ id: session.userId }) : undefined;
-      const usable = user !== undefined && user.status === 'active' && !isThrottled(user, clock());
-      const pw = await verifyPassword(usable ? user.passwordHash : null, password);
-      const factor = usable && pw.ok ? await verifySecondFactor(user.id, code) : { ok: false };
-      if (!usable || !pw.ok || !factor.ok) {
-        await countIpFailure(ip);
-        if (user && usable) await recordAccountFailure(user.id);
+      const taken =
+        user !== undefined && user.status === 'active'
+          ? await claimForSession(user, sessionToken)
+          : null;
+      const pw = await verifyPassword(taken ? user!.passwordHash : null, password);
+      const factor = taken && pw.ok ? await verifySecondFactor(user!.id, code) : { ok: false };
+      if (!taken || !pw.ok || !factor.ok) {
+        if (taken) await sessionAttemptFailed(taken, sessionToken);
         return { status: 'failure' };
       }
       await markSessionReauthenticated(db, sessionToken, { now: clock });
+      await releaseClaim(taken.claim);
+      await slot.refund();
       return { status: 'success' };
     },
   };

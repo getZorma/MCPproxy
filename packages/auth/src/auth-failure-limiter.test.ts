@@ -22,6 +22,18 @@ function memoryLimiter(): DbRateLimiter & { buckets: Map<string, number> } {
       buckets.set(bucket, hits);
       return decide(hits, window);
     },
+    async take(bucket, window) {
+      const decision = await this.hit(bucket, window);
+      let refunded = false;
+      return {
+        ...decision,
+        async refund() {
+          if (refunded) return;
+          refunded = true;
+          buckets.set(bucket, Math.max(0, (buckets.get(bucket) ?? 0) - 1));
+        },
+      };
+    },
     async peek(bucket, window) {
       const hits = buckets.get(bucket) ?? 0;
       return { ...decide(hits + 1, window), hits };
@@ -42,16 +54,31 @@ describe('createAuthFailureLimiter', () => {
       expect((await limiter.takeAuthFailure(`2001:db8:1:2::${i.toString(16)}`)).allowed).toBe(true);
     }
     expect((await limiter.takeAuthFailure('2001:db8:1:2:ffff:ffff:ffff:ffff')).allowed).toBe(false);
-    expect((await limiter.checkAuthFailures('2001:db8:1:2::abcd')).allowed).toBe(false);
+    expect((await limiter.takeAuthAttempt('2001:db8:1:2::abcd')).allowed).toBe(false);
     // Another /64 and IPv4 clients are separate.
-    expect((await limiter.checkAuthFailures('2001:db8:1:3::1')).allowed).toBe(true);
-    expect((await limiter.checkAuthFailures('203.0.113.7')).allowed).toBe(true);
+    expect((await limiter.takeAuthAttempt('2001:db8:1:3::1')).allowed).toBe(true);
+    expect((await limiter.takeAuthAttempt('203.0.113.7')).allowed).toBe(true);
+  });
+
+  it('counts an attempt before it is checked and hands it back on refund', async () => {
+    const store = memoryLimiter();
+    const limiter = createAuthFailureLimiter(store, { authFailure: window }, quiet);
+    const attempts = await Promise.all(
+      Array.from({ length: 10 }, () => limiter.takeAuthAttempt('203.0.113.8')),
+    );
+    expect(attempts.filter((a) => a.allowed)).toHaveLength(window.limit);
+    // A correct credential gives its slot back; refunding twice changes nothing.
+    await attempts[0]!.refund();
+    await attempts[0]!.refund();
+    expect(store.buckets.get('auth-fail:ip:203.0.113.8')).toBe(9);
+    // Attempts and after-the-fact failures (the gateway) share the bucket.
+    expect((await limiter.takeAuthFailure('203.0.113.8')).allowed).toBe(false);
   });
 
   it('treats an IPv4-mapped IPv6 address like the IPv4 address', async () => {
     const limiter = createAuthFailureLimiter(memoryLimiter(), { authFailure: window }, quiet);
     for (let i = 0; i < 3; i++) await limiter.takeAuthFailure('::ffff:203.0.113.7');
-    expect((await limiter.checkAuthFailures('203.0.113.7')).allowed).toBe(false);
+    expect((await limiter.takeAuthAttempt('203.0.113.7')).allowed).toBe(false);
   });
 
   it('puts clients without a usable IP into one shared bucket with a higher ceiling and warns', async () => {
@@ -73,13 +100,13 @@ describe('createAuthFailureLimiter', () => {
     expect(logger.warn).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(logger.warn.mock.calls)).toContain('X-Forwarded-For');
     // Clients with an address are unaffected.
-    expect((await limiter.checkAuthFailures('198.51.100.1')).allowed).toBe(true);
+    expect((await limiter.takeAuthAttempt('198.51.100.1')).allowed).toBe(true);
   });
 
   it('uses ten times the default ceiling for the shared bucket by default', async () => {
     const limiter = createAuthFailureLimiter(memoryLimiter(), {}, quiet);
     for (let i = 0; i < AUTH_FAILURE_WINDOW.limit; i++) await limiter.takeAuthFailure(null);
-    expect((await limiter.checkAuthFailures(null)).allowed).toBe(true);
+    expect((await limiter.takeAuthAttempt(null)).allowed).toBe(true);
     expect(UNKNOWN_IP_LIMIT_MULTIPLIER).toBe(10);
   });
 });
