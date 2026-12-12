@@ -1,18 +1,17 @@
 // Seeding and browser helpers for the dashboard specs: users with a password and an enrolled
 // authenticator, ready-made sessions, and a browser context that reaches the production build
 // under its public https origin.
-import { createHmac } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { Readable } from 'node:stream';
 import type { BrowserContext } from '@playwright/test';
-import { createSecretBox, loadMasterKey, type IssuedSession } from '@zorma/auth';
+import { createSecretBox, createSession, loadMasterKey, type IssuedSession } from '@zorma/auth';
 import { syncConnectorCatalogue } from '@zorma/core';
-import { createDb, createPool, users } from '@zorma/db';
+import { createDb, createPool, users, userTotp } from '@zorma/db';
 import { testDatabaseUrl } from '@zorma/db/testing';
 import { parseConfig, type Result, type UserId } from '@zorma/shared';
 import { eq } from 'drizzle-orm';
 import { createServices, type Services, type UserActor } from '../lib/server/services';
-import { DIRECT, E2E_ADMIN, PUBLIC_HOST, PUBLIC_ORIGIN } from './support';
+import { Authenticator, DIRECT, E2E_ADMIN, PUBLIC_HOST, PUBLIC_ORIGIN } from './support';
 
 /** Unwraps a service `Result` or fails the test with the error. */
 export function value<T, E>(result: Result<T, E>): T {
@@ -20,55 +19,9 @@ export function value<T, E>(result: Result<T, E>): T {
   return result.value;
 }
 
-const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-
-function base32Decode(text: string): Buffer {
-  let bits = 0;
-  let acc = 0;
-  const out: number[] = [];
-  for (const char of text.replace(/=+$/, '').toUpperCase()) {
-    acc = (acc << 5) | BASE32.indexOf(char);
-    bits += 5;
-    if (bits >= 8) {
-      bits -= 8;
-      out.push((acc >> bits) & 0xff);
-    }
-  }
-  return Buffer.from(out);
-}
-
-const STEP_MS = 30_000;
-
-/** A user's authenticator app. Every code is used once, as the server requires. */
-export class Authenticator {
-  #key: Buffer;
-  #last = 0;
-
-  constructor(secretBase32: string) {
-    this.#key = base32Decode(secretBase32);
-  }
-
-  /** The next unused six-digit code. Valid for the current step and the one after it. */
-  next(): string {
-    const now = Math.floor(Date.now() / STEP_MS);
-    const step = Math.max(now, this.#last + 1);
-    if (step > now + 1) throw new Error('authenticator: no unused code left in this time window');
-    this.#last = step;
-    const counter = Buffer.alloc(8);
-    counter.writeBigUInt64BE(BigInt(step));
-    const mac = createHmac('sha1', this.#key).update(counter).digest();
-    const offset = mac[19]! & 0x0f;
-    const binary =
-      ((mac[offset]! & 0x7f) << 24) |
-      (mac[offset + 1]! << 16) |
-      (mac[offset + 2]! << 8) |
-      mac[offset + 3]!;
-    return String(binary % 1_000_000).padStart(6, '0');
-  }
-}
-
 export interface Seeded {
   services: Services;
+  db: ReturnType<typeof createDb>;
   pool: ReturnType<typeof createPool>;
   admin: UserActor;
   close: () => Promise<void>;
@@ -104,7 +57,7 @@ export async function openSeed(): Promise<Seeded> {
     ip: null,
     requestId: 'e2e-seed',
   };
-  return { services, pool, admin, close: () => pool.end() };
+  return { services, db, pool, admin, close: () => pool.end() };
 }
 
 export interface SignedInUser {
@@ -129,7 +82,11 @@ export async function signIn(
   const enrollment = await login.startTotpEnrollment(begun.pendingToken);
   if (!enrollment) throw new Error('could not start enrollment');
   const authenticator = new Authenticator(enrollment.secret);
-  const done = await login.completeTotpEnrollment(begun.pendingToken, authenticator.next(), null);
+  const done = await login.completeTotpEnrollment(
+    begun.pendingToken,
+    await authenticator.next(),
+    null,
+  );
   if (done.status !== 'success') throw new Error(`enrollment failed: ${done.status}`);
   const issued: IssuedSession = done.session;
   return { ...user, authenticator, sessionToken: issued.token };
@@ -151,13 +108,23 @@ export async function seedHuman(
   return signIn(services, { id: created.user.id, username, password });
 }
 
-/** The admin `prepare-db.ts` seeded, signed in. */
-export async function signInSeededAdmin({ services, admin }: Seeded): Promise<SignedInUser> {
-  return signIn(services, {
+/**
+ * The admin `prepare-db.ts` seeded (the only administrator), with a ready-made full session and
+ * their authenticator, so a spec can confirm re-authentication dialogs with real codes.
+ */
+export async function signInSeededAdmin({ db, admin }: Seeded): Promise<SignedInUser> {
+  const [totp] = await db
+    .select({ lastUsedStep: userTotp.lastUsedStep })
+    .from(userTotp)
+    .where(eq(userTotp.userId, admin.userId));
+  const issued = await createSession(db, { userId: admin.userId, mfaAt: new Date() });
+  return {
     id: admin.userId,
     username: E2E_ADMIN.username,
     password: E2E_ADMIN.password,
-  });
+    authenticator: new Authenticator(E2E_ADMIN.totpSecret, totp?.lastUsedStep ?? null),
+    sessionToken: issued.token,
+  };
 }
 
 /**
@@ -211,7 +178,9 @@ export const viaProxy: typeof fetch = async (input, init) => {
   return new Promise<Response>((resolve, reject) => {
     const outgoing = httpRequest(
       `${DIRECT}${target.pathname}${target.search}`,
-      { method: req.method, headers, signal: req.signal },
+      // A connection per request: a kept-alive socket the server has already closed answers
+      // "socket hang up" on reuse.
+      { method: req.method, headers, signal: req.signal, agent: false },
       (res) => {
         const responseHeaders = new Headers();
         for (const [name, headerValue] of Object.entries(res.headers)) {

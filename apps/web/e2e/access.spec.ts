@@ -10,6 +10,7 @@ import {
   openSeed,
   seedHuman,
   signedInContext,
+  signInSeededAdmin,
   value,
   viaProxy,
   type Seeded,
@@ -42,7 +43,8 @@ test.describe('access: grants, my servers, tokens', () => {
     seed = await openSeed();
     const { services } = seed;
     const unique = Date.now().toString(36);
-    admin = await seedHuman(seed, `access-admin-${unique}`, 'admin');
+    // The seeded admin, not a second one: the last-admin guard spec needs to be the only admin.
+    admin = await signInSeededAdmin(seed);
     member = await seedHuman(seed, `access-user-${unique}`);
 
     groupName = `ops-${unique}`;
@@ -81,7 +83,7 @@ test.describe('access: grants, my servers, tokens', () => {
     await dialog.getByLabel('Password').fill(user.password);
     await dialog
       .getByRole('textbox', { name: 'Authentication code' })
-      .fill(user.authenticator.next());
+      .fill(await user.authenticator.next());
     await dialog.getByRole('button', { name: 'Confirm' }).click();
     await expect(dialog).toBeHidden();
   }
@@ -114,6 +116,46 @@ test.describe('access: grants, my servers, tokens', () => {
   }
 
   let token = '';
+
+  test('the access tab sits in the server layout and the wizard links open the drawer', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext();
+    await signedInContext(context, admin);
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+
+    // "Grant access" on the wizard's done page: the drawer opens with no subject chosen.
+    await page.goto(`${PUBLIC_ORIGIN}/servers/${slug}/access?new=1`);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Access cluster');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
+    const tabs = page.getByRole('navigation', { name: 'Server sections' });
+    await expect(tabs.getByRole('link', { name: 'Access' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    await expect(page.getByRole('heading', { level: 2, name: 'Access' })).toBeVisible();
+    let drawer = page.getByRole('dialog', { name: 'Add grant' });
+    await expect(drawer).toBeVisible();
+    await expect(drawer.getByRole('combobox', { name: 'User or group' })).toHaveValue('');
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+    await expect(page).toHaveURL(`${PUBLIC_ORIGIN}/servers/${slug}/access`);
+
+    // "Grant to myself": the drawer opens with the signed-in admin as the subject.
+    await page.goto(`${PUBLIC_ORIGIN}/servers/${slug}/access?new=1&self=1`);
+    drawer = page.getByRole('dialog', { name: 'Add grant' });
+    await expect(drawer).toBeVisible();
+    await expect(drawer.getByRole('combobox', { name: 'User or group' })).toHaveValue(
+      admin.username,
+    );
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+
+    expect(errors).toEqual([]);
+    await context.close();
+  });
 
   test('admin grants the group read access and the user one destructive tool', async ({
     browser,
