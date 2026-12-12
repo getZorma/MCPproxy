@@ -68,10 +68,14 @@ export async function createPlainUser(ctx: SeedContext, username: string): Promi
   return user.id;
 }
 
-/** A fully signed-in session (second factor done, re-authentication fresh). Returns the cookie value. */
-export async function signInSession(ctx: SeedContext, userId: UserId): Promise<string> {
+/** A fully signed-in session (second factor done; re-authentication fresh unless turned off). Returns the cookie value. */
+export async function signInSession(
+  ctx: SeedContext,
+  userId: UserId,
+  options: { reauthenticated?: boolean } = {},
+): Promise<string> {
   const issued = await createSession(ctx.db, { userId, mfaAt: new Date(), ip: '203.0.113.7' });
-  await markSessionReauthenticated(ctx.db, issued.token);
+  if (options.reauthenticated ?? true) await markSessionReauthenticated(ctx.db, issued.token);
   return issued.token;
 }
 

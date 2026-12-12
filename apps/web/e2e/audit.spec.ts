@@ -196,6 +196,21 @@ test.describe('audit log, activity and settings', () => {
     expect(await page.content()).not.toContain('mysql://');
   });
 
+  test('lowering the audit retention asks for re-authentication first', async ({
+    page,
+    context,
+  }) => {
+    await signIn(context, await signInSession(ctx, ctx.admin.userId, { reauthenticated: false }));
+    await page.goto('/settings');
+    const field = page.getByLabel('Audit log retention');
+    await field.fill(String(Number(await field.inputValue()) - 1));
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await expect(page.getByRole('dialog')).toContainText(
+      /fresh confirmation|Confirm your identity/,
+    );
+    await expect(page.getByLabel(/password/i)).toBeVisible();
+  });
+
   test('a user sees their own calls, denials without a reason, and no admin pages', async ({
     page,
     context,

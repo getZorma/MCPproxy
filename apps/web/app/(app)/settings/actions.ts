@@ -21,7 +21,8 @@ const schema = z.object({
  * Saves the settings form. Validation (ranges, rules across settings) uses the settings
  * service's own definitions; the service validates again on every write and records one
  * `settings.update` admin event per changed value. Answers `reauth_required` as soon as the
- * service does, so the dialog can ask and the form can send the same values again.
+ * service does (lowering the audit retention), so the dialog can ask and the form can send the
+ * same values again; values already written then are simply unchanged on the second attempt.
  */
 export const saveSettings = action(schema, { role: 'admin' }, async (input, ctx) => {
   const services = await getServices();
@@ -34,7 +35,10 @@ export const saveSettings = action(schema, { role: 'admin' }, async (input, ctx)
 
   const changes = parsed.changed.map((key) => [key, parsed.values[key] as number] as const);
   const failure = await applyInDependencyOrder(changes, async (key, value) => {
-    const result = await services.settings.set(ctx.actor, key, value);
+    // Lowering the audit retention needs a recent re-authentication; the service decides.
+    const result = await services.settings.set(ctx.actor, key, value, {
+      reauthenticated: ctx.reauthenticated,
+    });
     return result.ok ? { ok: true } : { ok: false, error: result.error };
   });
   if (failure) unwrap(Result.err(failure));
