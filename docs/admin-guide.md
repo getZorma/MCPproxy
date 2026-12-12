@@ -1,0 +1,449 @@
+# Administrator guide
+
+This guide is for the people who run the gateway's dashboard: first-run setup, MCP servers, users, groups, access, audit and settings. Installing the gateway and its reverse proxy is covered in [Deployment](deployment.md). Design decisions are in [Architecture](architecture.md).
+
+Related: [User guide](user-guide.md) · [Proxmox connector](proxmox.md) · [Security](security.md)
+
+Contents: [Concepts](#concepts) · [First run](#first-run) · [Create a server](#create-a-server) · [Server pages](#server-pages) · [Users](#users) · [Groups](#groups) · [Permissions](#permissions) · [Re-authentication](#re-authentication) · [Audit log](#audit-log) · [Settings](#settings) · [Proxy diagnostics](#proxy-diagnostics) · [Troubleshooting](#troubleshooting)
+
+Examples use `gateway.example.com` (the gateway) and `pve.example.com` (a Proxmox node).
+
+## Concepts
+
+- **Server.** One connection to one upstream system, for example a Proxmox VE cluster. You create it from a **connector** by entering a base URL and an API token. Every server has its own endpoint `https://gateway.example.com/mcp/<slug>`.
+- **Tool.** One operation the connector offers, for example `pve_guest_start`. Each tool has a **risk level**: `read` < `write` < `destructive`. A tool without a declared risk counts as `destructive`.
+- **Grant.** Gives a user or a group access to a server: the whole server, every tool up to a risk level, or single tools. Access is denied unless a grant allows it.
+- **Caps.** The server's **risk cap**, the per-tool **switches**, and a token's **risk limit** and **server restriction**. Caps always win over grants.
+- **Token.** A personal access token that a user creates. Clients send it as `Authorization: Bearer <token>`. It never grants more than the user's own access.
+- **Administrator role.** Manages the dashboard only. It gives **no** MCP access. An administrator who wants to use a server needs an explicit grant (the dashboard offers **Grant to myself**, and the grant is audited as a self-grant).
+
+The request path: a client calls `/mcp/<slug>` with its token. The gateway checks the token, the server, the caps and the grants, lists or calls only permitted tools, writes every tool call to the audit log, and talks to the upstream system with the server's stored credential.
+
+## First run
+
+The gateway is empty at first. The first administrator is created with a one-time setup code that the server prints to its log.
+
+1. Start the gateway (see [Deployment](deployment.md) for Docker, or the [README](../README.md) for development). Read the log:
+
+   ```sh
+   docker compose -f compose.prod.yaml logs app
+   ```
+
+   Look for this block:
+
+   ```text
+   ========================================================================
+     FIRST-RUN SETUP
+     Open https://gateway.example.com/setup and enter this one-time setup code:
+
+         XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X
+
+     Valid until 2026-01-01T12:30:00.000Z. Restart the server for a new one.
+   ========================================================================
+   ```
+
+2. Open `/setup` on your gateway address and enter the code, a username and a password.
+   - The code is valid for 30 minutes. Five wrong attempts invalidate it. In both cases restart the server to get a new code.
+   - The password needs at least 12 characters, must not be a very common password and must not contain your username.
+3. You are taken to the authenticator setup. Scan the QR code with a TOTP app, enter the six-digit code, and **save the 10 recovery codes**. They are shown once. Two-factor authentication is mandatory for every account and cannot be turned off.
+4. You are signed in and land on **Servers**.
+
+Once an administrator exists, `/setup` answers "not found". Do the first-run setup before you open the dashboard to anyone else.
+
+Store the recovery codes offline, and make a second administrator account soon. There is no command-line way to get back into an account (see [Lost authenticator of the only administrator](#lost-authenticator-of-the-only-administrator)).
+
+## Create a server
+
+**Servers → New server** (or **Create your first MCP server**) starts a wizard with four steps: **Connector**, **Configure**, **Test**, **Done**.
+
+### 1. Connector
+
+Choose a connector. Currently there is one: **Proxmox VE** (31 tools). Before you continue, prepare an API token in Proxmox: see [Proxmox connector](proxmox.md#prepare-proxmox).
+
+### 2. Configure
+
+| Field                   | Meaning                                                                                                                                                                                                                                     |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Name**                | Shown in the dashboard. You can rename it later.                                                                                                                                                                                            |
+| **Slug**                | The last part of the endpoint: `/mcp/<slug>`. 3 to 48 characters: lower-case letters and digits, with single hyphens between them. `new` is reserved. **It cannot be changed later and is never reused, even after the server is deleted.** |
+| **Base URL**            | The Proxmox API address, for example `https://pve.example.com:8006`. `https://` is required. Port 8006 is used when you give none. `/api2/json` is added for you.                                                                           |
+| **API token ID**        | `user@realm!tokenname`, for example `mcp-gateway@pve!gateway`.                                                                                                                                                                              |
+| **API token secret**    | The secret Proxmox showed once when you created the token. It is encrypted at rest and never shown again.                                                                                                                                   |
+| **Connection security** | How the gateway checks the TLS certificate of the upstream server. See below.                                                                                                                                                               |
+
+The slug is part of every client's configuration. Choose it with care: `proxmox-lab` rather than `test1`.
+
+#### Connection security (TLS)
+
+These options only concern the connection from the gateway to the upstream server, not the connection from users to the gateway.
+
+| Mode                               | What the gateway checks                                                                                             | Use it when                                                                                                       |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| **System trust store** (default)   | The certificate chains to a CA in the system trust store; host name and expiry match.                               | The server has a certificate from a public or already trusted CA.                                                 |
+| **Custom CA certificate**          | The chain leads to the CA certificate (PEM) you paste; host name and expiry still match.                            | The server uses a private CA, such as the Proxmox CA. This is the best choice for Proxmox's default certificates. |
+| **Pinned certificate fingerprint** | The server's certificate has exactly the SHA-256 fingerprint you give. Chain, host name and expiry are not checked. | A single self-signed certificate, and you cannot use its CA. Update the fingerprint on every certificate renewal. |
+| **Do not verify (insecure)**       | Nothing. Found under **Dangerous**.                                                                                 | Only for a short test on a network you control.                                                                   |
+
+"TLS unverified" is the badge the dashboard shows next to a server in **insecure** mode, and a banner on **Servers** lists such servers. With verification off the traffic is encrypted, but the gateway cannot tell whether it talks to the real server. Anyone on that network path can read the API token and send commands, including destructive ones. Creating a server in this mode, or switching to it later, needs a fresh confirmation and an explicit acknowledgement.
+
+Plain `http://` is never accepted. The gateway does not read `NODE_TLS_REJECT_UNAUTHORIZED`.
+
+### 3. Test
+
+The wizard connects to the upstream server with the settings you entered. **Nothing is saved yet.** The checklist shows five steps:
+
+| Step                       | Passes when                                                                                                                                                 |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **DNS and TCP connection** | The host resolves and accepts a connection.                                                                                                                 |
+| **TLS certificate**        | The certificate is accepted under the chosen mode ("Not verified (insecure mode)" in insecure mode).                                                        |
+| **Authentication**         | Proxmox accepts the API token.                                                                                                                              |
+| **Privileges**             | The token's permissions could be read. The result says how many of the connector's tools the token can use, for example "The token can use 27 of 31 tools". |
+| **Server version**         | The version was read.                                                                                                                                       |
+
+A passing test also shows facts (version, cluster name, whether the cluster is quorate, node counts) and **warnings**. Warnings do not block creation, but read them:
+
+| Warning                                                                                                            | Meaning                                                                                 |
+| ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| Token belongs to `root@pam`                                                                                        | Create a dedicated user with only the roles the tools need.                             |
+| Token holds `Permissions.Modify`, `User.Modify`, `Sys.Console`, `VM.GuestAgent.Unrestricted` (PVE 8: `VM.Monitor`) | The token can do much more than the gateway needs. Remove the privilege.                |
+| Proxmox VE older than 8.x                                                                                          | The connector targets 9.x; 8.x is best effort.                                          |
+| Cluster status could not be read                                                                                   | The token lacks `Sys.Audit` on `/`. `pve_cluster_status` will not work.                 |
+| The token cannot run any tool                                                                                      | Fix the token's privileges.                                                             |
+| TLS verification is disabled                                                                                       | Shown in insecure mode, with the certificate the server presented. Consider pinning it. |
+
+If the test fails on the certificate, the wizard shows the presented certificate (issuer, subject, valid-until date and SHA-256 fingerprint) with three buttons: **Pin this certificate**, **Use a custom CA instead** and **Turn off verification…**. Compare the fingerprint with the one on the server before you pin it. Other failures (network, authentication, timeout) show the reason in the failed step.
+
+With a passing test, press **Create server**. After a failed test you can still choose **Create without a passing test**, for example when the upstream is temporarily down.
+
+### 4. Done
+
+The server is live at its endpoint, and **nobody can use it yet (0 grants)**. Use **Grant access** to open the access editor, or **Grant to myself** to give your own account access. Users then create tokens and connect: see the [User guide](user-guide.md).
+
+New servers start with all tools switched on and no risk cap. Review **Tools** (below) before you grant access.
+
+## Server pages
+
+Click a server in **Servers**. The list shows health, state, enabled tools and your own access. The server page has five tabs.
+
+### Overview
+
+The endpoint (with a copy button), connector, upstream URL, certificate mode, state, how many tools are switched on, the risk cap and the creation date.
+
+**Health.** The gateway tests every enabled server about once a minute and records the result. Status is **Healthy**, **Down**, **Not checked** or **Disabled**. **Test now** runs the same checklist as the wizard on the stored server and shows facts, warnings and the tools the token cannot fully use.
+
+**Connect a client** shows configuration snippets for the supported clients with a placeholder instead of a token.
+
+### Tools
+
+- **Risk cap.** The highest risk level that can run on this server, whatever the grants say: **Read only**, **Up to write**, or **No cap (up to destructive)**. Tools above the cap are marked "Blocked by the risk cap".
+- **Tool switches.** Every tool has a switch. A tool that is switched off is hidden from everyone and cannot be called, whatever the grants say.
+- **Disable all destructive** switches off every destructive tool in one step (**Enable all destructive** brings them back).
+- **Check token permissions** runs the connection test and marks each tool as allowed, partly allowed or not allowed for the Proxmox token. It changes nothing.
+
+Tools that a new gateway version adds are switched on by default. After an upgrade, look at this tab and at the grants that cover whole servers or risk levels.
+
+### Access
+
+Who may use this server. See [Permissions](#permissions) for the model. **Add grant** opens a side panel:
+
+- **User or group.** Pick one.
+- **Scope.** **Full server** (every tool, including tools added later), **Up to risk level** (Read, Write or Destructive; includes tools added later) or **Custom tools** (a fixed list, stored as one grant per tool; later tools are not included).
+- **Expires (optional).** The last day the grant works, in UTC.
+- A summary line shows how many tools the grant allows and how many users it reaches.
+
+The table lists each grant with its scope, how many tools it covers, the highest risk and the expiry. Expired grants stay listed, marked "expired", until you remove them. Editing a grant changes its scope or expiry; removing it takes access away at once and needs no extra confirmation.
+
+Grants at write level or above need a fresh confirmation (see [Re-authentication](#re-authentication)). A grant that includes destructive tools also asks you to type the server's slug; a **Full server** grant always counts as destructive. The panel warns when you grant access to your own account.
+
+### Activity
+
+A summary of the last 24 hours (**Allowed**, **Denied**, **Errors**), the latest 25 calls to this server, and a link to the [audit log](#audit-log) filtered to this server.
+
+### Settings
+
+- **Name.** Rename the server. The slug stays.
+- **Connection.** Change the base URL. Because the stored credentials are only trusted for the old address, you must enter the API token ID and secret again. Needs a fresh confirmation.
+- **Credentials.** **Rotate credentials…** replaces the API token. The gateway tests the new secret first. If the test fails, the current secret stays in use. Needs a fresh confirmation. The page shows when the secret was last rotated. Create the new token in Proxmox first and delete the old one afterwards.
+- **TLS verification.** Change the certificate mode, the CA or the pinned fingerprint. Changes apply to the next request. Any change needs a fresh confirmation, because these settings decide which server receives the API token. After a failed TLS check the page offers the fingerprint the server presented (**Use this fingerprint**).
+- **Availability.** **Disable server** is the emergency stop. From the next request the endpoint answers `404` to everyone, including holders of valid grants. Nothing is deleted: grants and tokens stay, and **Enable server** brings it back. Disabled servers also disappear from users' **My servers**.
+- **Delete server.** Wipes the stored credentials and stops the endpoint for good. The slug stays reserved forever, so no client can end up on a different system under the same address. The audit history is kept. You must type the slug and confirm your identity.
+
+## Users
+
+**Users** lists accounts and filters them by search, role, status and kind. **New user** creates one.
+
+| Field        | Meaning                                                                                                         |
+| ------------ | --------------------------------------------------------------------------------------------------------------- |
+| **Username** | 3 to 64 letters, digits, dots, dashes or underscores, starting with a letter or digit. Unique.                  |
+| **Email**    | Optional. For contact only.                                                                                     |
+| **Kind**     | **Person** signs in to the dashboard. **Service account** has no password and no sign-in; it only holds grants. |
+| **Role**     | **User** or **Administrator**. Service accounts are always users.                                               |
+
+### Invite links
+
+Creating a person shows an **invite link**. Send it to them through a channel you trust. Users need the dashboard to accept the invite and to create tokens, so if you restrict the dashboard by IP (at the proxy or with `ADMIN_ALLOWED_CIDRS`), those addresses must include your users, for example through a VPN. Only the `/mcp/*` endpoints can be public. The link works once and expires after 24 hours. The person sets a password and enrolls an authenticator (see the [User guide](user-guide.md#accept-your-invite)). The link is shown only now; you can create a new one at any time.
+
+**New invite link** on a user's page is also the password reset. It replaces any earlier link. The old password stays valid until the link is used; using it signs the user out everywhere.
+
+### User page
+
+The page shows profile data, tokens (with last use and address; you can revoke them), group memberships and **Effective access**: which tools the user may use on each server and where the access comes from. Use it to answer "why can or can't this person do X?".
+
+Actions on the page:
+
+| Action                                         | Effect                                                                                                                                                                                                        |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Make administrator** / **Make regular user** | Changes the role. Demoting ends the person's sessions. Needs a fresh confirmation.                                                                                                                            |
+| **Disable** / **Enable**                       | A disabled account cannot sign in, its sessions end, and its tokens stop working. Grants are kept. Changing an administrator's status needs a fresh confirmation.                                             |
+| **New invite link**                            | Password reset. For an administrator it needs a fresh confirmation.                                                                                                                                           |
+| **Reset two-factor**                           | Removes the authenticator and all recovery codes and ends all sessions. The person enrolls again at the next sign-in. Always needs a fresh confirmation.                                                      |
+| **Delete user**                                | Removes the account with its tokens, sessions, memberships and direct grants. Audit entries stay. Type the username; needs a fresh confirmation. Disable the account instead if you want to keep the history. |
+
+The gateway always keeps one administrator who can sign in. Disabling, demoting or deleting the last one is refused with "This is the last administrator who can sign in", and an administrator who cannot sign in cannot be removed while no other administrator can ("No other administrator can sign in, so this administrator cannot be removed"). Create or promote another administrator first.
+
+Note: the dashboard has no page for creating tokens on behalf of another account, and a service account cannot sign in. Use a person account for automation that needs a token (see [Example 3](#example-3-read-only-token-for-an-unattended-agent)).
+
+## Groups
+
+A group gives the same access to several people. **Groups → New group** takes a name and an optional description.
+
+On the group's page:
+
+- **Members**: **Add member** opens a dialog that shows what the membership would give (which servers, up to which risk). Adding a member to a group whose grants reach write level or above needs a fresh confirmation, like the grant itself would. Removing a member needs none.
+- **Grants**: what the group may use across servers. Grants are managed on each server's **Access** tab (select the group as the subject).
+- **Delete group**: removes its grants and memberships.
+
+A user's access is the union of their own grants and the grants of all their groups.
+
+## Permissions
+
+### Rules
+
+- Access is **denied by default**. Nothing is allowed without a matching grant.
+- Grants only **add**. There are no deny rules.
+- A user's rights are the **union** of their direct grants and the grants of every group they belong to.
+- A grant covers one of: the **whole server**, **every tool up to a risk level**, or **one named tool**.
+- Optional **expiry**: after the end of the day (UTC) the grant stops counting.
+- **Caps always win over grants.**
+
+### How a call is decided
+
+For every `tools/call` the gateway checks, in this order, and stops at the first failure:
+
+1. The token is valid (not missing, malformed, unknown, expired or revoked, and its user is active).
+2. The server exists, is enabled, and the token is not restricted to other servers.
+3. The tool exists on the connector.
+4. The tool is switched on for this server.
+5. The tool's risk is within the **server's risk cap**.
+6. The tool's risk is within the **token's risk limit**.
+7. At least one unexpired grant (direct or through a group) covers the tool.
+
+`tools/list` shows exactly the tools that pass. A refused call is answered like an unknown tool ("Unknown tool") so that a client cannot discover what exists. The audit log records the real reason (see below).
+
+### Example 1: an operations group
+
+Goal: the team "ops" may look at everything and run routine operations on `proxmox-lab`, but must not destroy anything.
+
+1. **Groups → New group**: `ops`. Add the team members.
+2. `proxmox-lab` → **Access → Add grant**: user or group `ops`, scope **Up to risk level**, **Write**. Confirm your identity.
+3. Optional belt and braces: `proxmox-lab` → **Tools** → set the risk cap to **Up to write**.
+
+Result: the members can use the 19 read tools and the 8 write tools (start, shutdown, reboot, snapshot, backup, clone, migrate, config update). The 4 destructive tools (`pve_guest_stop`, `pve_snapshot_rollback`, `pve_snapshot_delete`, `pve_guest_delete`) are not in their tool list. With the risk cap at **Up to write**, nobody can use them even if someone adds a destructive grant by mistake.
+
+### Example 2: one engineer may also stop and delete
+
+Goal: Alex is in `ops` and may additionally hard-stop guests, on `proxmox-lab` only.
+
+1. Raise the server's risk cap to **No cap (up to destructive)**. With the cap at **Up to write** the next grant would have no effect.
+2. `proxmox-lab` → **Access → Add grant**: user `alex`, scope **Custom tools**, tick `pve_guest_stop`. Because it is destructive, type `proxmox-lab` to confirm. Confirm your identity.
+
+Result: Alex gets everything `ops` has, plus `pve_guest_stop` (union of grants). Everyone else in `ops` is unchanged. Even Alex still goes through the two-step confirmation of the tool, and Alex's own tokens can be limited further (a token with **Up to write** never sees destructive tools).
+
+### Example 3: read-only token for an unattended agent
+
+Goal: a monitoring agent that lists guests and tasks and must never change anything.
+
+1. Create a user `monitor-agent` of kind **Person**. Accept the invite (set a password and an authenticator) so the account can create a token.
+2. `proxmox-lab` → **Access → Add grant**: user `monitor-agent`, scope **Up to risk level**, **Read**. No confirmation needed beyond the grant (read level).
+3. As `monitor-agent`: **My tokens → Create token**, **Only for selected servers**: `proxmox-lab`, **Risk limit**: **Read only**, with an expiry.
+4. Put the token into the agent's configuration.
+
+Result: the agent sees only the 19 read tools. Even if someone later grants the account more, the token cannot go above read. If the token leaks, revoke it.
+
+Use a Proxmox API token with read-only privileges as well (see [Proxmox connector](proxmox.md#option-a-read-only)), so the upstream limit matches.
+
+### How the caps interact
+
+Think of the effective tool list as the tools that pass every filter:
+
+| Filter                      | Set by            | Effect                                                     |
+| --------------------------- | ----------------- | ---------------------------------------------------------- |
+| Tool switch                 | Admin, per server | A switched-off tool is gone for everyone.                  |
+| Server risk cap             | Admin, per server | Tools above the cap are gone for everyone.                 |
+| Token risk limit            | User, per token   | Tools above the limit are gone for that token.             |
+| Token server restriction    | User, per token   | The token does not work on other servers at all (404).     |
+| Grants (direct plus groups) | Admin             | Only tools covered by at least one unexpired grant remain. |
+
+Some consequences:
+
+- A grant for a tool above the server's cap has no effect until the cap is raised. Raising the cap does not need a fresh confirmation, so treat it as a sensitive setting.
+- A tool switched off stays unavailable even for users with a **Full server** grant.
+- A user's token can be narrower than the user, never wider.
+- Switching a tool on again, or raising a cap, immediately brings back the access that grants already allow.
+- Changes take effect on the next request; there is no cache to wait for.
+
+The denial reasons in the audit log: **Token not valid**, **Server unavailable**, **Token not allowed for this server**, **Unknown tool**, **Tool switched off on the server**, **Above the server's risk cap**, **Above the token's risk cap**, **No matching grant**, **Rate limited**.
+
+## Re-authentication
+
+Some actions need a fresh **password and authenticator code** ("Confirm it's you"). A confirmation counts for five minutes for every action that needs one. You can use a recovery code instead of the authenticator code.
+
+The reason: these actions widen access, change which server receives a credential, or cannot be undone. A stolen session cookie alone must not be enough to do them.
+
+| Area            | Needs a fresh confirmation                                                                                                                                                                   |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Servers         | Creating a server in insecure TLS mode; changing the base URL; rotating credentials; changing any TLS setting; deleting a server.                                                            |
+| Access          | Adding or extending a grant at write level or above (a grant that includes destructive tools also needs the slug typed); adding a member to a group whose grants reach write level or above. |
+| Users           | Creating an administrator; changing anyone's role; disabling or enabling an administrator; resetting an administrator's password; deleting a user; resetting two-factor.                     |
+| Settings        | Lowering the audit retention.                                                                                                                                                                |
+| Your own tokens | Creating a token without a risk limit (or with the destructive limit); regenerating recovery codes.                                                                                          |
+
+No confirmation is needed to take access away or to stop things: removing a grant, removing a group member, disabling a server (the emergency stop), switching tools off, lowering the risk cap, revoking tokens, disabling a regular user.
+
+## Audit log
+
+**Audit log** has two tabs. Times are UTC.
+
+**Tool calls.** Every `tools/call` through the gateway, allowed or denied: time, user, server, tool, risk, decision, outcome and duration. Open a row for details: request id, token id, source IP, client name, user id, upstream status, result size, the deny reason and matched grants, and the redacted arguments with their SHA-256.
+
+- Denied calls are recorded too, including calls with an invalid token or an unavailable server (when the request was a `tools/call`).
+- `tools/list` is not recorded.
+- Arguments are stored redacted: values under keys that look secret (`password`, `token`, `secret`, `authorization`, `key` and similar) and values that look like credentials are replaced by `[REDACTED]`. A SHA-256 of the full arguments is kept. Stored JSON is capped at 4 KB.
+- Results are not stored, only their size.
+- Outcomes: **OK**, **Tool error**, **Upstream error**, **Timed out**, **Not executed** (denied, rate limited), **Cancelled**.
+- A flood of invalid tokens from one address is rate limited and not recorded, so it cannot fill the log.
+
+**Admin events.** Every change made in the dashboard: who (actor), what (action), the target, and the change (before and after, never secrets). Examples: `instance.create`, `instance.set_tls`, `grant.create`, `grant.self_granted`, `user.set_role`, `user.reset_totp`, `token.revoke`, `settings.update`, `audit.export`. Sign-ins and failed sign-ins are not part of the log. The event is written in the same transaction as the change: if the event cannot be written, the change does not happen.
+
+**Filters.** Tool calls: **User** (exact name), **Server**, **Tool** (exact name), **Risk**, **Decision** (allow or deny), **Outcome**, **Time range** (last hour, 24 hours, 7 days, 30 days, or custom **From** and **To**). Admin events: **Actor**, **Action** (exact), **Time range**. Filters are in the URL, so you can bookmark or share a filtered view.
+
+**Export.** **Export CSV** downloads the current tab with the current filters (up to 1,000,000 rows). The export is itself recorded as `audit.export`. Cells that start with `=`, `+`, `-` or `@` are prefixed with an apostrophe so spreadsheets show them as text.
+
+**Retention.** A daily job deletes audit rows older than the retention period (default 90 days, minimum 30). It records an `audit.purge` event with the counts. Export what you need to keep before you shorten the period.
+
+Users see their own calls under **My activity**, without deny reasons.
+
+## Settings
+
+**Settings** has three parts. Changes apply without a restart, and each one is recorded as `settings.update`.
+
+**Sessions, tokens and retention**
+
+| Setting                | Default  | Range             | Meaning                                                                                       |
+| ---------------------- | -------- | ----------------- | --------------------------------------------------------------------------------------------- |
+| Idle session timeout   | 30 min   | 1 to 1440 minutes | A dashboard session ends after this long without activity.                                    |
+| Maximum session length | 12 h     | 1 to 720 hours    | A session ends this long after sign-in. Must not be shorter than the idle timeout.            |
+| Default token lifetime | 90 days  | 1 to 3650 days    | Preselected when someone creates a token. Must not exceed the maximum.                        |
+| Maximum token lifetime | 365 days | 1 to 3650 days    | No token can live longer. Existing tokens keep their expiry.                                  |
+| Audit log retention    | 90 days  | 30 to 3650 days   | Older audit rows are deleted for good by a daily job. Lowering it needs a fresh confirmation. |
+
+**Deployment** (read-only): the public base URL, the version and commit if the image provides them, and whether the database schema is up to date ("Migrations pending" means the application is newer than its database).
+
+**Proxy diagnostics**: see below.
+
+## Proxy diagnostics
+
+The gateway relies on the reverse proxy for the client address and the host name (see [Deployment](deployment.md#reverse-proxy-requirements)). **Settings → Proxy diagnostics** shows what the application derives from the request that loaded the page. **Open Settings through your normal public address**, not through `localhost`.
+
+| Check                                            | What it shows and what to do                                                                                                                                                                                                                                     |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Client IP seen by the app**                    | Your real address should appear here. A private or loopback address means the proxy forwards its own address or `TRUSTED_PROXY_HOPS` counts too many proxies. "Unusable" or "unknown" means `X-Forwarded-For` is missing or does not match `TRUSTED_PROXY_HOPS`. |
+| **X-Forwarded-For as received**                  | The raw header. More entries than hops are expected only when a client sends its own header and the proxy appends; the proxy should overwrite.                                                                                                                   |
+| **Trusted proxy hops**                           | The configured `TRUSTED_PROXY_HOPS`. `0` means the app cannot know client addresses.                                                                                                                                                                             |
+| **Host header**, **Host matches the public URL** | Must match the host in `PUBLIC_BASE_URL`. The proxy must forward the original `Host`.                                                                                                                                                                            |
+| **Public URL uses https**                        | If not, session cookies are not marked `Secure`. Only acceptable for local development.                                                                                                                                                                          |
+
+Each check is shown as **OK**, **Check** (warning), **Problem** or **Info**, and the header shows how many things need attention. Wrong client addresses make rate limits, audit rows and `ADMIN_ALLOWED_CIDRS` unreliable, so fix them before go-live.
+
+## Troubleshooting
+
+### A client gets 401 or 404 from `/mcp/<slug>`
+
+The gateway answers the same way for every token failure and for every reason a server is not reachable, so a caller cannot probe your setup.
+
+| Response                                                    | Possible reasons                                                                                                                                              |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `401` with `WWW-Authenticate: Bearer error="invalid_token"` | No `Authorization: Bearer` header, a mistyped or truncated token, an unknown, expired or revoked token, or a disabled user.                                   |
+| `404`                                                       | The slug does not exist (or has a typo), the server is disabled or deleted, the token is restricted to other servers, or the user has no grant on the server. |
+| `403`                                                       | The `Host` does not match `PUBLIC_BASE_URL`, or a browser `Origin` is not in `MCP_ALLOWED_ORIGINS`.                                                           |
+| `405`                                                       | The client sent `GET` or `DELETE`. Only `POST` works.                                                                                                         |
+| `413`, `415`                                                | Body over 1 MiB, or the `Content-Type` is not `application/json`.                                                                                             |
+| `429`                                                       | Too many invalid tokens from one address.                                                                                                                     |
+
+Authentication is checked first, so a wrong token gives `401` even for a slug that does not exist. Find the real reason in **Audit log → Tool calls**: filter by user, and read **Decision**, the deny reason and the token in the row details. Only `tools/call` requests are recorded. Quick checks: the user's **Effective access** panel, the token's restrictions under **My tokens** (or on the user page), and whether the server is enabled.
+
+A tool that is missing from `tools/list`, or answers "Unknown tool", is filtered by a cap, a switch or a missing grant (see [How a call is decided](#how-a-call-is-decided)).
+
+### The connection test fails
+
+| Step failed              | Typical message                                                                                         | What to do                                                                                                                                                          |
+| ------------------------ | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DNS and TCP connection   | "Could not reach Proxmox VE (ECONNREFUSED)", "The request to Proxmox VE timed out."                     | Check the base URL, port (8006 unless given), firewall and DNS from the gateway host.                                                                               |
+| TLS certificate          | "The Proxmox VE certificate is not trusted (SELF_SIGNED_CERT_IN_CHAIN)." plus the presented certificate | Pin the certificate, use a custom CA, or fix the certificate. See [TLS for self-signed certificates](proxmox.md#tls-for-self-signed-certificates).                  |
+| TLS certificate (pinned) | "The Proxmox VE certificate does not match the pinned fingerprint."                                     | The certificate was renewed or replaced. Check it, then update the fingerprint.                                                                                     |
+| Authentication           | "Proxmox VE rejected the API token."                                                                    | Check the token ID (`user@realm!name`) and secret. Rotate the credentials.                                                                                          |
+| Privileges               | "Permission denied by Proxmox VE: …"                                                                    | Give the token more privileges (see [Proxmox connector](proxmox.md#prepare-proxmox)). With privilege separation, the **user** needs the roles as well as the token. |
+
+A host name that is not in the certificate fails like any other certificate error. Use the name that is in the certificate, or a custom CA whose certificate covers it.
+
+At run time, the same problems reach users as tool errors, for example "The Proxmox VE certificate is not trusted (SELF_SIGNED_CERT_IN_CHAIN). An administrator has to check the instance TLS settings." The health status on **Servers** goes to **Down** and the overview shows the last error.
+
+### "This is the last administrator who can sign in"
+
+You tried to disable, demote or delete the only administrator who can sign in. Promote or create another administrator first, make sure they can sign in (accepted the invite, enrolled an authenticator), then retry.
+
+### Lost authenticator of the only administrator
+
+If another administrator exists, they use **Reset two-factor** on your user page. You then sign in with your password and enroll again.
+
+If you are the only administrator and have neither your authenticator nor a recovery code, the dashboard cannot help you. As a last resort, remove the authenticator in the database. This is outside the product, is not audited, and needs shell access to the database host. Take a database backup first.
+
+```sh
+docker compose -f compose.prod.yaml exec mysql sh -c 'exec mysql -uzorma -p"$MYSQL_PASSWORD" zorma'
+```
+
+```sql
+SET @uid = (SELECT id FROM users WHERE username = 'your-username' AND role = 'admin');
+SELECT BIN_TO_UUID(@uid);                     -- must show one id, not NULL
+DELETE FROM user_totp WHERE user_id = @uid;
+DELETE FROM user_recovery_codes WHERE user_id = @uid;
+DELETE FROM sessions WHERE user_id = @uid;
+```
+
+This is what **Reset two-factor** does. At the next sign-in you enter your password and enroll a new authenticator. The same steps work for any user. There is no equivalent for a lost password of the only administrator; keep a second administrator.
+
+### The server does not start: `MASTER_KEY_FILE`
+
+`MASTER_KEY_FILE` must be an **absolute** path. A relative path is refused at start because the server changes its working directory, so the path would silently point somewhere else. The messages:
+
+- Application: `MASTER_KEY_FILE: must be an absolute path, got "./secrets/master.key" (the server changes its working directory, so a relative path would point elsewhere)`
+- Container entrypoint: `MASTER_KEY_FILE must be an absolute path (got ./secrets/master.key)`, `MASTER_KEY_FILE (…) is not readable by uid 1000`, `MASTER_KEY_FILE must contain exactly 32 bytes (found …)`.
+
+Fix the variable (in Docker it is `/run/secrets/master_key`, set in the compose file) and restart.
+
+If you ever see **"A NEW MASTER KEY WAS GENERATED AT …"** in the log of a production system, stop. Outside the container's entrypoint checks, the application creates a key when the file is missing. A new key cannot decrypt anything stored with the old one: the upstream credentials of every server and every authenticator would be unreadable (users would have to enroll again, and every server needs its credentials re-entered). Restore the original key file and restart.
+
+### First-run and sign-in messages
+
+| Message                                                                                        | Meaning                                                                                    |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| "The setup code has expired or was used up. Restart the server to get a new one from its log." | The code is valid for 30 minutes and five wrong attempts.                                  |
+| "This setup code is not correct."                                                              | Typo. Copy the code exactly as printed in the log.                                         |
+| "Username, password or code is not correct."                                                   | Shown for every failed sign-in so it does not reveal which part was wrong.                 |
+| "Too many attempts. Try again in N seconds."                                                   | A short throttle (1 to 8 seconds per account) or the per-address limit.                    |
+| "This invitation link is not valid any more. Ask an administrator for a new one."              | The link expired (24 hours), was used, or was replaced by a newer one.                     |
+| "Confirm your password and authentication code to continue."                                   | The action needs a fresh confirmation (see [Re-authentication](#re-authentication)).       |
+| 421 "Misdirected Request" on the dashboard                                                     | `Host` is not the public host. Fix the proxy and `PUBLIC_BASE_URL`.                        |
+| 403 "Forbidden" on the dashboard                                                               | The address is not in `ADMIN_ALLOWED_CIDRS`, or a form was posted from a different origin. |
+
+If codes keep failing, check the clock of the gateway host and of the authenticator device. Both must be in sync.
