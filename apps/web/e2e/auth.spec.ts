@@ -1,0 +1,377 @@
+import { expect, test, type Page } from '@playwright/test';
+import { createSecretBox, loadMasterKey } from '@zorma/auth';
+import { createDb, createPool, users } from '@zorma/db';
+import { parseConfig, type UserId } from '@zorma/shared';
+import { eq } from 'drizzle-orm';
+import { createServices, type UserActor } from '../lib/server/services';
+import { startHttpsApp, type HttpsApp } from './https-app';
+import { stepAt, totpCode } from './totp';
+
+/**
+ * First-run setup, mandatory authenticator enrollment, sign-in with a TOTP code, a rejected code
+ * and a recovery code, driven in a real browser against the production build with an empty
+ * database (see `https-app.ts`). One app and one account for the whole file; the tests build on
+ * each other.
+ */
+test.describe.configure({ mode: 'serial', timeout: 90_000 });
+
+const USERNAME = 'first-admin';
+const PASSWORD = 'correct horse battery staple';
+const NEW_PASSWORD = 'another long passphrase 2026';
+
+let app: HttpsApp;
+let page: Page;
+let secret = '';
+let recoveryCodes: string[] = [];
+/** Newest TOTP step the server has accepted; every code is single-use. */
+let lastUsedStep = 0;
+const problems: string[] = [];
+
+/** Collects console errors and CSP violations of a page into `problems`. */
+async function watch(target: Page) {
+  await target.addInitScript(() => {
+    document.addEventListener('securitypolicyviolation', (event) => {
+      console.error(
+        `CSP ${event.violatedDirective} ${event.sourceFile}:${event.lineNumber} sample=${event.sample}`,
+      );
+    });
+  });
+  target.on('console', (message) => {
+    // The 404 of a page that does not exist is the expected answer in a test.
+    if (message.text().includes('status of 404')) return;
+    if (message.type() === 'error' || message.type() === 'warning') {
+      problems.push(`${target.url()} console.${message.type()}: ${message.text().slice(0, 160)}`);
+    }
+  });
+  target.on('pageerror', (error) => problems.push(`pageerror: ${error.message}`));
+}
+
+test.beforeAll(async ({ browser }) => {
+  test.setTimeout(120_000);
+  app = await startHttpsApp();
+  const context = await browser.newContext({ baseURL: app.origin, ignoreHTTPSErrors: true });
+  page = await context.newPage();
+  await watch(page);
+});
+
+test.afterAll(async () => {
+  await app?.stop();
+});
+
+/**
+ * The next code the server has not seen yet (each step is accepted once). It is only valid from
+ * one step before its own, so a code for a later step may need a short wait.
+ */
+async function nextTotp(
+  key = secret,
+  lastUsed = lastUsedStep,
+): Promise<{ code: string; step: number }> {
+  const step = Math.max(stepAt(Date.now()), lastUsed + 1);
+  const waitMs = (step - 1) * 30_000 - Date.now() + 500;
+  if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+  return { code: totpCode(key, step), step };
+}
+
+async function signInPassword(password = PASSWORD) {
+  await page.goto('/login');
+  await page.getByLabel('Username').fill(USERNAME);
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+}
+
+/** Submits a second-factor code; a failed attempt locks the account briefly, so retry. */
+async function submitTotp(expectedUrl: RegExp) {
+  const { code, step } = await nextTotp();
+  await expect(async () => {
+    await page.getByRole('textbox', { name: 'Authentication code' }).fill(code);
+    await expect(page).toHaveURL(expectedUrl, { timeout: 2_500 });
+  }).toPass({ intervals: [1_000, 2_000, 3_000], timeout: 20_000 });
+  lastUsedStep = step;
+}
+
+async function signOut() {
+  await page.getByRole('button', { name: /first-admin/ }).click();
+  await page.getByRole('menuitem', { name: 'Sign out' }).click();
+  await expect(page).toHaveURL(/\/login$/);
+}
+
+/** Tests share one browser; a signed-in one has to leave before the sign-in page is shown. */
+async function ensureSignedOut() {
+  await page.goto('/me/profile');
+  if (/\/me\/profile$/.test(page.url())) await signOut();
+}
+
+test('the login page leads to first-run setup, and setup checks its input', async () => {
+  await page.goto('/login');
+  await expect(page).toHaveURL(/\/setup$/);
+  await expect(page.getByRole('heading', { name: 'First-run setup' })).toBeVisible();
+
+  const fill = async (code: string, password: string, repeat: string) => {
+    await page.getByLabel('Setup code').fill(code);
+    await page.getByLabel('Administrator username').fill(USERNAME);
+    await page.getByLabel('Password', { exact: true }).fill(password);
+    await page.getByLabel('Repeat password').fill(repeat);
+    await page.getByRole('button', { name: 'Create administrator' }).click();
+  };
+
+  await fill('AAAAA-AAAAA-AAAAA-AAAAA-AAAAA-A', PASSWORD, PASSWORD);
+  await expect(page.getByText('This setup code is not correct.')).toBeVisible();
+
+  await fill(app.setupCode, PASSWORD, `${PASSWORD}x`);
+  await expect(page.getByText('The passwords do not match.')).toBeVisible();
+
+  await fill(app.setupCode, 'short', 'short');
+  await expect(page.getByText('Use at least 12 characters.')).toBeVisible();
+});
+
+test('setup creates the administrator and enforces authenticator enrollment', async () => {
+  await page.goto('/setup');
+  await page.getByLabel('Setup code').fill(app.setupCode);
+  await page.getByLabel('Administrator username').fill(USERNAME);
+  await page.getByLabel('Password', { exact: true }).fill(PASSWORD);
+  await page.getByLabel('Repeat password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Create administrator' }).click();
+
+  await expect(page).toHaveURL(/\/login\/enroll$/);
+  await expect(page.getByRole('img', { name: /QR code/ })).toBeVisible();
+  secret = ((await page.getByLabel('Setup key', { exact: true }).textContent()) ?? '').trim();
+  expect(secret).toMatch(/^[A-Z2-7]{32}$/);
+
+  // A pending login cannot reach the dashboard.
+  await page.goto('/me/profile');
+  await expect(page).toHaveURL(/\/login\/enroll$/);
+  const again = ((await page.getByLabel('Setup key', { exact: true }).textContent()) ?? '').trim();
+  secret = again; // every visit of the page issues a new, still unconfirmed secret
+
+  // A wrong code is refused, the right one shows the recovery codes once.
+  await page.getByLabel('Authentication code').fill('000000');
+  await page.getByRole('button', { name: 'Confirm and continue' }).click();
+  await expect(page.getByText('That code is not correct.')).toBeVisible();
+
+  const { code, step } = await nextTotp();
+  await expect(async () => {
+    await page.getByLabel('Authentication code').fill(code);
+    await page.getByRole('button', { name: 'Confirm and continue' }).click();
+    await expect(page.getByRole('list', { name: 'Recovery codes' })).toBeVisible({
+      timeout: 3_000,
+    });
+  }).toPass({ intervals: [1_000, 2_000], timeout: 15_000 });
+  lastUsedStep = step;
+
+  recoveryCodes = await page
+    .getByRole('list', { name: 'Recovery codes' })
+    .getByRole('listitem')
+    .allTextContents();
+  expect(recoveryCodes).toHaveLength(10);
+  for (const code of recoveryCodes) expect(code).toMatch(/^[0-9A-Z]{4}(-[0-9A-Z]{4}){3}$/);
+  // The codes are shown on the page only, never in the address.
+  expect(page.url()).not.toContain(recoveryCodes[0]!);
+
+  await page.getByRole('button', { name: 'I saved them' }).click();
+  await expect(page).toHaveURL(/\/servers$/); // administrators land on the server list
+});
+
+test('setup is gone once an administrator exists', async () => {
+  const response = await page.goto('/setup');
+  expect(response?.status()).toBe(404);
+});
+
+test('sign-in needs the second factor, and a wrong code is refused', async () => {
+  await ensureSignedOut();
+
+  await signInPassword('not the password');
+  await expect(page.getByText('Username, password or code is not correct.')).toBeVisible();
+
+  await expect(async () => {
+    await signInPassword();
+    await expect(page).toHaveURL(/\/login\/verify$/, { timeout: 2_500 });
+  }).toPass({ intervals: [1_000, 2_000, 3_000], timeout: 20_000 });
+
+  // Still signed out: the dashboard bounces back to the code prompt.
+  await page.goto('/me/profile');
+  await expect(page).toHaveURL(/\/login\/verify$/);
+
+  await page.getByRole('textbox', { name: 'Authentication code' }).fill('123456');
+  await expect(page.getByText('Username, password or code is not correct.')).toBeVisible();
+
+  await submitTotp(/\/servers$/);
+
+  await page.goto('/me/profile');
+  await expect(page.getByRole('heading', { name: 'Profile', level: 1 })).toBeVisible();
+  await expect(page.getByText(USERNAME, { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('Administrator', { exact: true })).toBeVisible();
+});
+
+test('a recovery code signs in exactly once', async () => {
+  const [first] = recoveryCodes;
+  await ensureSignedOut();
+
+  const signInWithRecoveryCode = async (code: string) => {
+    await expect(async () => {
+      await signInPassword();
+      await expect(page).toHaveURL(/\/login\/verify$/, { timeout: 2_500 });
+    }).toPass({ intervals: [1_000, 2_000, 3_000], timeout: 20_000 });
+    await page.getByRole('button', { name: 'Use a recovery code instead' }).click();
+    await page.getByLabel('Recovery code').fill(code);
+    await page.getByRole('button', { name: 'Verify' }).click();
+  };
+
+  await signInWithRecoveryCode(first!);
+  await expect(page).toHaveURL(/\/me\/security\?notice=recovery-used$/);
+  await expect(page.getByText('You signed in with a recovery code')).toBeVisible();
+  await expect(page.getByText('9 of 10 recovery codes left')).toBeVisible();
+
+  await signOut();
+  await signInWithRecoveryCode(first!);
+  await expect(page.getByText('Username, password or code is not correct.')).toBeVisible();
+  await expect(page).toHaveURL(/\/login\/verify$/);
+});
+
+test('the password can be changed, and the new one signs in', async () => {
+  // Back in with another recovery code (the account may still be locked for a second).
+  await expect(async () => {
+    await signInPassword();
+    await expect(page).toHaveURL(/\/login\/verify$/, { timeout: 2_500 });
+  }).toPass({ intervals: [1_000, 2_000, 3_000], timeout: 20_000 });
+  await page.getByRole('button', { name: 'Use a recovery code instead' }).click();
+  await page.getByLabel('Recovery code').fill(recoveryCodes[1]!);
+  await page.getByRole('button', { name: 'Verify' }).click();
+  await expect(page).toHaveURL(/\/me\/security/);
+
+  await page.getByLabel('Current password').fill('not the password');
+  await page.getByLabel('New password', { exact: true }).fill(NEW_PASSWORD);
+  await page.getByLabel('Repeat new password').fill(NEW_PASSWORD);
+  await page.getByRole('button', { name: 'Change password' }).click();
+  await expect(page.getByText('The current password is not correct.')).toBeVisible();
+
+  await page.getByLabel('Current password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Change password' }).click();
+  await expect(page.getByText('Password changed')).toBeVisible();
+
+  await expect(page.getByText('This session')).toBeVisible();
+  await signOut();
+
+  // The old password no longer works; the new one reaches the second factor.
+  await signInPassword(PASSWORD);
+  await expect(page.getByText('Username, password or code is not correct.')).toBeVisible();
+  await expect(async () => {
+    await signInPassword(NEW_PASSWORD);
+    await expect(page).toHaveURL(/\/login\/verify$/, { timeout: 2_500 });
+  }).toPass({ intervals: [1_000, 2_000, 3_000], timeout: 20_000 });
+});
+
+test('an unknown invitation link says so', async () => {
+  await page.goto('/invite/not-a-real-token');
+  await expect(page.getByRole('heading', { name: 'Invitation not valid' })).toBeVisible();
+});
+
+test('an invited user sets a password, enrolls, and regenerates recovery codes', async ({
+  browser,
+}) => {
+  // The invitation is created through the services, as the users page will do.
+  const url = app.databaseUrl;
+  const pool = createPool(url, { connectionLimit: 2 });
+  let invitePath: string;
+  try {
+    const db = createDb(pool);
+    const services = createServices({
+      config: parseConfig({
+        DATABASE_URL: url,
+        PUBLIC_BASE_URL: app.origin,
+        MASTER_KEY_FILE: process.env.ZORMA_E2E_MASTER_KEY_FILE!,
+      }),
+      db,
+      pool,
+      secretBox: createSecretBox({
+        current: await loadMasterKey(process.env.ZORMA_E2E_MASTER_KEY_FILE!),
+      }),
+    });
+    const [row] = await db.select({ id: users.id }).from(users).where(eq(users.username, USERNAME));
+    const admin: UserActor = {
+      kind: 'user',
+      userId: row!.id as UserId,
+      username: USERNAME,
+      role: 'admin',
+      ip: null,
+      requestId: 'e2e-seed',
+    };
+    const created = await services.users.createUser(admin, {
+      username: 'carol-e2e',
+      role: 'user',
+      kind: 'human',
+    });
+    if (!created.ok || !created.value.invite) throw new Error('could not create the invitation');
+    invitePath = `/invite/${created.value.invite.token}`;
+  } finally {
+    await pool.end();
+  }
+
+  const context = await browser.newContext({ baseURL: app.origin, ignoreHTTPSErrors: true });
+  const carol = await context.newPage();
+  await watch(carol);
+  const password = 'sunny harbor lantern 5150';
+
+  await carol.goto(invitePath);
+  await expect(carol.getByText('carol-e2e')).toBeVisible();
+  await carol.getByLabel('Password', { exact: true }).fill(password);
+  await carol.getByLabel('Repeat password').fill(`${password}!`);
+  await carol.getByRole('button', { name: 'Set password and continue' }).click();
+  await expect(carol.getByText('The passwords do not match.')).toBeVisible();
+  // A rejected submission clears the password fields.
+  await carol.getByLabel('Password', { exact: true }).fill(password);
+  await carol.getByLabel('Repeat password').fill(password);
+  await carol.getByRole('button', { name: 'Set password and continue' }).click();
+
+  // Straight on to the authenticator step, signed in as far as the password goes.
+  await expect(carol).toHaveURL(/\/login\/enroll$/);
+  const carolSecret = (
+    (await carol.getByLabel('Setup key', { exact: true }).textContent()) ?? ''
+  ).trim();
+  const enrolled = await nextTotp(carolSecret, 0);
+  await carol.getByLabel('Authentication code').fill(enrolled.code);
+  await carol.getByRole('button', { name: 'Confirm and continue' }).click();
+  await expect(carol.getByRole('list', { name: 'Recovery codes' })).toBeVisible();
+  const firstCodes = await carol
+    .getByRole('list', { name: 'Recovery codes' })
+    .getByRole('listitem')
+    .allTextContents();
+  expect(firstCodes).toHaveLength(10);
+  await carol.getByRole('button', { name: 'I saved them' }).click();
+  await expect(carol).toHaveURL(/\/me\/servers$/); // everyone but administrators
+
+  // The link works once.
+  await carol.goto(invitePath);
+  await expect(carol.getByRole('heading', { name: 'Invitation not valid' })).toBeVisible();
+
+  // Regenerating needs a fresh password + code, then shows new codes once.
+  await carol.goto('/me/security');
+  await expect(carol.getByText('10 of 10 recovery codes left')).toBeVisible();
+  await carol.getByRole('button', { name: /Regenerate codes/ }).click();
+  await carol.getByRole('button', { name: 'Generate new codes' }).click();
+  const dialog = carol.getByRole('dialog', { name: /Confirm it/ });
+  await expect(dialog).toBeVisible();
+  const again = await nextTotp(carolSecret, enrolled.step);
+  await dialog.getByLabel('Password').fill(password);
+  await dialog.getByRole('textbox', { name: 'Authentication code' }).fill(again.code);
+  await dialog.getByRole('button', { name: 'Confirm' }).click();
+  await expect(carol.getByRole('list', { name: 'Recovery codes' })).toBeVisible();
+  const newCodes = await carol
+    .getByRole('list', { name: 'Recovery codes' })
+    .getByRole('listitem')
+    .allTextContents();
+  expect(newCodes).toHaveLength(10);
+  expect(newCodes.filter((code) => firstCodes.includes(code))).toEqual([]);
+  await carol.getByRole('button', { name: 'I saved them' }).click();
+  await expect(carol.getByText('10 of 10 recovery codes left')).toBeVisible();
+
+  // Sessions: this one is listed and cannot be signed out from its own list.
+  await expect(carol.getByText('This session')).toBeVisible();
+  await carol.getByRole('button', { name: /Sign out everywhere/ }).click();
+  await carol.getByRole('button', { name: 'Sign out everywhere' }).last().click();
+  await expect(carol).toHaveURL(/\/login$/);
+  await context.close();
+});
+
+test('no page logged a console error or a CSP violation', () => {
+  expect(problems).toEqual([]);
+});

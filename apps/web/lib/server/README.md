@@ -11,6 +11,8 @@ and map results.
 | `session.ts` | `requireUser()`, `requireAdmin()`, `requirePendingLogin()`, `redirectIfSignedIn()`, `getSignedInUser()`, cookie helpers |
 | `auth-flows.ts` | `signIn`, `verifySecondFactor`, `beginEnrollment`, `completeEnrollment`, `reauthenticate`, `signOut`, `completeSetup` |
 | `actions.ts` | ready-made Server Actions: `reauthAction`, `signOutAction` |
+| `account.ts` | the signed-in user's own profile, e-mail, password, sessions and recovery codes (`getOwnProfile`, `updateOwnEmail`, `changeOwnPassword`, `listOwnSessions`, `regenerateOwnRecoveryCodes`, …) |
+| `invite.ts` | `peekInvite(token)`: is an invite link still usable, and for whom (does not consume it) |
 | `request.ts` | `getRequestMeta()` (client IP, user agent, request id), `actorFor()` |
 | `routes.ts` | `ROUTES` (login, verify, enroll, setup, invite paths), `isPublicPath()` |
 | `services.ts` | `createServices()` (pure factory, used by tests), `Services`, `passwordPolicyMessage()` |
@@ -237,10 +239,17 @@ unconfirmed secret, so call it once per render): the action calls `completeEnrol
 A pending login lives 10 minutes; afterwards `requirePendingLogin()` sends the user back to
 `/login`.
 
+Confirming the last enrollment code sets the session cookie, and Next.js then re-renders the
+page of the Server Action with the new cookie. `/login/enroll` therefore does not use
+`requirePendingLogin()` (it would redirect away from the recovery codes): with a full session it
+renders its client component without a secret, which keeps showing the codes it already holds
+and sends anyone else home. Pages that call an auth-flow action which sets the cookie and still
+want to show a result need the same care.
+
 **Sign-out:** `signOutAction` (already passed to the shell's user menu) or `signOut()` in your own
 action.
 
-**`/setup`** (page already redirects to `/login` once an admin exists): the action calls
+**`/setup`** (page answers 404 once an admin exists, with its own `not-found.tsx`): the action calls
 `completeSetup(setupCode, username, password)`. On `{ status: 'created', next }` redirect to
 `next` (the enrollment page; the new admin is signed in up to TOTP enrollment). Other statuses:
 `setup_unavailable` (code expired or used up — restart the server for a new one),

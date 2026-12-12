@@ -22,3 +22,9 @@ const PUBLIC_PREFIXES = [ROUTES.login, ROUTES.setup, ROUTES.invite];
 export function isPublicPath(pathname: string): boolean {
   return PUBLIC_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 }
+
+/** Personal security and profile pages of the signed-in user. */
+export const ACCOUNT_ROUTES = {
+  mySecurity: '/me/security',
+  myProfile: '/me/profile',
+} as const;
