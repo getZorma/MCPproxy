@@ -302,7 +302,10 @@ export function createServices(deps: ServiceDeps) {
     timeouts: sessionTimeouts,
     /** Validates a session cookie value with the configured timeouts (refreshes the idle timer). */
     async validate(token: string): Promise<Session | null> {
-      return validateSession(db, token, { timeouts: await sessionTimeouts() });
+      // Raw loader: includes a pending (password-only) session so the TOTP pages can continue
+      // it. Every consumer in session.ts and the action wrapper checks `mfaAt` before granting
+      // access.
+      return validateSession(db, token, { timeouts: await sessionTimeouts(), allowPending: true });
     },
     /** Ends one session (sign-out). */
     revoke: (token: string) => logout(db, token),

@@ -223,7 +223,7 @@ describe.skipIf(!hasTestDatabase())('TOTP and sessions (MySQL)', () => {
       const userId = await createUser(t.db, { username: 'sess-alice' });
       const issued = await createSession(
         t.db,
-        { userId, ip: '192.0.2.10', userAgent: 'test-agent' },
+        { userId, ip: '192.0.2.10', userAgent: 'test-agent', mfaAt: clock.current() },
         { now: clock.now, timeouts },
       );
       expect(issued.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
@@ -236,7 +236,7 @@ describe.skipIf(!hasTestDatabase())('TOTP and sessions (MySQL)', () => {
         userId,
         username: 'sess-alice',
         role: 'user',
-        mfaAt: null,
+        mfaAt: clock.current(),
         ip: '192.0.2.10',
         userAgent: 'test-agent',
       });
@@ -247,9 +247,32 @@ describe.skipIf(!hasTestDatabase())('TOTP and sessions (MySQL)', () => {
       expect(await validateSession(t.db, 'A'.repeat(43), { now: clock.now })).toBeNull();
     });
 
-    it('enforces the idle timeout and refreshes it on use', async () => {
+    it('does not treat a password-only (second factor pending) session as signed in', async () => {
       const userId = await createUser(t.db);
       const { token } = await createSession(t.db, { userId }, { now: clock.now, timeouts });
+      expect(await validateSession(t.db, token, { now: clock.now, timeouts })).toBeNull();
+      // The login flow can still find it.
+      const pending = await validateSession(t.db, token, {
+        now: clock.now,
+        timeouts,
+        allowPending: true,
+      });
+      expect(pending).toMatchObject({ userId, mfaAt: null });
+      // Not hidden by deletion: completing the second factor makes it a full session.
+      await markSessionMfa(t.db, token, { now: clock.now });
+      expect(await validateSession(t.db, token, { now: clock.now, timeouts })).toMatchObject({
+        userId,
+        mfaAt: clock.current(),
+      });
+    });
+
+    it('enforces the idle timeout and refreshes it on use', async () => {
+      const userId = await createUser(t.db);
+      const { token } = await createSession(
+        t.db,
+        { userId, mfaAt: clock.current() },
+        { now: clock.now, timeouts },
+      );
       clock.advance(29 * MINUTE);
       expect(await validateSession(t.db, token, { now: clock.now, timeouts })).not.toBeNull();
       clock.advance(29 * MINUTE);
@@ -299,7 +322,11 @@ describe.skipIf(!hasTestDatabase())('TOTP and sessions (MySQL)', () => {
 
     it('tracks re-authentication for five minutes', async () => {
       const userId = await createUser(t.db);
-      const { token } = await createSession(t.db, { userId }, { now: clock.now });
+      const { token } = await createSession(
+        t.db,
+        { userId, mfaAt: clock.current() },
+        { now: clock.now },
+      );
       let s = await validateSession(t.db, token, { now: clock.now });
       expect(isReauthFresh(s!, clock.current())).toBe(false);
       await markSessionReauthenticated(t.db, token, { now: clock.now });
@@ -311,9 +338,9 @@ describe.skipIf(!hasTestDatabase())('TOTP and sessions (MySQL)', () => {
 
     it('revokes one, all, or all but the current session', async () => {
       const userId = await createUser(t.db);
-      const a = await createSession(t.db, { userId }, { now: clock.now });
-      const b = await createSession(t.db, { userId }, { now: clock.now });
-      const c = await createSession(t.db, { userId }, { now: clock.now });
+      const a = await createSession(t.db, { userId, mfaAt: clock.current() }, { now: clock.now });
+      const b = await createSession(t.db, { userId, mfaAt: clock.current() }, { now: clock.now });
+      const c = await createSession(t.db, { userId, mfaAt: clock.current() }, { now: clock.now });
       expect(await revokeSession(t.db, a.token)).toBe(true);
       expect(await revokeSession(t.db, a.token)).toBe(false);
       expect(await revokeAllSessionsForUser(t.db, userId, { exceptToken: c.token })).toBe(1);
@@ -324,9 +351,13 @@ describe.skipIf(!hasTestDatabase())('TOTP and sessions (MySQL)', () => {
 
     it('purges expired sessions', async () => {
       const userId = await createUser(t.db);
-      const old = await createSession(t.db, { userId }, { now: clock.now });
+      const old = await createSession(t.db, { userId, mfaAt: clock.current() }, { now: clock.now });
       clock.advance(31 * MINUTE);
-      const fresh = await createSession(t.db, { userId }, { now: clock.now });
+      const fresh = await createSession(
+        t.db,
+        { userId, mfaAt: clock.current() },
+        { now: clock.now },
+      );
       expect(await purgeExpiredSessions(t.db, { now: clock.now })).toBeGreaterThanOrEqual(1);
       expect(await validateSession(t.db, old.token, { now: clock.now })).toBeNull();
       expect(await validateSession(t.db, fresh.token, { now: clock.now })).not.toBeNull();

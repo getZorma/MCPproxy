@@ -7,7 +7,7 @@ import { systemActor, type Actor } from '../actor.ts';
 import { MemoryAuditSink } from '../audit.ts';
 import { syncConnectorCatalogue } from '../connectors/catalogue.ts';
 import { createConnectorRegistry } from '../connectors/registry.ts';
-import { createFakeConnector, FakeSecretBox } from '../testing.ts';
+import { createFakeConnector, FakeSecretBox, TEST_CA_PEM } from '../testing.ts';
 import { instanceSecretAad } from './internal.ts';
 import { createInstanceService, type InstanceService } from './service.ts';
 
@@ -638,7 +638,7 @@ describe.skipIf(!hasTestDatabase())('instance service (MySQL)', () => {
       const pinned = await svc.setTls(admin, dto.id, {
         mode: 'pinned',
         fingerprintSha256: 'AB:CD:'.repeat(1) + 'ef'.repeat(30),
-        reauthenticated: false,
+        reauthenticated: true,
       });
       expect(pinned.ok && pinned.value).toMatchObject({
         revision: 2,
@@ -652,7 +652,7 @@ describe.skipIf(!hasTestDatabase())('instance service (MySQL)', () => {
       expect(again.ok && again.value.revision).toBe(2);
       expect(audit.adminEvents).toHaveLength(1);
 
-      const system = await svc.setTls(admin, dto.id, { mode: 'system', reauthenticated: false });
+      const system = await svc.setTls(admin, dto.id, { mode: 'system', reauthenticated: true });
       expect(system.ok && system.value).toMatchObject({
         revision: 3,
         tls: { mode: 'system', fingerprintSha256: null, caPem: null },
@@ -661,6 +661,52 @@ describe.skipIf(!hasTestDatabase())('instance service (MySQL)', () => {
         before: { mode: 'pinned', fingerprintSha256: `abcd${'ef'.repeat(30)}` },
         after: { mode: 'system', fingerprintSha256: null },
       });
+    });
+
+    it('requires re-authentication for every change of the trust anchor', async () => {
+      const dto = await create();
+      const fingerprint = 'ab'.repeat(32);
+      // Unchanged: nothing to confirm.
+      expect((await svc.setTls(admin, dto.id, { mode: 'system', reauthenticated: false })).ok).toBe(
+        true,
+      );
+      const changes = [
+        { mode: 'pinned', fingerprintSha256: fingerprint },
+        { mode: 'custom_ca', caPem: TEST_CA_PEM },
+      ] as const;
+      for (const change of changes) {
+        expect(
+          (await failure(svc.setTls(admin, dto.id, { ...change, reauthenticated: false }))).code,
+        ).toBe(ErrorCode.ReauthRequired);
+        expect((await rowOf(dto.id)).tlsMode).toBe('system');
+      }
+      expect(audit.adminEvents).toHaveLength(0);
+
+      // Swapping one pinned fingerprint for another, or going back to system trust, too.
+      expect(
+        (
+          await svc.setTls(admin, dto.id, {
+            mode: 'pinned',
+            fingerprintSha256: fingerprint,
+            reauthenticated: true,
+          })
+        ).ok,
+      ).toBe(true);
+      expect(
+        (
+          await failure(
+            svc.setTls(admin, dto.id, {
+              mode: 'pinned',
+              fingerprintSha256: 'cd'.repeat(32),
+              reauthenticated: false,
+            }),
+          )
+        ).code,
+      ).toBe(ErrorCode.ReauthRequired);
+      expect(
+        (await failure(svc.setTls(admin, dto.id, { mode: 'system', reauthenticated: false }))).code,
+      ).toBe(ErrorCode.ReauthRequired);
+      expect((await rowOf(dto.id)).tlsFingerprintSha256?.toString('hex')).toBe(fingerprint);
     });
 
     it('requires re-authentication for insecure and rejects invalid settings', async () => {
