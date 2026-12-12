@@ -16,7 +16,7 @@ Examples use `gateway.example.com` as the gateway's address and `proxmox-lab` as
 
 An administrator creates your account and sends you a link like `https://gateway.example.com/invite/<long-random-text>`.
 
-- You need to be able to open the dashboard, which your administrator may limit to the office network or a VPN. The same applies later when you create tokens. The MCP endpoints your clients use may be reachable from elsewhere.
+- You need to be able to open the dashboard, which your administrator may limit to the office network or a VPN. That limit covers the invite link and the sign-in page too: from outside those networks they answer `403 Forbidden`. The same applies later when you sign in or create tokens. The MCP endpoints your clients use may be reachable from elsewhere, so tokens you already have keep working.
 - The link works once and expires after 24 hours. If it says "Invitation not valid", ask the administrator for a new one.
 - Choose a password: at least 12 characters, not a very common password, and not containing your username.
 - You are then taken straight to the authenticator setup. Every account needs one; you cannot skip it.
@@ -29,6 +29,8 @@ An administrator creates your account and sends you a link like `https://gateway
 4. Press **I saved them**.
 
 From now on you sign in with your username, your password and then a six-digit code. If you lost your phone, use **Use a recovery code instead** on the code page. After a recovery-code sign-in, generate new codes under **Security**.
+
+After a wrong password or code, the next attempt for your account has to wait a moment (one second at first, at most eight). Five wrong codes in a row end the sign-in: start again with your password. When the dashboard asks you to confirm your password and code for a sensitive action, five wrong attempts in a row sign you out.
 
 Sessions end after 30 minutes without activity and 12 hours after sign-in. Administrators can change these limits.
 
@@ -83,13 +85,13 @@ Open **My tokens** and press **Create token**.
 
 Use the narrowest token that does the job: one token per client, limited to the servers it needs, with **Read only** for agents that only need to look.
 
-**No limit** asks you to confirm your password and an authenticator code, because such a token can use destructive tools whenever your grants allow them, now or later. A limit of **Read only** or **Up to write** does not.
+**No limit** asks you to confirm your password and an authenticator code, because such a token can use destructive tools whenever your grants allow them, now or later. Rotating such a token asks too. A limit of **Read only** or **Up to write** does not.
 
 After you press the button, the token is shown **once**. Copy it immediately. The gateway stores only a hash and cannot show it again. A token looks like `zmcp_pat_` followed by random characters. Treat it like a password: do not paste it into chats, tickets or shared files.
 
 ### Rotate a token
 
-Use **Rotate** on the token's row to replace its secret. The new token keeps the name, the servers and the risk limit. The old secret stops working at once, so update every client that uses it. The new token gets the default lifetime from today, not the old expiry date.
+Use **Rotate** on the token's row to replace its secret. The new token keeps the name, the servers, the risk limit and the **expiry date**: rotating never makes a token live longer. The old secret stops working at once, so update every client that uses it. An expired token cannot be rotated; create a new one instead.
 
 ### Revoke a token
 
@@ -231,7 +233,7 @@ A tool can be missing from the list for any of these reasons:
 - your token's risk limit is below the tool's risk level,
 - your token is limited to other servers.
 
-Tools that fail on the other side (for example Proxmox refuses the action) return an error result that the model can read and explain.
+Tools that fail on the other side (for example Proxmox refuses the action, or cannot be reached) return an error result that the model can read and explain.
 
 There are rate limits per token: 60 tool calls per minute, of which at most 10 may be write or destructive calls. A call above the limit is refused with the tool error "Rate limit exceeded. Try again later." and recorded as denied.
 
@@ -261,7 +263,7 @@ Administrators can see all calls, including yours, in the audit log.
 - **Password.** Enter the current password and the new one twice. Changing it signs out all your other sessions.
 - **Active sessions.** Every place you are signed in, with address, browser and last activity. A sign-in that stopped at the code prompt is not listed. **Sign out** ends one session; **Sign out everywhere…** ends all, including this one, and also cancels any unfinished sign-in of your account.
 
-If you lose your authenticator and have no recovery code left, only an administrator can help. If you lose your password, ask an administrator for a new invite link; it sets a new password.
+If you lose your authenticator and have no recovery code left, only an administrator can help. If you lose your password, ask an administrator for a new invite link; it sets a new password. If you are the only administrator, whoever runs the gateway can recover your account from the server (see the [admin guide](admin-guide.md#lost-password-or-authenticator-of-the-only-administrator)).
 
 ## Profile
 

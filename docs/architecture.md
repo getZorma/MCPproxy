@@ -15,14 +15,14 @@ A self-hosted MCP gateway with a web dashboard. An admin creates MCP server *ins
 | MCP auth | Per-user personal access token in `Authorization: Bearer`. No OAuth in v1. The URL is never a credential. |
 | MCP transport | Stateless, `POST` only (JSON or request-scoped SSE). `GET`/`DELETE` return 405. No sessions. |
 | Endpoint | `/mcp/<slug>`; the slug is readable, immutable and never reused. UUID internally. |
-| Roles | `admin` and `user`. The admin role grants dashboard administration only, never MCP access. An admin account may hold tokens and grants like any user, but only through explicit, audited grants (including self-grants). |
+| Roles | `admin` and `user`. The admin role grants dashboard administration only, never MCP access. An admin account may hold tokens and grants like any user, but only through explicit, audited grants (including self-grants). Accounts are people (`kind = human`) or service accounts (`kind = service`, always `user`): a service account never signs in and its tokens are created by an administrator. |
 | Permissions | Default deny, allow-only. Effective rights = union of the user's direct grants and the grants of all their groups. A grant is exactly one of: whole instance, up to a risk level (`read` < `write` < `destructive`), or one named tool. Caps always win: per-instance `max_risk`, per-instance tool switch, per-token `max_risk` and instance allow-list. |
 | Risk default | A tool without a declared risk is treated as `destructive`. |
-| Two-factor | TOTP is mandatory for every account, with 10 recovery codes. Sensitive actions need re-authentication (password + TOTP, valid 5 minutes). |
+| Two-factor | TOTP is mandatory for every account, with 10 recovery codes. Sensitive actions need re-authentication (password + TOTP, valid 5 minutes); the services decide per input and answer `reauth_required`. Anything that widens reach needs it, taking access away never does. |
 | Deployment | Internet-facing behind a reverse proxy the operator runs. The project ships no proxy configuration, only requirements. One public host: dashboard at `/`, endpoints at `/mcp/*`. |
 | Upstream TLS | Per-instance `tls_mode`: `system` (default), `custom_ca`, `pinned`, `insecure`. `insecure` disables chain, hostname and expiry checks for gateway → backend only. Plain `http://` upstreams are refused. Never set `NODE_TLS_REJECT_UNAUTHORIZED`. |
 | Dashboard mutations | Server Actions calling services. No public REST API in v1. All logic lives in services, never in actions or pages. |
-| Secrets | Upstream secrets are encrypted with AES-256-GCM, key from `MASTER_KEY_FILE`, never returned to the client. Tokens and sessions are stored as SHA-256 hashes. |
+| Secrets | Upstream secrets and TOTP seeds are encrypted with AES-256-GCM, key from `MASTER_KEY_FILE`, never returned to the client. Tokens and sessions are stored as SHA-256 hashes. |
 | Replicas | v1 is specified for a single app replica. |
 
 ## HTTP behaviour of `/mcp/<slug>`
@@ -54,10 +54,11 @@ packages/
   connectors/proxmox/
   db/                Drizzle schema (mysql-core), migrations, migrate script, pool
   auth/              password hashing, TOTP, sessions, token format, SecretBox, policy resolver
-  core/              services (instances, users, groups, grants, tokens, audit, settings) and their interfaces
+  core/              services (instances, users, groups, grants, tokens, audit, settings) and their interfaces;
+                     master-key rule; operator commands (src/cli: admin-recover)
   gateway/           framework-free MCP request handling: createGateway(deps).handle(req, slug) → Response
   jobs/              in-process scheduler (health checks, purges, last-used flush)
-docker/              Dockerfile, entrypoint
+docker/              Dockerfile, entrypoint, bundled migrate step (migrate.mjs) and operator commands (admin.mjs)
 compose.yaml         MySQL for development and tests
 ```
 
@@ -132,7 +133,7 @@ Rules that are easy to get wrong:
 |---|---|
 | `DATABASE_URL` | `mysql://user:pass@host:port/db` |
 | `PUBLIC_BASE_URL` | Required. Public origin, e.g. `https://mcp.example.com`. All absolute URLs and cookie flags derive from it, never from request headers. |
-| `MASTER_KEY_FILE` | Absolute path to the 32-byte key for upstream secrets (relative paths are refused at start). |
+| `MASTER_KEY_FILE` | Absolute path to the 32-byte key for upstream secrets and TOTP seeds (relative paths are refused at start). Generated only on a fresh install outside the container; see Boot below. |
 | `TRUSTED_PROXY_HOPS` | Number of trusted proxies in front of the app (default 1). The client IP is the Nth entry from the right of `X-Forwarded-For`. |
 | `MCP_ALLOWED_ORIGINS` | Comma-separated browser origins allowed to call `/mcp/*` (default empty). |
 | `ADMIN_ALLOWED_CIDRS` | Optional allow-list for the dashboard. |
@@ -164,4 +165,8 @@ Details fixed while building the skeleton. They follow from the decisions above;
 - **Upstream secret AAD.** Sealed instance secrets use `instanceSecretAad(id)` = `instance:<id>` from `@zorma/core`, both when sealing (instance service) and opening (gateway client cache); TOTP seeds use `totp:<userId>`.
 - **Plain `http://` upstreams** are refused by `assertHttpsUrl` in `@zorma/connector-sdk`; the instance service applies it to dashboard input and the SDK's HTTP transport to every request.
 - **Tool-call outcomes** are `ok`, `tool_error`, `upstream_error`, `timeout`, `not_executed` and `cancelled` (client cancelled). An error result built with `toolFailure()` carries a gateway-only `failure: { code, upstreamStatus? }` (never sent to the client); `classifyFailureCode()` in `@zorma/connector-sdk` maps `unavailable`, `unauthenticated`, `tls_error` and `upstream_error` to `upstream_error`, `timeout` to `timeout`, and every other code to `tool_error` (results without `failure` are classified by `structuredContent.code`), and `upstreamStatus` becomes `audit_tool_calls.upstream_status`; `TOOL_CALL_OUTCOMES` and the `audit_tool_calls.outcome` enum are kept equal by a test. Appending an enum value is a `MODIFY COLUMN` migration; the hand-added table options rule applies only to `CREATE TABLE`.
-
+- **Re-authentication lives in the services.** Every service that can widen reach takes `reauthenticated` and answers `reauth_required`: grants at write level and above (and group memberships that inherit them), creating an administrator, role and admin status changes, admin password resets, deleting users, insecure TLS, base URL and credential changes, raising an instance's `max_risk`, switching a write or destructive tool back on (single or bulk), enabling a disabled instance, lowering the audit retention, allowing service-account tokens without expiry, minting or rotating a token that can use destructive tools, and every service-account token. Lowering, disabling and revoking never need it (the emergency path). Pages route every such action through `useReauthRetry`.
+- **Tokens.** Personal tokens are created by their owner (`tokens.create`); administrators create tokens only for service accounts (`tokens.createForServiceAccount`). Expiry is mandatory except for service-account tokens while the setting `token.service_account_no_expiry` is on. Rotation keeps name, caps, allow-list and expiry, and refuses expired and revoked tokens. Audit rows for `token.create`, `token.rotate` and `token.revoke` use the token's name as label and its id as target.
+- **Sign-in protection** (details in `packages/auth/README.md`): every password, TOTP, recovery or setup code attempt is counted before it is checked; a failure throttles the account for 1 s, doubling up to 8 s (no lockout); per-IP limits apply on top; five wrong codes end a pending login and five wrong re-authentications in a row end the session. Sessions of service accounts are never valid.
+- **Usernames.** One rule for the setup and every later account: `USERNAME_PATTERN` in `@zorma/shared` (3 to 64 letters, digits, dots, dashes or underscores, starting with a letter or digit). Sign-in and the recovery command only bound the lookup by length, so accounts created under an older rule keep working.
+- **Operator commands.** `packages/core/src/cli/admin.ts` (`admin-recover <username> [--revoke-tokens]`) runs as the `system` actor with database access only: `pnpm admin-recover` in development, `node /app/admin.mjs admin-recover` in the image. It resets an active administrator's TOTP and recovery codes, ends its sessions, optionally revokes its tokens, issues a one-time invite link valid 30 minutes (printed to the terminal, stored as SHA-256) and audits `user.admin_recovery`.

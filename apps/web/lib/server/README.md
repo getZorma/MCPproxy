@@ -38,10 +38,12 @@ const services = await getServices();
 Every core service method takes an `Actor` first and returns a `Result` (`{ ok: true, value }` or
 `{ ok: false, error: { code, message, fieldErrors? | details? } }`); services re-check
 permissions themselves. `services.tokens` works the same way but always for the acting user
-(`create`, `list`, `revoke`, `rotate`; admins may list and revoke other users' tokens). `create`
-and `rotate` take `reauthenticated` and answer `reauth_required` for a token that can use
-destructive tools (no risk cap, or capped at destructive); `rotate` refuses expired and revoked
-tokens (`not_found`).
+(`create`, `list`, `revoke`, `rotate`; admins may list and revoke other users' tokens, and
+`createForServiceAccount` mints a token for a `kind = 'service'` user). `create` and `rotate` take
+`reauthenticated` and answer `reauth_required` for a token that can use destructive tools (no risk
+cap, or capped at destructive); `createForServiceAccount` always requires it and accepts
+`expiresAt: null` only while `token.service_account_no_expiry` is on. `rotate` keeps the name,
+caps, servers and expiry, and refuses expired and revoked tokens (`not_found`).
 
 ## Pages: requiring a user or an admin
 
@@ -139,9 +141,11 @@ export const deleteInstance = action(
    map the same way, anything else becomes a generic `internal` message (logged server-side).
 
 Use `{ reauth: true }` for actions that always need it; for services that decide per input
-(`createGrant`, `createInstance` with `tls.mode = 'insecure'`, `setTls`, `rotateSecrets`, user
-role changes, `tokens.create`, `tokens.rotate`, …) pass `reauthenticated: ctx.reauthenticated`
-and let the service answer.
+(`createGrant`, `createInstance` with `tls.mode = 'insecure'`, `setTls`, `rotateSecrets`,
+`setMaxRisk` when raising, `setEnabled(true)`, `setToolEnabled`/`setToolsEnabledByRisk` when
+switching write or destructive tools on, user role changes, `tokens.create`, `tokens.rotate`,
+`tokens.createForServiceAccount`, …) pass `reauthenticated: ctx.reauthenticated` and let the
+service answer.
 
 ### Sending the CSRF token from the client
 
@@ -274,3 +278,6 @@ action.
 - A session with `mfaAt === null` is a pending login: `requireUser()` and `action()` treat it as
   signed out; only `/login/verify` and `/login/enroll` work with it.
 - Disabling a user, a password change via invite and a TOTP reset end all sessions of that user.
+- Sessions of service accounts are never valid (`validateSession` refuses them).
+- "Sign out everywhere" (`revokeAllOwnSessions`) also ends pending logins of the account but
+  counts only signed-in sessions.

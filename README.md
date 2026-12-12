@@ -13,14 +13,14 @@ One Next.js app serves the dashboard and the MCP endpoints. MySQL 8.4 stores eve
 - **MCP servers from connectors.** An admin creates a server by entering a base URL and an API token. A connection test (DNS/TCP, TLS, authentication, privileges, version) runs before anything is saved. Every server gets its own endpoint `/mcp/<slug>`. The gateway tests each enabled server about once a minute.
 - **Proxmox VE connector.** 31 tools: 19 read, 8 write, 4 destructive. Destructive tools use a two-step confirmation (preview, then a short-lived token). See [docs/proxmox.md](docs/proxmox.md).
 - **Grants and caps.** Users and groups get grants per server: the whole server, every tool up to a risk level (`read` < `write` < `destructive`), or single tools, with an optional expiry. Per server there is a risk cap and a switch for every tool. Access is denied by default; caps win over grants.
-- **Personal access tokens.** Bearer tokens with a mandatory expiry, an optional risk limit and an optional restriction to chosen servers. Shown once, stored as a hash, revocable and rotatable.
-- **Roles.** `admin` manages the dashboard and has no MCP access by itself; `user`. Accounts are people or service accounts.
-- **Two-factor authentication for everyone.** TOTP is mandatory, with 10 recovery codes. Sensitive actions ask for password and code again (re-authentication).
+- **Personal access tokens.** Bearer tokens with a mandatory expiry, an optional risk limit and an optional restriction to chosen servers. Shown once, stored as a hash, revocable and rotatable (rotation keeps the expiry). Administrators create the tokens of service accounts.
+- **Roles.** `admin` manages the dashboard and has no MCP access by itself; `user`. Accounts are people or service accounts (no sign-in; tokens for automation).
+- **Two-factor authentication for everyone.** TOTP is mandatory, with 10 recovery codes. Sign-in attempts are counted before they are checked and throttled per account and address. Anything that widens access (grants, raising a risk cap, switching tools back on, powerful tokens) asks for password and code again (re-authentication); taking access away never does.
 - **Per-server upstream TLS.** System trust store, custom CA, pinned fingerprint, or (flagged as "TLS unverified") no verification. Plain `http://` upstreams are refused.
 - **Audit log.** Every tool call, allowed or denied, and every dashboard change, with filters, CSV export and a retention period.
 - **Encrypted secrets.** Upstream credentials and authenticator seeds are encrypted with AES-256-GCM using a key file you control.
 - **Connect snippets.** Ready-made configuration for Claude Code, Cursor, VS Code, Claude Desktop (through `mcp-remote`) and curl.
-- **Operations.** Health endpoints, graceful shutdown, a proxy diagnostics page in the dashboard.
+- **Operations.** Health endpoints, graceful shutdown (running MCP calls get 20 seconds to finish), a proxy diagnostics page in the dashboard, and an `admin-recover` command for a locked-out administrator.
 
 ## How it works
 
@@ -148,6 +148,6 @@ compose.prod.example.yaml example production stack
 - **One connector.** Proxmox VE. Connectors are compiled in; there is no plugin loading.
 - **Proxmox VE 9.x is the target;** 8.x is best effort. The connector has been tested against a fake of the Proxmox API that is checked against the official API schema, **not yet against a real Proxmox cluster**.
 - **Shared upstream credential.** All users of a server act through one API token. The gateway is the only authorization boundary. Use a least-privilege token. See [docs/security.md](docs/security.md).
-- **No master key rotation.** Replacing the key makes stored secrets unreadable.
+- **No master key rotation.** Replacing the key makes stored secrets and authenticators unreadable, so the app refuses to start with a key that does not fit the data.
 - **MySQL 8.4 only.** No MariaDB, no other database.
 - **Recovering the only administrator needs the host.** There is no self-service recovery in the dashboard; the operator runs `admin-recover <username>` on the host and hands over a one-time link. Keep a second administrator. See the [administrator guide](docs/admin-guide.md#lost-password-or-authenticator-of-the-only-administrator).

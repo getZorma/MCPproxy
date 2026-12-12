@@ -7,7 +7,7 @@ already a transaction. Every time-dependent function accepts a `now` clock for t
 
 | Area | Main exports |
 | --- | --- |
-| Bearer tokens | `parseBearer`, `parseToken`, `createToken`, `listTokens`, `revokeToken`, `revokeAllTokensForUser`, `rotateToken`, `tokenNeedsReauth`, `resolveTokenExpiry`, `DEFAULT_TOKEN_EXPIRY_SETTINGS` |
+| Bearer tokens | `parseBearer`, `parseToken`, `createToken` (`allowNoExpiry` for service accounts), `listTokens`, `revokeToken`, `revokeAllTokensForUser`, `rotateToken` (keeps name, caps, allow-list and expiry), `tokenNeedsReauth`, `resolveTokenExpiry`, `DEFAULT_TOKEN_EXPIRY_SETTINGS` |
 | Authentication | `createDbAuthenticator` (implements `Authenticator`), `flushTokenUsage`, `getTokenUsageTracker` |
 | Authorization | `resolvePolicy`, `resolveInstanceAccess`, `createToolPolicy`, `createDbPolicyEngine` (implements `PolicyEngine`), `explainAccess` |
 | Secrets | `createSecretBox` (implements `SecretBox`), `loadMasterKey`, `readMasterKeyFile`, `createMasterKeyFile`, `getSecretBox`, `setSecretBox` |

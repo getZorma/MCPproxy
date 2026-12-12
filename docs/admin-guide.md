@@ -14,7 +14,7 @@ Examples use `gateway.example.com` (the gateway) and `pve.example.com` (a Proxmo
 - **Tool.** One operation the connector offers, for example `pve_guest_start`. Each tool has a **risk level**: `read` < `write` < `destructive`. A tool without a declared risk counts as `destructive`.
 - **Grant.** Gives a user or a group access to a server: the whole server, every tool up to a risk level, or single tools. Access is denied unless a grant allows it.
 - **Caps.** The server's **risk cap**, the per-tool **switches**, and a token's **risk limit** and **server restriction**. Caps always win over grants.
-- **Token.** A personal access token that a user creates. Clients send it as `Authorization: Bearer <token>`. It never grants more than the user's own access.
+- **Token.** A personal access token that a user creates (for a service account, an administrator creates it). Clients send it as `Authorization: Bearer <token>`. It never grants more than its account's own access.
 - **Administrator role.** Manages the dashboard only. It gives **no** MCP access. An administrator who wants to use a server needs an explicit grant (the dashboard offers **Grant to myself**, and the grant is audited as a self-grant).
 
 The request path: a client calls `/mcp/<slug>` with its token. The gateway checks the token, the server, the caps and the grants, lists or calls only permitted tools, writes every tool call to the audit log, and talks to the upstream system with the server's stored credential.
@@ -123,7 +123,7 @@ New servers start with all tools switched on and no risk cap. Review **Tools** (
 
 ## Server pages
 
-Click a server in **Servers**. The list shows health, state, enabled tools and your own access. The server page has five tabs.
+Click a server in **Servers**. The list shows health, state, enabled tools and your own access as the number of tools per risk level (for example "19 read · 0 write · 1 destructive"). The server page has five tabs.
 
 ### Overview
 
@@ -135,10 +135,10 @@ The endpoint (with a copy button), connector, upstream URL, certificate mode, st
 
 ### Tools
 
-- **Risk cap.** The highest risk level that can run on this server, whatever the grants say: **Read only**, **Up to write**, or **No cap (up to destructive)**. Tools above the cap are marked "Blocked by the risk cap".
-- **Tool switches.** Every tool has a switch. A tool that is switched off is hidden from everyone and cannot be called, whatever the grants say.
-- **Disable all destructive** switches off every destructive tool in one step (**Enable all destructive** brings them back).
-- **Check token permissions** runs the connection test and marks each tool as allowed, partly allowed or not allowed for the Proxmox token. It changes nothing.
+- **Risk cap.** The highest risk level that can run on this server, whatever the grants say: **Read only**, **Up to write**, or **No cap (up to destructive)**. Tools above the cap are marked "Blocked by the risk cap". Lowering the cap takes effect at once and needs no confirmation; raising it re-activates every grant above the old cap and needs a fresh confirmation.
+- **Tool switches.** Every tool has a switch. A tool that is switched off is hidden from everyone and cannot be called, whatever the grants say. Switching a write or destructive tool back on needs a fresh confirmation; read tools and switching off do not.
+- **Disable all destructive** switches off every destructive tool in one step (**Enable all destructive** brings them back, after a fresh confirmation).
+- **Check token permissions** runs the connection test and marks each tool as allowed, partly allowed (some objects or some arguments only, with the missing privilege) or not allowed for the Proxmox token. It changes nothing.
 
 Tools that a new gateway version adds are switched on by default. After an upgrade, look at this tab and at the grants that cover whole servers or risk levels.
 
@@ -165,7 +165,7 @@ A summary of the last 24 hours (**Allowed**, **Denied**, **Errors**), the latest
 - **Connection.** Change the base URL. Because the stored credentials are only trusted for the old address, you must enter the API token ID and secret again. Needs a fresh confirmation.
 - **Credentials.** **Rotate credentials…** replaces the API token. The gateway tests the new secret first. If the test fails, the current secret stays in use. Needs a fresh confirmation. The page shows when the secret was last rotated. Create the new token in Proxmox first and delete the old one afterwards.
 - **TLS verification.** Change the certificate mode, the CA or the pinned fingerprint. Changes apply to the next request. Any change needs a fresh confirmation, because these settings decide which server receives the API token. After a failed TLS check the page offers the fingerprint the server presented (**Use this fingerprint**).
-- **Availability.** **Disable server** is the emergency stop. From the next request the endpoint answers `404` to everyone, including holders of valid grants. Nothing is deleted: grants and tokens stay, and **Enable server** brings it back. Disabled servers also disappear from users' **My servers**.
+- **Availability.** **Disable server** is the emergency stop. From the next request the endpoint answers `404` to everyone, including holders of valid grants. Nothing is deleted: grants and tokens stay, and **Enable server** brings it back (after a fresh confirmation, because every grant works again at once). Disabled servers also disappear from users' **My servers**.
 - **Delete server.** Wipes the stored credentials and stops the endpoint for good. The slug stays reserved forever, so no client can end up on a different system under the same address. The audit history is kept. You must type the slug and confirm your identity.
 
 ## Users
@@ -300,7 +300,7 @@ The denial reasons in the audit log: **Token not valid**, **Server unavailable**
 
 ## Re-authentication
 
-Some actions need a fresh **password and authenticator code** ("Confirm it's you"). A confirmation counts for five minutes for every action that needs one. You can use a recovery code instead of the authenticator code.
+Some actions need a fresh **password and authenticator code** ("Confirm it's you"). A confirmation counts for five minutes for every action that needs one. You can use a recovery code instead of the authenticator code. Five wrong confirmations in a row sign you out.
 
 The reason: these actions widen access, change which server receives a credential, or cannot be undone. Raising the risk cap, switching a tool back on or enabling a server immediately re-activates every existing grant that the cap, the switch or the stop had blocked. A stolen session cookie alone must not be enough to do them.
 
@@ -327,7 +327,7 @@ No confirmation is needed to take access away or to stop things: removing a gran
 - Outcomes: **OK**, **Tool error** (the upstream answered, and the answer concerns this call: invalid arguments, not found, not permitted for this object, conflict), **Upstream error** (the server could not be reached, refused the stored credential, failed the TLS check, or answered with an unexpected error), **Timed out**, **Not executed** (denied, rate limited), **Cancelled**. **Upstream status** is the HTTP status the upstream answered with, when there was an answer.
 - A flood of invalid tokens from one address is rate limited and not recorded, so it cannot fill the log.
 
-**Admin events.** Every change made in the dashboard: who (actor), what (action), the target, and the change (before and after, never secrets). Examples: `instance.create`, `instance.set_tls`, `grant.create`, `grant.self_granted`, `user.set_role`, `user.reset_totp`, `token.revoke`, `settings.update`, `audit.export`. Sign-ins and failed sign-ins are not part of the log. The event is written in the same transaction as the change: if the event cannot be written, the change does not happen.
+**Admin events.** Every change made in the dashboard: who (actor), what (action), the target, and the change (before and after, never secrets). Examples: `instance.create`, `instance.set_tls`, `grant.create`, `grant.self_granted`, `user.set_role`, `user.reset_totp`, `user.admin_recovery` (the `admin-recover` command; actor `operator (admin-recover)`), `token.create`, `token.rotate`, `token.revoke` (all three with the token's name as the target and its id in the details), `user.sessions_revoke_all` (signed-in sessions and unfinished sign-ins counted separately), `settings.update`, `audit.export`. Sign-ins and failed sign-ins are not part of the log. The event is written in the same transaction as the change: if the event cannot be written, the change does not happen.
 
 **Filters.** Tool calls: **User** (exact name), **Server**, **Tool** (exact name), **Risk**, **Decision** (allow or deny), **Outcome**, **Time range** (last hour, 24 hours, 7 days, 30 days, or custom **From** and **To**). Admin events: **Actor**, **Action** (exact), **Time range**. Filters are in the URL, so you can bookmark or share a filtered view.
 
@@ -442,7 +442,13 @@ Personal access tokens of the account stay valid: they are credentials of MCP cl
 
 Fix the variable (in Docker it is `/run/secrets/master_key`, set in the compose file) and restart.
 
-If you ever see **"A NEW MASTER KEY WAS GENERATED AT …"** in the log of a production system, stop. Outside the container's entrypoint checks, the application creates a key when the file is missing. A new key cannot decrypt anything stored with the old one: the upstream credentials of every server and every authenticator would be unreadable (users would have to enroll again, and every server needs its credentials re-entered). Restore the original key file and restart.
+The start is also refused, and nothing is changed, when the key does not fit the database:
+
+- `Start-up refused: the master key file … (MASTER_KEY_FILE) does not exist, but the database holds secrets and TOTP seeds encrypted with key k1-….` The key file is missing or `MASTER_KEY_FILE` points to the wrong place. Restore the file with the named key id from your backup.
+- `Start-up refused: MASTER_KEY_FILE (…) holds key k1-…, but the stored secrets were encrypted with key k1-….` The file holds a different key (for example after restoring a database next to a new key). Put the original key in place.
+- `Start-up refused: the master key file … does not exist. The database holds no encrypted data yet, so this is a fresh install: create the key first …` Only in the container, which never generates a key: create it as described in [Deployment](deployment.md#master-key).
+
+Outside the container (`pnpm dev`, `pnpm start`) a missing key file is generated, with the warning **"A NEW MASTER KEY WAS GENERATED AT …"**, but only while the database holds no encrypted data at all (no server credential, no authenticator). Back that file up: it encrypts every server credential and every authenticator seed.
 
 ### First-run and sign-in messages
 
@@ -451,7 +457,8 @@ If you ever see **"A NEW MASTER KEY WAS GENERATED AT …"** in the log of a prod
 | "The setup code has expired or was used up. Restart the server to get a new one from its log." | The code is valid for 30 minutes and five wrong attempts.                                  |
 | "This setup code is not correct."                                                              | Typo. Copy the code exactly as printed in the log.                                         |
 | "Username, password or code is not correct."                                                   | Shown for every failed sign-in so it does not reveal which part was wrong.                 |
-| "Too many attempts. Try again in N seconds."                                                   | A short throttle (1 to 8 seconds per account) or the per-address limit.                    |
+| "Too many attempts. Try again in N seconds." (or minutes)                                      | Too many failed attempts from your address. Wait as long as it says. |
+| "Username, password or code is not correct." right after a mistake, with the right password     | After every failed attempt the account waits a moment (1 second, doubling up to 8) before it accepts the next one, and an attempt in that time fails the same way. Wait a few seconds. Five wrong codes in a row end the sign-in; start again with the password. |
 | "This invitation link is not valid any more. Ask an administrator for a new one."              | The link expired (24 hours), was used, or was replaced by a newer one.                     |
 | "Confirm your password and authentication code to continue."                                   | The action needs a fresh confirmation (see [Re-authentication](#re-authentication)).       |
 | 421 "Misdirected Request" on the dashboard                                                     | `Host` is not the public host. Fix the proxy and `PUBLIC_BASE_URL`.                        |

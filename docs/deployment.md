@@ -66,11 +66,11 @@ The result must be the normal answer (`303` to `/login` when you are not signed 
 - Restricted by source IP (VPN, office range) at the proxy: `/` and every other path, including Server Actions, which are POSTs to dashboard paths.
 - Not exposed at all: `/api/health/*` (for your orchestrator and monitoring, reachable on the loopback port).
 
-If the dashboard has to be public, you still get defence in depth from `ADMIN_ALLOWED_CIDRS` (see below), but restricting it at the proxy is simpler to audit.
+If the dashboard has to be public, you still get defence in depth from `ADMIN_ALLOWED_CIDRS` (see below), but restricting it at the proxy is simpler to audit. Either way the restriction includes `/login` and `/invite/…`: users outside the allowed networks need a VPN (or another allowed path) to sign in, accept their invitation and manage their tokens.
 
 The application also enforces, regardless of the proxy:
 
-- Dashboard: `Host` must be the public host (`421`), non-`GET` requests need an `Origin` header equal to the public origin (`403`), and `ADMIN_ALLOWED_CIDRS` is checked against the client address when set.
+- Dashboard: `Host` must be the public host (`421`), non-`GET` requests need an `Origin` header equal to the public origin (`403`), and `ADMIN_ALLOWED_CIDRS` is checked against the client address when set, for every dashboard path including the sign-in, setup and invitation pages.
 - `/mcp/*`: `Host` must be the public host (`403`), an `Origin` header (only sent by browsers) must be listed in `MCP_ALLOWED_ORIGINS`, and the bearer token is checked before anything else.
 
 ## Environment variables
@@ -84,7 +84,7 @@ The application reads its configuration once at start-up and refuses to start wi
 | `MASTER_KEY_FILE` | yes | – | Absolute path to a file with exactly 32 bytes; encrypts upstream secrets with AES-256-GCM. Relative paths are refused (the server changes its working directory at start). See [Master key](#master-key). |
 | `TRUSTED_PROXY_HOPS` | no | `1` | Number of trusted reverse proxies in front of the app (0 to 10). `0` means "no trustworthy client address": rate limits share one bucket and `ADMIN_ALLOWED_CIDRS` denies everything. |
 | `MCP_ALLOWED_ORIGINS` | no | empty | Comma-separated browser origins allowed to call `/mcp/*` (e.g. `https://app.example.com`). Empty means no browser origin is allowed; non-browser clients send no `Origin` and are unaffected. No wildcards. |
-| `ADMIN_ALLOWED_CIDRS` | no | unset | Comma-separated IPv4/IPv6 addresses or CIDR ranges (`10.0.0.0/8,2001:db8::/32`) allowed to reach the dashboard. Unset means no restriction. |
+| `ADMIN_ALLOWED_CIDRS` | no | unset | Comma-separated IPv4/IPv6 addresses or CIDR ranges (`10.0.0.0/8,2001:db8::/32`) allowed to reach the dashboard. Unset means no restriction. It covers **every** dashboard path, including `/login`, `/setup` and `/invite/…`: people outside these ranges cannot sign in, accept an invitation or use an `admin-recover` link (they get `403`), while their existing tokens keep working on `/mcp/*`, which the list does not cover. |
 
 Container-only settings (set by the image; change only if you know why):
 
@@ -94,6 +94,7 @@ Container-only settings (set by the image; change only if you know why):
 | `PORT` | `3000` | Listening port inside the container. |
 | `HOSTNAME` | `0.0.0.0` | Listening address inside the container (forced by the entrypoint). |
 | `MIGRATIONS_FOLDER` | `/app/migrations` | Where the entrypoint finds the SQL migrations. |
+| `ZORMA_MASTER_KEY_GENERATE` | `0` | The container never generates a master key; a missing `MASTER_KEY_FILE` stops the start. |
 | `ZORMA_VERSION`, `ZORMA_COMMIT` | build arguments, empty by default | Shown under Settings → Deployment. Set them when building (`--build-arg`, or the variables of the same name for `compose.prod.yaml`). |
 
 ## Running with Docker Compose
@@ -120,7 +121,7 @@ Requirements: Docker with Compose v2, a reverse proxy as described above.
 
    The first start initialises MySQL (about 20 seconds) before the app starts; later starts take a few seconds. While no administrator exists, the app prints a one-time setup code to its log: `docker compose -f compose.prod.yaml logs app`, then open `https://<public-host>/setup`. The code is valid for 30 minutes; restart the app for a new one.
 
-On every start the entrypoint validates the configuration, applies pending database migrations (serialised by a database lock, safe to repeat) and starts the server. The app container runs as a non-root user with a read-only root file system and no capabilities.
+On every start the entrypoint validates the configuration, applies pending database migrations (serialised by a database lock, safe to repeat), checks the master key against the stored data (see [Master key](#master-key)) and starts the server. The app container runs as a non-root user with a read-only root file system and no capabilities.
 
 Check it from the host, then through your proxy:
 
@@ -159,9 +160,9 @@ Put the right key in place and start again. Outside the container (`pnpm dev`, `
 Rules:
 
 - **Back the key up separately from the database dump** (different system, different access rights, for example a password manager or an offline medium). A backup that contains both defeats the encryption; a backup that contains neither the key nor a copy of it elsewhere is useless for the secrets.
-- **Losing the key loses the secrets.** Without it the stored upstream credentials cannot be decrypted; every instance would have to be re-entered with new tokens. Everything else (users, grants, audit log) is unaffected.
+- **Losing the key loses the secrets and every authenticator.** Without it the stored upstream credentials and the TOTP seeds of all accounts cannot be decrypted: every server needs its credential entered again, and nobody can sign in with their authenticator. Every account needs a two-factor reset; with no administrator able to sign in, start with `admin-recover` (see [Recovering the only administrator](#recovering-the-only-administrator)), and you also need a new key file, which the application only generates on an empty database: restore it from your backup instead. Users, grants, tokens and the audit log are unaffected.
 - Never commit it, put it in an image, an environment variable, a ticket or a chat. The repository ignores `*.key`.
-- v1 has no key-rotation procedure. Replacing the key makes the stored secrets unreadable.
+- v1 has no key-rotation procedure. Replacing the key makes the stored secrets unreadable, which is why the application refuses to start with a different key.
 
 ## Backup
 
@@ -211,7 +212,7 @@ Into an empty database, for example on a new host:
    docker compose -f compose.prod.yaml up -d app
    ```
 
-5. Verify: `ps` shows both services healthy, `/api/health/ready` answers `200`, you can sign in (this decrypts your TOTP secret), and an instance's connection test succeeds (this decrypts its upstream secret). If the app keeps restarting with "Start-up refused: MASTER_KEY_FILE does not contain the key …", the key does not belong to this dump.
+5. Verify: `ps` shows both services healthy, `/api/health/ready` answers `200`, you can sign in (this decrypts your TOTP secret), and an instance's connection test succeeds (this decrypts its upstream secret). If the app keeps restarting with "Start-up refused: MASTER_KEY_FILE (…) holds key k1-…, but the stored secrets were encrypted with key k1-…", the key does not belong to this dump; "… does not exist, but the database holds secrets …" means the key file is not where `MASTER_KEY_FILE` points. Both messages name the key id the dump needs.
 
 Test this procedure on a spare machine before you need it.
 
