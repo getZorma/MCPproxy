@@ -162,3 +162,11 @@ compose.release.yaml      the stack setup.sh installs (embedded into the release
 - **No master key rotation.** Replacing the key makes stored secrets and authenticators unreadable, so the app refuses to start with a key that does not fit the data.
 - **MySQL 8.4 only.** No MariaDB, no other database.
 - **Recovering the only administrator needs the host.** There is no self-service recovery in the dashboard; the operator runs `admin-recover <username>` on the host and hands over a one-time link. Keep a second administrator. See the [administrator guide](docs/admin-guide.md#lost-password-or-authenticator-of-the-only-administrator).
+
+## License
+
+Copyright © 2026 Zorma
+
+This program is free software: you can redistribute it and/or modify it under the terms of the [GNU Affero General Public License, version 3](LICENSE), as published by the Free Software Foundation. It is distributed without any warranty; see the license for details.
+
+If you run a modified version and let others use it over a network, the license requires you to offer those users the source code of your version.
