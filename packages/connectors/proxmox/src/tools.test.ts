@@ -530,6 +530,27 @@ describe('write tools', () => {
     });
   });
 
+  it('pve_guest_clone needs Datastore.AllocateSpace on the storage and SDN.Use on the bridge', async () => {
+    const vmPrivs = { 'VM.Audit': 1, 'VM.Clone': 1, 'VM.Allocate': 1 };
+    fake.tokens[FAKE_TOKEN_ID]!.permissions = { '/vms': vmPrivs };
+    expect(await fails('pve_guest_clone', { vmid: 102, name: 'web02' })).toMatchObject({
+      code: 'permission_denied',
+    });
+    fake.tokens[FAKE_TOKEN_ID]!.permissions = {
+      '/vms': vmPrivs,
+      '/storage': { 'Datastore.AllocateSpace': 1 },
+    };
+    expect(await fails('pve_guest_clone', { vmid: 102, name: 'web02' })).toMatchObject({
+      code: 'permission_denied',
+    });
+    fake.tokens[FAKE_TOKEN_ID]!.permissions = {
+      '/vms': vmPrivs,
+      '/storage': { 'Datastore.AllocateSpace': 1 },
+      '/sdn/zones/localnetwork/vmbr0': { 'SDN.Use': 0 },
+    };
+    expect(await ok('pve_guest_clone', { vmid: 102, name: 'web02' })).toMatchObject({ ok: true });
+  });
+
   it('pve_guest_migrate with dry_run and real move', async () => {
     const dry = await ok('pve_guest_migrate', { vmid: 100, target: 'pve2', dry_run: true });
     expect(dry).toMatchObject({ dry_run: true, target_allowed: true, running: true });

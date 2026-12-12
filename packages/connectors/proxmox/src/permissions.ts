@@ -2,25 +2,33 @@ import type { ProbeCapability, ProbeWarning } from '@zorma/connector-sdk';
 
 /**
  * Maps the token's effective privileges (from `GET /access/permissions`) to the tool catalogue.
- * Privileges and paths follow the PVE API schema of each endpoint a tool calls; guest tools also
- * need VM.Audit because the guest is looked up through `/cluster/resources`, which only lists
- * guests the token can audit.
+ * Privileges and paths follow the PVE API schema of each endpoint a tool calls (the pinned copy in
+ * `src/fixtures/pve-api-schema.json`, including the checks its descriptions name, e.g. clone:
+ * "'Datastore.AllocateSpace' on any used storage and 'SDN.Use' on any used bridge/vnet"); guest
+ * tools also need VM.Audit because the guest is looked up through `/cluster/resources`, which only
+ * lists guests the token can audit.
  */
 
 /** `path → privilege → propagate (0/1)`. */
 export type PermissionMap = Record<string, Record<string, number | boolean>>;
 
 /** Where a privilege must be held. `root` = `/`; the others accept the subtree. */
-export type Scope = 'root' | 'vms' | 'nodes' | 'storage' | 'none';
+export type Scope = 'root' | 'vms' | 'nodes' | 'storage' | 'sdn' | 'none';
 
 export interface Need {
   scope: Scope;
   /** Any of these privileges satisfies the need. */
   anyOf: string[];
+  /**
+   * Set when only some uses of the tool need it (named here, e.g. the arguments): lacking it
+   * makes the tool `partial`, not `denied`.
+   */
+  onlyFor?: string;
 }
 
 const AUDIT: Need = { scope: 'vms', anyOf: ['VM.Audit'] };
 const vm = (...anyOf: string[]): Need => ({ scope: 'vms', anyOf });
+const ALLOCATE_SPACE: Need = { scope: 'storage', anyOf: ['Datastore.AllocateSpace'] };
 
 /** All needs must be met. An empty list means "any valid token". */
 export function toolRequirements(pveMajor: number | undefined): Record<string, Need[]> {
@@ -28,6 +36,11 @@ export function toolRequirements(pveMajor: number | undefined): Record<string, N
     pveMajor !== undefined && pveMajor < 9
       ? vm('VM.Monitor')
       : vm('VM.GuestAgent.Audit', 'VM.GuestAgent.Unrestricted');
+  // Since PVE 8, every bridge (and vnet) a guest is attached to is checked for SDN.Use on
+  // /sdn/zones/<zone>/<bridge> (local bridges: zone `localnetwork`), so a clone of a guest with a
+  // network device needs it on the bridges the source uses.
+  const bridge: Need[] =
+    pveMajor !== undefined && pveMajor < 8 ? [] : [{ scope: 'sdn', anyOf: ['SDN.Use'] }];
   return {
     pve_cluster_status: [{ scope: 'root', anyOf: ['Sys.Audit'] }],
     pve_node_list: [],
@@ -54,14 +67,19 @@ export function toolRequirements(pveMajor: number | undefined): Record<string, N
     pve_guest_shutdown: [AUDIT, vm('VM.PowerMgmt')],
     pve_guest_reboot: [AUDIT, vm('VM.PowerMgmt')],
     pve_snapshot_create: [AUDIT, vm('VM.Snapshot')],
-    pve_backup_create: [
-      AUDIT,
-      vm('VM.Backup'),
-      { scope: 'storage', anyOf: ['Datastore.AllocateSpace'] },
-    ],
-    pve_guest_clone: [AUDIT, vm('VM.Clone'), vm('VM.Allocate')],
+    pve_backup_create: [AUDIT, vm('VM.Backup'), ALLOCATE_SPACE],
+    // VM.Allocate on the new id (/vms/<newid>) or on the target pool; disks are allocated on the
+    // source's or the chosen target storage.
+    pve_guest_clone: [AUDIT, vm('VM.Clone'), vm('VM.Allocate'), ALLOCATE_SPACE, ...bridge],
     pve_guest_migrate: [AUDIT, vm('VM.Migrate')],
-    pve_guest_config_update: [AUDIT, vm('VM.Config.CPU', 'VM.Config.Memory', 'VM.Config.Options')],
+    // The endpoint accepts any VM.Config.* privilege; each changed setting then needs its own.
+    pve_guest_config_update: [
+      AUDIT,
+      vm('VM.Config.CPU', 'VM.Config.Memory', 'VM.Config.Options'),
+      { ...vm('VM.Config.CPU'), onlyFor: 'cores, cpulimit' },
+      { ...vm('VM.Config.Memory'), onlyFor: 'memory, balloon' },
+      { ...vm('VM.Config.Options'), onlyFor: 'name, description, tags, onboot' },
+    ],
     pve_guest_stop: [AUDIT, vm('VM.PowerMgmt')],
     pve_snapshot_rollback: [AUDIT, vm('VM.Snapshot', 'VM.Snapshot.Rollback')],
     pve_snapshot_delete: [AUDIT, vm('VM.Snapshot')],
@@ -72,18 +90,21 @@ export function toolRequirements(pveMajor: number | undefined): Record<string, N
 const has = (privs: Record<string, unknown> | undefined, anyOf: string[]) =>
   privs !== undefined && anyOf.some((p) => privs[p] !== undefined && privs[p] !== false);
 
-const SUBTREE: Record<Exclude<Scope, 'root' | 'none'>, { base: string; partial: RegExp }> = {
-  vms: { base: '/vms', partial: /^\/(vms|pool)\// },
-  nodes: { base: '/nodes', partial: /^\/nodes\// },
-  storage: { base: '/storage', partial: /^\/(storage|pool)\// },
+/** `bases`: paths that cover the whole scope; `partial`: paths that cover some objects in it. */
+const SUBTREE: Record<Exclude<Scope, 'root' | 'none'>, { bases: string[]; partial: RegExp }> = {
+  vms: { bases: ['/vms'], partial: /^\/(vms|pool)\// },
+  nodes: { bases: ['/nodes'], partial: /^\/nodes\// },
+  storage: { bases: ['/storage'], partial: /^\/(storage|pool)\// },
+  // Bridges and vnets live at /sdn/zones/<zone>/<bridge>; /sdn/zones covers every zone.
+  sdn: { bases: ['/sdn', '/sdn/zones'], partial: /^\/sdn\/zones\// },
 };
 
 /** `allowed` everywhere in the scope, `partial` on some objects only, or `denied`. */
 export function evaluateNeed(perms: PermissionMap, need: Need): 'allowed' | 'partial' | 'denied' {
   if (need.scope === 'none') return 'allowed';
   if (need.scope === 'root') return has(perms['/'], need.anyOf) ? 'allowed' : 'denied';
-  const { base, partial } = SUBTREE[need.scope];
-  if (has(perms[base], need.anyOf)) return 'allowed';
+  const { bases, partial } = SUBTREE[need.scope];
+  if (bases.some((base) => has(perms[base], need.anyOf))) return 'allowed';
   for (const [path, privs] of Object.entries(perms)) {
     if (partial.test(path) && has(privs, need.anyOf)) return 'partial';
   }
@@ -95,6 +116,7 @@ const SCOPE_PATH: Record<Scope, string> = {
   vms: '/vms',
   nodes: '/nodes',
   storage: '/storage',
+  sdn: '/sdn',
   none: '',
 };
 
@@ -110,9 +132,13 @@ export function capabilityMatrix(
     let status: ProbeCapability['status'] = 'allowed';
     for (const need of needs) {
       const r = evaluateNeed(perms, need);
-      if (r === 'denied') {
+      const what = `${need.anyOf.join(' or ')} on ${SCOPE_PATH[need.scope]}`;
+      if (r === 'denied' && !need.onlyFor) {
         status = 'denied';
-        missing.push(`${need.anyOf.join(' or ')} on ${SCOPE_PATH[need.scope]}`);
+        missing.push(what);
+      } else if (r === 'denied') {
+        if (status === 'allowed') status = 'partial';
+        missing.push(`${what} (for ${need.onlyFor})`);
       } else if (r === 'partial' && status === 'allowed') {
         status = 'partial';
       }

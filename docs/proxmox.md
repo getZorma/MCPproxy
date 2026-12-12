@@ -73,15 +73,24 @@ pveum acl modify / --tokens 'mcp-gateway@pve!gateway' --roles GatewayAudit,Gatew
 | `VM.Snapshot`                                                   | `pve_snapshot_create` (and `pve_snapshot_rollback`, `pve_snapshot_delete`)                                                                                                          |
 | `VM.Backup` and `Datastore.AllocateSpace` on the backup storage | `pve_backup_create`                                                                                                                                                                 |
 | `VM.Migrate`                                                    | `pve_guest_migrate`, `pve_guest_migrate_check`                                                                                                                                      |
-| `VM.Config.CPU`, `VM.Config.Memory`, `VM.Config.Options`        | `pve_guest_config_update` (each changed setting needs its own privilege: cores need CPU, memory and balloon need Memory, name, description, tags, onboot and cpulimit need Options) |
+| `VM.Config.CPU`, `VM.Config.Memory`, `VM.Config.Options`        | `pve_guest_config_update` (each changed setting needs its own privilege: cores and cpulimit need CPU, memory and balloon need Memory, name, description, tags and onboot need Options; with only some of them the connection test shows the tool as partly allowed) |
 
-Two more tools need `VM.Allocate`: `pve_guest_clone` and `pve_guest_delete`. Add it only if you want them:
+Two more tools need `VM.Allocate`: `pve_guest_delete`, and `pve_guest_clone`, which also needs `VM.Clone`. Add them only if you want these tools:
 
 ```sh
-pveum role modify GatewayOps --privs "VM.PowerMgmt,VM.Snapshot,VM.Backup,Datastore.AllocateSpace,VM.Migrate,VM.Config.CPU,VM.Config.Memory,VM.Config.Options,VM.Allocate"
+pveum role modify GatewayOps --privs "VM.PowerMgmt,VM.Snapshot,VM.Backup,Datastore.AllocateSpace,VM.Migrate,VM.Config.CPU,VM.Config.Memory,VM.Config.Options,VM.Allocate,VM.Clone"
 ```
 
-`pveum role modify` without `--append` replaces the privilege list, so repeat all privileges. Proxmox documents two further requirements for cloning: `Datastore.AllocateSpace` on every storage used (already in the role above) and `SDN.Use` on the bridge or vnet of the new guest. The connector's capability check does not look for `SDN.Use`; if a clone fails with a permission error, grant `SDN.Use` on the bridge or vnet the guest uses (see the Proxmox permission documentation).
+`pveum role modify` without `--append` replaces the privilege list, so repeat all privileges.
+
+Cloning has two further requirements that the Proxmox API documents for the clone endpoint: `Datastore.AllocateSpace` on every storage the clone uses (the source's disks, or the chosen target storage; already in the role above) and, on Proxmox VE 8 and 9, `SDN.Use` on every bridge or vnet the guest is attached to (`/sdn/zones/<zone>/<bridge>`; plain Linux bridges are in the zone `localnetwork`). The built-in role `PVESDNUser` holds `SDN.Use`:
+
+```sh
+pveum acl modify /sdn/zones --users mcp-gateway@pve --roles PVESDNUser
+pveum acl modify /sdn/zones --tokens 'mcp-gateway@pve!gateway' --roles PVESDNUser
+```
+
+Grant it on `/sdn/zones/localnetwork/vmbr0` instead to allow only that bridge; the connection test then shows `pve_guest_clone` as partly allowed. Without `SDN.Use` (or without `Datastore.AllocateSpace`) the test shows it as not allowed and names the missing privilege.
 
 **Proxmox privileges cannot separate "write" from "destructive".** `pve_guest_stop` needs the same `VM.PowerMgmt` as `pve_guest_start`. `pve_snapshot_rollback` and `pve_snapshot_delete` need the same `VM.Snapshot` as `pve_snapshot_create`. `pve_guest_delete` needs the same `VM.Allocate` as `pve_guest_clone`. Once the token holds these privileges, the gateway is the only thing standing between a caller and the destructive tools. Use the server's **risk cap** ("Up to write") and grants to keep destructive tools off unless you need them. See [Security](security.md).
 
@@ -193,15 +202,15 @@ The tables show what the connector's capability check expects, as in the connect
 | `pve_guest_reboot`        | VM.Audit (/vms) + VM.PowerMgmt (/vms)                                           |
 | `pve_snapshot_create`     | VM.Audit (/vms) + VM.Snapshot (/vms)                                            |
 | `pve_backup_create`       | VM.Audit (/vms) + VM.Backup (/vms) + Datastore.AllocateSpace (/storage)         |
-| `pve_guest_clone`         | VM.Audit (/vms) + VM.Clone (/vms) + VM.Allocate (/vms)                          |
+| `pve_guest_clone`         | VM.Audit (/vms) + VM.Clone (/vms) + VM.Allocate (/vms) + Datastore.AllocateSpace (/storage) + SDN.Use (/sdn/zones) |
 | `pve_guest_migrate`       | VM.Audit (/vms) + VM.Migrate (/vms)                                             |
-| `pve_guest_config_update` | VM.Audit (/vms) + VM.Config.CPU or VM.Config.Memory or VM.Config.Options (/vms) |
+| `pve_guest_config_update` | VM.Audit (/vms) + VM.Config.CPU or VM.Config.Memory or VM.Config.Options (/vms); all three for every setting (partly allowed otherwise) |
 | `pve_guest_stop`          | VM.Audit (/vms) + VM.PowerMgmt (/vms)                                           |
 | `pve_snapshot_rollback`   | VM.Audit (/vms) + VM.Snapshot or VM.Snapshot.Rollback (/vms)                    |
 | `pve_snapshot_delete`     | VM.Audit (/vms) + VM.Snapshot (/vms)                                            |
 | `pve_guest_delete`        | VM.Audit (/vms) + VM.Allocate (/vms)                                            |
 
-On PVE 8, `pve_guest_agent_info` needs `VM.Monitor` instead of the two `VM.GuestAgent.*` privileges.
+On PVE 8, `pve_guest_agent_info` needs `VM.Monitor` instead of the two `VM.GuestAgent.*` privileges. Before PVE 8, `pve_guest_clone` does not need `SDN.Use`.
 
 ## Long-running tasks
 
@@ -252,5 +261,5 @@ The connector can only call the endpoints it declares; there is no generic API p
 - A tool result is shortened to about 25,000 characters. Long lists are paged with `limit` and `cursor`; use filters.
 - A response from Proxmox larger than 8 MiB is refused with `response_too_large`.
 - Guest tools find the guest through `/cluster/resources`. A token without `VM.Audit` on the guest gets "Guest N was not found (or the API token lacks VM.Audit on /vms/N)".
-- The connection test cannot check `SDN.Use` and similar privileges that Proxmox checks inside an operation.
+- The connection test checks the privileges a tool needs in general, not those that depend on the object or arguments of one call (for example `SDN.Use` on exactly the bridges of the guest being cloned, or `Datastore.AllocateSpace` on a migration's target storage). A tool shown as allowed can still be refused by Proxmox for a particular guest; the tool then returns a permission error that names the check.
 - Proxmox privileges cannot separate write from destructive (see above).
