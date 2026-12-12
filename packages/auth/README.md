@@ -7,16 +7,16 @@ already a transaction. Every time-dependent function accepts a `now` clock for t
 
 | Area | Main exports |
 | --- | --- |
-| Bearer tokens | `parseBearer`, `parseToken`, `createToken`, `listTokens`, `revokeToken`, `revokeAllTokensForUser`, `rotateToken`, `resolveTokenExpiry`, `DEFAULT_TOKEN_EXPIRY_SETTINGS` |
+| Bearer tokens | `parseBearer`, `parseToken`, `createToken`, `listTokens`, `revokeToken`, `revokeAllTokensForUser`, `rotateToken`, `tokenNeedsReauth`, `resolveTokenExpiry`, `DEFAULT_TOKEN_EXPIRY_SETTINGS` |
 | Authentication | `createDbAuthenticator` (implements `Authenticator`), `flushTokenUsage`, `getTokenUsageTracker` |
 | Authorization | `resolvePolicy`, `resolveInstanceAccess`, `createToolPolicy`, `createDbPolicyEngine` (implements `PolicyEngine`), `explainAccess` |
 | Secrets | `createSecretBox` (implements `SecretBox`), `loadMasterKey`, `getSecretBox` |
-| Passwords | `hashPassword`, `verifyPassword`, `checkPasswordPolicy`, `passwordNeedsRehash` |
+| Passwords | `hashPassword`, `verifyPassword`, `checkPasswordPolicy`, `passwordNeedsRehash`, `argon2Slots` (`Semaphore`, `ARGON2_MAX_CONCURRENCY`) |
 | TOTP | `beginTotpEnrollment`, `confirmTotpEnrollment`, `verifyTotpCode`, `consumeRecoveryCode`, `regenerateRecoveryCodes`, `resetTotp` |
-| Sessions | `createSession`, `validateSession`, `touchSession`, `rotateSession`, `revokeSession`, `revokeAllSessionsForUser`, `markSessionReauthenticated`, `isReauthFresh`, `verifyCsrfToken`, `purgeExpiredSessions` |
-| Login | `createLoginService` (`beginLogin`, `completeLogin`, `startTotpEnrollment`, `completeTotpEnrollment`, `reauthenticate`), `logout` |
+| Sessions | `createSession`, `validateSession`, `touchSession`, `rotateSession`, `revokeSession`, `revokeAllSessionsForUser`, `markSessionReauthenticated`, `isReauthFresh`, `verifyCsrfToken`, `purgeExpiredSessions`, `takeSessionAuthAttempt`, `endSessionIfAttemptsExhausted` |
+| Login | `createLoginService` (`beginLogin`, `completeLogin`, `startTotpEnrollment`, `completeTotpEnrollment`, `checkPassword`, `reauthenticate`), `logout` |
 | Bootstrap | `isSetupRequired`, `issueSetupCode`, `createFirstAdmin` |
-| Rate limiting | `createDbRateLimiter`, `createAuthFailureLimiter` (`takeAuthFailure`, `checkAuthFailures`, `takeSetupCodeAttempt`), `createCallRateLimiter` / `getCallRateLimiter` (`takeCall`), `purgeRateCounters` |
+| Rate limiting | `createDbRateLimiter` (`hit`, `take`, `peek`, `reset`), `createAuthFailureLimiter` (`takeAuthAttempt`, `takeAuthFailure`, `takeSetupCodeAttempt`), `createCallRateLimiter` / `getCallRateLimiter` (`takeCall`), `purgeRateCounters` |
 
 ## Decisions
 
@@ -61,7 +61,24 @@ already a transaction. Every time-dependent function accepts a `now` clock for t
   per hour (`rate_counters` bucket `login-fail:user:<id>`); above the ceiling every failure gets
   the full 8 s throttle instead of a lock. The counter resets after a completed login. Every
   failure returns the same `{ status: 'failure' }`, and every password step runs exactly one
-  Argon2 verification. Reasoning in `login.ts`.
+  Argon2 verification and, when it fails, the same database statements whether the account
+  exists or not (for unknown, disabled, service and throttled accounts the claim and failure
+  statements run against no row). Reasoning in `login.ts`.
+- **Count before checking.** Every limit is taken atomically before a password, TOTP code,
+  recovery code or setup code is checked, so a parallel burst gets no more checks than the limits
+  allow: the per-IP slot with one `INSERT … ON DUPLICATE KEY UPDATE` that reports its own count
+  (`takeAuthAttempt`, refunded when the credential was right); the account attempt with one
+  conditional `UPDATE users … WHERE id = ? AND failed_logins = <read> AND <outside the throttle>`
+  that already counts it as a failure (only the request that changed the row checks its
+  credential); the session attempt with a conditional `UPDATE sessions SET auth_failures + 1 …
+  WHERE auth_failures < 5`. Five wrong second-factor codes end a pending login, five wrong
+  re-authentications in a row end the session (`SESSION_AUTH_FAILURE_LIMIT`). The setup code is
+  checked under a row lock and counted in the same transaction. The gateway's
+  `takeAuthFailure` counts bearer-token failures after the fact; it only keeps a flood of bad
+  tokens out of the audit log (a 256-bit token secret is not guessable).
+- **Argon2 concurrency.** `hashPassword` and `verifyPassword` run through one process-wide
+  semaphore of `ARGON2_MAX_CONCURRENCY` slots (half of `UV_THREADPOOL_SIZE`, at least one), so a
+  burst of logins queues instead of occupying every libuv threadpool thread.
 - **Per-IP buckets.** `createAuthFailureLimiter` keys its buckets with `rateLimitKey` from
   `@zorma/shared`: IPv4 addresses on their own, IPv6 clients per /64, IPv4-mapped IPv6 as IPv4.
   Requests without a usable client IP share one `unknown` bucket whose ceiling is

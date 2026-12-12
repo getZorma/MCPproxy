@@ -61,15 +61,31 @@ export async function verifySecondFactor(
 }
 
 /**
- * Creates (or replaces) the unconfirmed TOTP secret of the pending login and returns the
- * `otpauth://` URI for the QR code and the base32 secret. Every call replaces the previous
- * secret, so render its result once per page view. May be called from a Server Component.
+ * The TOTP secret of the pending login's enrollment: the `otpauth://` URI for the QR code and the
+ * base32 secret. Creates one when there is none and otherwise shows the unconfirmed one again,
+ * so reloading the page (or arriving from another site) does not invalidate a QR code the user
+ * has already scanned. May be called from a Server Component.
  */
 export async function beginEnrollment(): Promise<TotpEnrollment | null> {
   const current = await getSession();
   if (!current || current.session.mfaAt !== null) return null;
   const services = await getServices();
   return (await services.login()).startTotpEnrollment(current.token);
+}
+
+/**
+ * Replaces the unconfirmed TOTP secret with a new one ("start over"). Only from a Server Action
+ * (a POST, which the Origin check protects), never while rendering. False without a pending
+ * login that is enrolling.
+ */
+export async function restartEnrollment(): Promise<boolean> {
+  const current = await getSession();
+  if (!current || current.session.mfaAt !== null) return false;
+  const services = await getServices();
+  const enrollment = await (
+    await services.login()
+  ).startTotpEnrollment(current.token, { restart: true });
+  return enrollment !== null;
 }
 
 /** Confirms the first code; on success the cookie holds the full session. Show the codes once. */

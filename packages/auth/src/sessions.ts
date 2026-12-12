@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { sessions, users, type Database } from '@zorma/db';
 import type { UserId, UserRole } from '@zorma/shared';
-import { and, eq, lt, ne, or, type SQL } from 'drizzle-orm';
+import { and, eq, lt, ne, or, sql, type SQL } from 'drizzle-orm';
 import { addMs, HOUR, MINUTE, systemClock, type Clock } from './clock.ts';
 import { constantTimeEqual, sha256 } from './crypto.ts';
 
@@ -18,6 +18,13 @@ export const DEFAULT_SESSION_TIMEOUTS: SessionTimeouts = {
 
 /** A re-authentication (password + TOTP) unlocks sensitive actions for this long. */
 export const REAUTH_VALIDITY_MS = 5 * MINUTE;
+
+/**
+ * Wrong credentials entered through one session before it ends: second-factor codes while the
+ * login is pending (then the password step must be repeated), password/code confirmations once
+ * signed in (then the user must sign in again). See {@link takeSessionAuthAttempt}.
+ */
+export const SESSION_AUTH_FAILURE_LIMIT = 5;
 
 /** `last_seen_at` is written at most this often per session. */
 export const SESSION_TOUCH_INTERVAL_MS = MINUTE;
@@ -269,6 +276,42 @@ export async function revokeAllSessionsForUser(
   return result.affectedRows;
 }
 
+/**
+ * Counts one credential attempt through this session **before** it is checked (a single
+ * conditional `UPDATE`, so a parallel burst cannot overshoot). Returns the attempt's number
+ * (1 … {@link SESSION_AUTH_FAILURE_LIMIT}), or `null` when the session is unknown or has used up
+ * its attempts, in which case it is deleted. After a failed check, call
+ * {@link endSessionIfAttemptsExhausted}; a successful one resets the count
+ * ({@link markSessionReauthenticated}, or a new session from {@link rotateSession}).
+ */
+export async function takeSessionAuthAttempt(db: Database, token: string): Promise<number | null> {
+  const key = sessionKey(token);
+  if (!key) return null;
+  const [result] = await db
+    .update(sessions)
+    .set({ authFailures: sql`${sessions.authFailures} + 1` })
+    .where(and(eq(sessions.idSha256, key), lt(sessions.authFailures, SESSION_AUTH_FAILURE_LIMIT)));
+  if (result.affectedRows !== 1) {
+    await db.delete(sessions).where(eq(sessions.idSha256, key));
+    return null;
+  }
+  const [row] = await db
+    .select({ n: sessions.authFailures })
+    .from(sessions)
+    .where(eq(sessions.idSha256, key));
+  return row?.n ?? SESSION_AUTH_FAILURE_LIMIT;
+}
+
+/** Ends the session after a failed check that used its last attempt. */
+export async function endSessionIfAttemptsExhausted(
+  db: Database,
+  token: string,
+  attempt: number,
+): Promise<boolean> {
+  if (attempt < SESSION_AUTH_FAILURE_LIMIT) return false;
+  return revokeSession(db, token);
+}
+
 /** Records that the second factor was verified for this session. */
 export async function markSessionMfa(
   db: Database,
@@ -284,7 +327,7 @@ export async function markSessionMfa(
   return result.affectedRows === 1;
 }
 
-/** Records a successful re-authentication (password + TOTP) for this session. */
+/** Records a successful re-authentication (password + TOTP) for this session; resets its count of wrong attempts. */
 export async function markSessionReauthenticated(
   db: Database,
   token: string,
@@ -295,7 +338,7 @@ export async function markSessionReauthenticated(
   const now = (options.now ?? systemClock)();
   const [result] = await db
     .update(sessions)
-    .set({ reauthAt: now, mfaAt: now })
+    .set({ reauthAt: now, mfaAt: now, authFailures: 0 })
     .where(eq(sessions.idSha256, key));
   return result.affectedRows === 1;
 }

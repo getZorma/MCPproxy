@@ -5,6 +5,7 @@ import {
   grants,
   instances,
   settings as settingsTable,
+  TransactionPoolMisuseError,
   userGroups,
   users,
   type Database,
@@ -142,6 +143,25 @@ describe.skipIf(!hasTestDatabase())('admin events and the caller transaction (My
       if (finished) await pool.end();
       else void pool.end().catch(() => undefined);
     }
+  });
+
+  it('refuses an admin event without `tx` while a transaction is open', async () => {
+    const sink = new DbAuditSink(t.db);
+    const event = {
+      actor,
+      action: 'test.no_tx',
+      targetType: 'test',
+      targetId: null,
+      targetLabel: null,
+      diff: null,
+    };
+    await expect(t.db.transaction(() => sink.recordAdminEvent(event))).rejects.toBeInstanceOf(
+      TransactionPoolMisuseError,
+    );
+    expect(sink.failedWrites).toBe(0);
+    await t.db.transaction((tx) => sink.recordAdminEvent(event, tx));
+    await sink.recordAdminEvent(event);
+    expect(await auditRows('test.no_tx')).toHaveLength(2);
   });
 
   describe('a rolled-back transaction leaves no audit row', () => {

@@ -98,6 +98,39 @@ describe.skipIf(!hasTestDatabase())('TOTP and sessions (MySQL)', () => {
       ).toBe(false);
     });
 
+    it('shows the same unconfirmed secret again and replaces it only on request', async () => {
+      const userId = await createUser(t.db);
+      const label = { issuer: 'Z', accountName: 'again' };
+      const first = await beginTotpEnrollment(t.db, userId, label, deps);
+      if (!first.ok) throw new Error(first.error);
+      // A second page load (or a cross-site navigation) keeps the secret already scanned.
+      expect(await beginTotpEnrollment(t.db, userId, label, deps)).toEqual(first);
+
+      const restarted = await beginTotpEnrollment(t.db, userId, label, deps, { restart: true });
+      if (!restarted.ok) throw new Error(restarted.error);
+      expect(restarted.value.secret).not.toBe(first.value.secret);
+      expect(await beginTotpEnrollment(t.db, userId, label, deps)).toEqual(restarted);
+      expect(
+        await confirmTotpEnrollment(
+          t.db,
+          userId,
+          totpCode(first.value.secret, clock.current()),
+          deps,
+        ),
+      ).toEqual({ ok: false, error: 'invalid_code' });
+      expect(
+        (
+          await confirmTotpEnrollment(
+            t.db,
+            userId,
+            totpCode(restarted.value.secret, clock.current(), 1),
+            deps,
+          )
+        ).ok,
+      ).toBe(true);
+      clock.advance(90 * SECOND);
+    });
+
     it('confirms with a valid code and issues 10 hashed recovery codes', async () => {
       const userId = await createUser(t.db);
       const begun = await beginTotpEnrollment(

@@ -12,7 +12,6 @@ import {
   hashPassword,
   regenerateRecoveryCodes,
   revokeAllSessionsForUser,
-  verifyPassword,
 } from '@zorma/auth';
 import { sessions as sessionsTable, userTotp, users } from '@zorma/db';
 import { and, eq, gt, isNotNull } from 'drizzle-orm';
@@ -69,14 +68,17 @@ export async function updateOwnEmail(
       .for('update');
     if (!row || row.email === email) return;
     await tx.update(users).set({ email }).where(eq(users.id, actor.userId));
-    await audit.recordAdminEvent({
-      actor,
-      action: 'user.update_email',
-      targetType: 'user',
-      targetId: actor.userId,
-      targetLabel: actor.username,
-      diff: { before: { email: row.email }, after: { email } },
-    });
+    await audit.recordAdminEvent(
+      {
+        actor,
+        action: 'user.update_email',
+        targetType: 'user',
+        targetId: actor.userId,
+        targetLabel: actor.username,
+        diff: { before: { email: row.email }, after: { email } },
+      },
+      tx,
+    );
   });
   return { ok: true, email };
 }
@@ -87,8 +89,8 @@ export type ChangePasswordResult =
 
 /**
  * Changes the actor's password after checking the current one. Every other session of the user
- * ends; the one given by `currentToken` stays. Wrong current passwords count towards the
- * per-address failure limit like failed sign-ins.
+ * ends; the one given by `currentToken` stays. Wrong current passwords count like failed
+ * sign-ins: towards the per-address failure limit and the per-account throttle.
  */
 export async function changeOwnPassword(
   actor: UserActor,
@@ -96,27 +98,26 @@ export async function changeOwnPassword(
   input: { currentPassword: string; newPassword: string },
 ): Promise<ChangePasswordResult> {
   const services = await getServices();
-  const { db, audit, rateLimits } = services;
+  const { db, audit } = services;
 
-  const allowed = await rateLimits.authFailures.checkAuthFailures(actor.ip);
-  if (!allowed.allowed) {
-    return { ok: false, field: 'form', message: 'Too many attempts. Try again later.' };
-  }
-
-  const [row] = await db
-    .select({ passwordHash: users.passwordHash })
-    .from(users)
-    .where(eq(users.id, actor.userId));
-  const verified = await verifyPassword(row?.passwordHash, input.currentPassword);
-  if (!verified.ok) {
-    await rateLimits.authFailures.takeAuthFailure(actor.ip);
-    return { ok: false, field: 'currentPassword', message: 'The current password is not correct.' };
-  }
-
+  // The policy first: a typo in the new password must not cost an attempt.
   const policy = checkPasswordPolicy(input.newPassword, { username: actor.username });
   if (!policy.ok) {
     return { ok: false, field: 'newPassword', message: passwordPolicyMessage(policy.error) };
   }
+
+  // Same limits as a sign-in: the per-IP slot and the account throttle are taken before the
+  // check, so a burst (from one address or many) gets at most one check per throttle window.
+  const checked = await (
+    await services.login()
+  ).checkPassword(actor.userId, input.currentPassword, actor.ip);
+  if (checked.status === 'rate_limited') {
+    return { ok: false, field: 'form', message: 'Too many attempts. Try again later.' };
+  }
+  if (checked.status !== 'success') {
+    return { ok: false, field: 'currentPassword', message: 'The current password is not correct.' };
+  }
+
   const passwordHash = await hashPassword(input.newPassword);
 
   const signedOutSessions = await db.transaction(async (tx) => {
@@ -125,14 +126,17 @@ export async function changeOwnPassword(
     const revoked = await revokeAllSessionsForUser(tx as unknown as typeof db, actor.userId, {
       exceptToken: currentToken,
     });
-    await audit.recordAdminEvent({
-      actor,
-      action: 'user.change_password',
-      targetType: 'user',
-      targetId: actor.userId,
-      targetLabel: actor.username,
-      diff: { after: { passwordChanged: true, otherSessionsEnded: revoked } },
-    });
+    await audit.recordAdminEvent(
+      {
+        actor,
+        action: 'user.change_password',
+        targetType: 'user',
+        targetId: actor.userId,
+        targetLabel: actor.username,
+        diff: { after: { passwordChanged: true, otherSessionsEnded: revoked } },
+      },
+      tx,
+    );
     return revoked;
   });
   return { ok: true, signedOutSessions };

@@ -56,7 +56,9 @@ test.describe('MCP over HTTP against the production build', () => {
       }),
     );
     const actor: UserActor = { ...admin, userId, username, role: 'user' };
-    token = value(await services.tokens.create(actor, { name: 'e2e' })).plaintext;
+    token = value(
+      await services.tokens.create(actor, { name: 'e2e', reauthenticated: true }),
+    ).plaintext;
   });
 
   test.afterAll(async () => {

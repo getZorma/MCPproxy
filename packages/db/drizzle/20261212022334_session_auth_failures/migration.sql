@@ -1,0 +1,1 @@
+ALTER TABLE `sessions` ADD `auth_failures` int unsigned DEFAULT 0 NOT NULL;

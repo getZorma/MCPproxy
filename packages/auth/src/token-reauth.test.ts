@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { tokenNeedsReauth } from './token-policy.ts';
+import { tokenNeedsReauth } from './tokens.ts';
 
 describe('tokenNeedsReauth', () => {
   it('asks for tokens that can reach destructive tools', () => {

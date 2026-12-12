@@ -1,6 +1,6 @@
 import { rateCounters, type Database } from '@zorma/db';
 import { getRuntime, rateLimitKey, riskWithin, type ApiTokenId, type Risk } from '@zorma/shared';
-import { and, eq, lt, sql } from 'drizzle-orm';
+import { and, eq, gt, lt, sql } from 'drizzle-orm';
 import { MINUTE, systemClock, type Clock } from './clock.ts';
 
 declare module '@zorma/shared' {
@@ -22,6 +22,12 @@ export interface FixedWindow {
   windowMs: number;
 }
 
+/** A counted attempt that can be handed back, e.g. when it turned out to be a success. */
+export interface TakenAttempt extends RateDecision {
+  /** Removes this attempt's hit from its window again (no-op once the window is over). */
+  refund(): Promise<void>;
+}
+
 /**
  * Fixed-window counters in `rate_counters` (survive restarts). Bucket names are ASCII, at most
  * 191 characters, and should carry a prefix, e.g. `auth-fail:ip:<ip>`.
@@ -29,6 +35,11 @@ export interface FixedWindow {
 export interface DbRateLimiter {
   /** Counts one hit and reports whether the bucket is still within its limit. */
   hit(bucket: string, window: FixedWindow): Promise<RateDecision>;
+  /**
+   * Like {@link hit}, but the hit can be refunded. For "count before checking": take the slot
+   * atomically up front, check the credential only when allowed, refund on success.
+   */
+  take(bucket: string, window: FixedWindow): Promise<TakenAttempt>;
   /** Reports the bucket state without counting. */
   peek(bucket: string, window: FixedWindow): Promise<RateDecision>;
   /** Clears the current window of a bucket (e.g. after a successful login). */
@@ -63,17 +74,45 @@ export function createDbRateLimiter(db: Database, options: { now?: Clock } = {})
       .where(and(eq(rateCounters.bucket, bucket), eq(rateCounters.windowStart, start)));
     return row?.hits ?? 0;
   };
+  // One atomic statement increments the counter and reports the value it wrote: on a duplicate
+  // key `LAST_INSERT_ID(expr)` makes the driver return the new count as `insertId`; a fresh row
+  // (no AUTO_INCREMENT column) reports 0, i.e. this is the first hit. Every one of N concurrent
+  // hits therefore sees its own rank, and exactly `limit` of them are allowed.
+  const take = async (bucket: string, window: FixedWindow): Promise<TakenAttempt> => {
+    checkBucket(bucket);
+    const now = clock();
+    const start = windowStart(now, window.windowMs);
+    const [result] = await db
+      .insert(rateCounters)
+      .values({ bucket, windowStart: start, hits: 1 })
+      .onDuplicateKeyUpdate({ set: { hits: sql`LAST_INSERT_ID(${rateCounters.hits} + 1)` } });
+    const written = Number(result.insertId);
+    const decision = decide(written > 0 ? written : 1, start, window, now);
+    let refunded = false;
+    return {
+      ...decision,
+      async refund() {
+        if (refunded) return;
+        refunded = true;
+        await db
+          .update(rateCounters)
+          .set({ hits: sql`${rateCounters.hits} - 1` })
+          .where(
+            and(
+              eq(rateCounters.bucket, bucket),
+              eq(rateCounters.windowStart, start),
+              gt(rateCounters.hits, 0),
+            ),
+          );
+      },
+    };
+  };
   return {
     async hit(bucket, window) {
-      checkBucket(bucket);
-      const now = clock();
-      const start = windowStart(now, window.windowMs);
-      await db
-        .insert(rateCounters)
-        .values({ bucket, windowStart: start, hits: 1 })
-        .onDuplicateKeyUpdate({ set: { hits: sql`${rateCounters.hits} + 1` } });
-      return decide(await read(bucket, start), start, window, now);
+      const { refund: _refund, ...decision } = await take(bucket, window);
+      return decision;
     },
+    take,
     async peek(bucket, window) {
       checkBucket(bucket);
       const now = clock();
@@ -108,10 +147,19 @@ export const AUTH_FAILURE_WINDOW: FixedWindow = { limit: 30, windowMs: 15 * MINU
 export const SETUP_CODE_WINDOW: FixedWindow = { limit: 10, windowMs: 15 * MINUTE };
 
 export interface AuthFailureLimiter {
-  /** Records one failed authentication from `ip`; `allowed: false` once over the limit. */
+  /**
+   * Records one failed authentication from `ip` after the fact; `allowed: false` once over the
+   * limit. For the gateway, whose bearer tokens (256-bit secrets, one hash lookup) are not worth
+   * guarding before the check.
+   */
   takeAuthFailure(ip: string | null): Promise<RateDecision>;
-  /** Whether `ip` may attempt to authenticate now (does not count). */
-  checkAuthFailures(ip: string | null): Promise<RateDecision>;
+  /**
+   * Counts one password, TOTP or recovery-code attempt from `ip` **before** it is checked, in the
+   * same bucket as {@link takeAuthFailure}. Check the credential only when `allowed`; call
+   * `refund()` when it was correct, so only failures stay counted. A parallel burst therefore
+   * gets at most `limit` checks per window.
+   */
+  takeAuthAttempt(ip: string | null): Promise<TakenAttempt>;
   /** Records one setup-code attempt from `ip`. */
   takeSetupCodeAttempt(ip: string | null): Promise<RateDecision>;
 }
@@ -187,7 +235,7 @@ export function createAuthFailureLimiter(
 
   return {
     takeAuthFailure: (ip) => limiter.hit(...bucketFor('auth-fail:ip', ip, authFailure)),
-    checkAuthFailures: (ip) => limiter.peek(...bucketFor('auth-fail:ip', ip, authFailure)),
+    takeAuthAttempt: (ip) => limiter.take(...bucketFor('auth-fail:ip', ip, authFailure)),
     takeSetupCodeAttempt: (ip) => limiter.hit(...bucketFor('setup-code:ip', ip, setupCode)),
   };
 }

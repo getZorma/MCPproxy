@@ -1,4 +1,9 @@
-import { auditAdminEvents, auditToolCalls, type Database } from '@zorma/db';
+import {
+  assertNoOpenTransaction,
+  auditAdminEvents,
+  auditToolCalls,
+  type Database,
+} from '@zorma/db';
 import type { AdminEvent, AuditExecutor, AuditSink, ToolCallEvent } from '../audit.ts';
 import { redact } from './redact.ts';
 
@@ -95,10 +100,12 @@ export class DbAuditSink implements AuditSink {
   }
 
   async recordAdminEvent(event: AdminEvent, tx?: AuditExecutor): Promise<void> {
+    // Without `tx` the insert takes its own pool connection; inside a transaction that would
+    // hold one connection while waiting for a second and deadlock a saturated pool. Throws
+    // outside production (the pool itself would refuse too, with a less specific message).
+    if (!tx) assertNoOpenTransaction(undefined, 'recordAdminEvent() without `tx`');
     try {
       const { actor } = event;
-      // Without `tx` the insert takes its own pool connection; inside a transaction that would
-      // hold one connection while waiting for a second and deadlock a saturated pool.
       await (tx ?? this.#db).insert(auditAdminEvents).values({
         requestId: fit(actor.requestId, 64),
         actorUserId: actor.kind === 'user' ? actor.userId : null,

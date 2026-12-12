@@ -81,8 +81,9 @@ export function TokensManager({
 }) {
   const router = useRouter();
   const withCsrf = useWithCsrf();
+  // Creating or rotating a token without a risk limit asks for a fresh confirmation.
   const { run, dialog } = useReauthRetry(
-    'A token without a risk limit can use destructive tools. Confirm your password and code to create it.',
+    'A token without a risk limit can use destructive tools. Confirm your password and code to continue.',
   );
 
   const [creating, setCreating] = useState(false);
@@ -128,7 +129,8 @@ export function TokensManager({
         confirmLabel="Rotate token"
         onConfirm={async () => {
           if (!rotating) return;
-          const result = await rotateTokenAction(withCsrf({ id: rotating.id }));
+          const id = rotating.id;
+          const result = await run(() => rotateTokenAction(withCsrf({ id })));
           if (result.ok) created(result.data.plaintext, 'Token rotated');
           else router.refresh();
           return result;
@@ -190,18 +192,29 @@ export function CreateTokenButton() {
   );
 }
 
-export function TokenRowActions({ id, name }: { id: string; name: string }) {
+/** Row buttons. An expired token can only be revoked: rotating it would revive it. */
+export function TokenRowActions({
+  id,
+  name,
+  canRotate = true,
+}: {
+  id: string;
+  name: string;
+  canRotate?: boolean;
+}) {
   const { rotate, revoke } = useManager();
   return (
     <div className="flex justify-end gap-1">
-      <Button
-        size="sm"
-        variant="tertiary"
-        aria-label={`Rotate token ${name}`}
-        onPress={() => rotate({ id, name })}
-      >
-        Rotate
-      </Button>
+      {canRotate ? (
+        <Button
+          size="sm"
+          variant="tertiary"
+          aria-label={`Rotate token ${name}`}
+          onPress={() => rotate({ id, name })}
+        >
+          Rotate
+        </Button>
+      ) : null}
       <Button
         size="sm"
         variant="danger-soft"

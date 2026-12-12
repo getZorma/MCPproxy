@@ -1,6 +1,64 @@
 import { hash, parseOptions, verify, type Options } from '@node-rs/argon2';
 import { randomBytes } from 'node:crypto';
-import { Result } from '@zorma/shared';
+import { getRuntime, Result } from '@zorma/shared';
+
+declare module '@zorma/shared' {
+  interface ZormaRuntime {
+    argon2Slots?: Semaphore;
+  }
+}
+
+/** A counting semaphore: at most `limit` tasks run at once, the rest wait in FIFO order. */
+export class Semaphore {
+  readonly limit: number;
+  #active = 0;
+  readonly #waiting: (() => void)[] = [];
+
+  constructor(limit: number) {
+    if (!Number.isInteger(limit) || limit < 1) throw new RangeError('limit must be ≥ 1');
+    this.limit = limit;
+  }
+
+  get active(): number {
+    return this.#active;
+  }
+
+  get waiting(): number {
+    return this.#waiting.length;
+  }
+
+  async run<T>(task: () => Promise<T>): Promise<T> {
+    if (this.#active >= this.limit) {
+      await new Promise<void>((resolve) => this.#waiting.push(resolve));
+    } else {
+      this.#active++;
+    }
+    try {
+      return await task();
+    } finally {
+      const next = this.#waiting.shift();
+      // The slot passes straight to the next waiter; `active` stays the same.
+      if (next) next();
+      else this.#active--;
+    }
+  }
+}
+
+/**
+ * Argon2 hashes and verifications running at once in this process. Each one occupies a libuv
+ * threadpool thread (shared with file system, DNS and crypto work) for tens of milliseconds and
+ * 19 MiB of memory, so a burst of login attempts must queue instead of starving the pool: at most
+ * half of the threadpool (`UV_THREADPOOL_SIZE`, default 4), at least one.
+ */
+export const ARGON2_MAX_CONCURRENCY = Math.max(
+  1,
+  Math.floor((Number(process.env.UV_THREADPOOL_SIZE) || 4) / 2),
+);
+
+/** The process-wide Argon2 semaphore (on the runtime object, like every process singleton). */
+export function argon2Slots(): Semaphore {
+  return (getRuntime().argon2Slots ??= new Semaphore(ARGON2_MAX_CONCURRENCY));
+}
 
 /**
  * Argon2id parameters from the OWASP Password Storage Cheat Sheet (m = 19 MiB, t = 2, p = 1).
@@ -85,7 +143,7 @@ export function checkPasswordPolicy(
 
 export async function hashPassword(password: string): Promise<string> {
   if (password.length > PASSWORD_MAX_LENGTH * 4) throw new RangeError('Password too long');
-  return hash(password, HASH_OPTIONS);
+  return argon2Slots().run(() => hash(password, HASH_OPTIONS));
 }
 
 export interface PasswordVerification {
@@ -121,9 +179,20 @@ function getDummyHash(): Promise<string> {
 /**
  * Verifies `password` against `stored`. When `stored` is `null` (unknown user, service account,
  * no password set) a dummy hash with the same parameters is verified instead and the result is
- * always `ok: false`, so the response time does not reveal whether the account exists.
+ * always `ok: false`, so the response time does not reveal whether the account exists. Waits for
+ * a slot of the process-wide Argon2 semaphore ({@link ARGON2_MAX_CONCURRENCY}).
  */
 export async function verifyPassword(
+  stored: string | null | undefined,
+  password: string,
+): Promise<PasswordVerification> {
+  // The dummy hash (also used for malformed stored hashes) is computed once, outside the slot:
+  // `hashPassword` takes a slot itself.
+  await getDummyHash();
+  return argon2Slots().run(() => verifyUnbounded(stored, password));
+}
+
+async function verifyUnbounded(
   stored: string | null | undefined,
   password: string,
 ): Promise<PasswordVerification> {

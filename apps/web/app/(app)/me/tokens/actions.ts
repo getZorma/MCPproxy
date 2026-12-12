@@ -11,7 +11,6 @@ import {
 import { z } from 'zod';
 import { action, unwrap } from '@/lib/actions/action';
 import { getServices } from '@/lib/server/container';
-import { tokenNeedsReauth } from '@/lib/server/token-policy';
 import { expiryFromDate } from '@/lib/ui/token-time';
 
 const dayOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Choose a date.');
@@ -29,12 +28,6 @@ export const createTokenAction = action(
   }),
   {},
   async (input, ctx) => {
-    if (tokenNeedsReauth(input.maxRisk) && !ctx.reauthenticated) {
-      throw new AppError(
-        ErrorCode.ReauthRequired,
-        'Confirm your password and authentication code to continue.',
-      );
-    }
     const services = await getServices();
 
     let instanceIds: string[] | undefined;
@@ -66,16 +59,25 @@ export const createTokenAction = action(
         ...(expiresAt && { expiresAt }),
         ...(input.maxRisk && { maxRisk: input.maxRisk }),
         ...(instanceIds && { instanceIds: instanceIds as InstanceId[] }),
+        // The token service decides whether this token needs a fresh confirmation.
+        reauthenticated: ctx.reauthenticated,
       }),
     );
     return { plaintext: created.plaintext, expiresAt: created.expiresAt.toISOString() };
   },
 );
 
-/** Replaces a token with a new secret (same name, caps and servers). */
+/**
+ * Replaces an active token with a new secret (same name, caps and servers). Like creating one,
+ * a token that can use destructive tools needs a fresh confirmation (`reauth_required`).
+ */
 export const rotateTokenAction = action(z.object({ id: uuidSchema }), {}, async ({ id }, ctx) => {
   const services = await getServices();
-  const rotated = unwrap(await services.tokens.rotate(ctx.actor, id as ApiTokenId));
+  const rotated = unwrap(
+    await services.tokens.rotate(ctx.actor, id as ApiTokenId, {
+      reauthenticated: ctx.reauthenticated,
+    }),
+  );
   return { plaintext: rotated.plaintext, expiresAt: rotated.expiresAt.toISOString() };
 });
 

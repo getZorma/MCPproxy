@@ -142,8 +142,16 @@ test('setup creates the administrator and enforces authenticator enrollment', as
   // A pending login cannot reach the dashboard.
   await page.goto('/me/profile');
   await expect(page).toHaveURL(/\/login\/enroll$/);
-  const again = ((await page.getByLabel('Setup key', { exact: true }).textContent()) ?? '').trim();
-  // Every visit of the page issues a new, still unconfirmed secret.
+  const setupKey = async () =>
+    ((await page.getByLabel('Setup key', { exact: true }).textContent()) ?? '').trim();
+  // Visiting the page again shows the same, still unconfirmed secret (the QR code stays valid).
+  expect(await setupKey()).toBe(first);
+  // Only "Start over" replaces it.
+  await page.getByRole('button', { name: 'Start over with a new key' }).click();
+  await expect(page).toHaveURL(/\/login\/enroll$/);
+  await expect.poll(setupKey).not.toBe(first);
+  const again = await setupKey();
+  expect(again).toMatch(/^[A-Z2-7]{32}$/);
   authenticator = new Authenticator(again);
 
   // A wrong code is refused, the right one shows the recovery codes once.
@@ -238,9 +246,14 @@ test('the password can be changed, and the new one signs in', async () => {
   await page.getByRole('button', { name: 'Change password' }).click();
   await expect(page.getByText('The current password is not correct.')).toBeVisible();
 
-  await page.getByLabel('Current password').fill(PASSWORD);
-  await page.getByRole('button', { name: 'Change password' }).click();
-  await expect(page.getByText('Password changed')).toBeVisible();
+  // The wrong current password started the account's short throttle (1 s): retry until it passed.
+  await expect(async () => {
+    await page.getByLabel('Current password').fill(PASSWORD);
+    await page.getByLabel('New password', { exact: true }).fill(NEW_PASSWORD);
+    await page.getByLabel('Repeat new password').fill(NEW_PASSWORD);
+    await page.getByRole('button', { name: 'Change password' }).click();
+    await expect(page.getByText('Password changed')).toBeVisible({ timeout: 5_000 });
+  }).toPass({ intervals: [1_000, 2_000, 3_000], timeout: 45_000 });
 
   await expect(page.getByText('This session')).toBeVisible();
   await signOut();

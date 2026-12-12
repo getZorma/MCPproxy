@@ -246,6 +246,14 @@ describe.skipIf(!hasTestDatabase())('user service (MySQL)', () => {
         ok: false,
         error: { code: 'validation_failed', message: 'Password is too short' },
       });
+      // The policy sees the invited user's name.
+      expect(await svc.acceptInvite(invite.token, 'hello I am Alice, ok')).toMatchObject({
+        ok: false,
+        error: {
+          code: 'validation_failed',
+          message: 'The password must not contain the username',
+        },
+      });
       expect((await svc.acceptInvite(invite.token, 'long enough password')).ok).toBe(true);
     });
 

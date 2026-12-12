@@ -24,8 +24,13 @@ export class FakeHasher implements PasswordHasher {
   hash(password: string): Promise<string> {
     return Promise.resolve(`fake$${password}`);
   }
-  checkPolicy(password: string): Result<void, string> {
-    return password.length >= 8 ? Result.ok(undefined) : Result.err('Password is too short');
+  checkPolicy(password: string, context: { username?: string } = {}): Result<void, string> {
+    if (password.length < 8) return Result.err('Password is too short');
+    const username = context.username?.toLowerCase();
+    if (username && password.toLowerCase().includes(username)) {
+      return Result.err('The password must not contain the username');
+    }
+    return Result.ok(undefined);
   }
 }
 

@@ -7,7 +7,7 @@ import {
   type Risk,
   type UserId,
 } from '@zorma/shared';
-import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNull, or } from 'drizzle-orm';
 import { addMs, DAY, systemClock, type Clock } from './clock.ts';
 import { generateToken } from './token-format.ts';
 
@@ -73,8 +73,32 @@ export interface TokenServiceOptions {
   now?: Clock;
 }
 
+/**
+ * Whether minting a token with this risk cap needs a fresh re-authentication. A token that is
+ * not capped below destructive can use destructive tools whenever its owner holds such a grant,
+ * today or later, so minting one (new or by rotation) is a sensitive step. A cap at read or
+ * write is not.
+ */
+export function tokenNeedsReauth(maxRisk: Risk | null | undefined): boolean {
+  return maxRisk === null || maxRisk === undefined || maxRisk === 'destructive';
+}
+
+/** Options of the operations that mint a token. */
+export interface TokenMintOptions extends TokenServiceOptions {
+  /**
+   * Password and second factor were confirmed within the last five minutes (`isReauthFresh`).
+   * Required for a token that can use destructive tools ({@link tokenNeedsReauth}); without it
+   * the operation answers `reauth_required` and changes nothing.
+   */
+  reauthenticated: boolean;
+}
+
 export type CreateTokenError =
-  TokenExpiryError | 'invalid_name' | 'empty_instance_list' | 'unknown_instance';
+  | TokenExpiryError
+  | 'invalid_name'
+  | 'empty_instance_list'
+  | 'unknown_instance'
+  | 'reauth_required';
 
 export interface CreatedToken {
   id: ApiTokenId;
@@ -112,13 +136,14 @@ function tokenStatus(
 
 /**
  * Creates a personal access token and returns the plaintext once. Only the public id and the
- * SHA-256 of the secret are stored. Runs in a (nested) transaction on `db`.
+ * SHA-256 of the secret are stored. Runs in a (nested) transaction on `db`. A token without a
+ * cap below destructive needs `reauthenticated`.
  */
 export async function createToken(
   db: Database,
   userId: UserId,
   input: CreateTokenInput,
-  options: TokenServiceOptions = {},
+  options: TokenMintOptions,
 ): Promise<Result<CreatedToken, CreateTokenError>> {
   const now = (options.now ?? systemClock)();
   const name = input.name.trim();
@@ -128,6 +153,9 @@ export async function createToken(
 
   const instanceIds = input.instanceIds == null ? null : [...new Set(input.instanceIds)];
   if (instanceIds && instanceIds.length === 0) return Result.err('empty_instance_list');
+  if (tokenNeedsReauth(input.maxRisk) && !options.reauthenticated) {
+    return Result.err('reauth_required');
+  }
 
   return db.transaction(async (tx) => {
     if (instanceIds) {
@@ -261,17 +289,19 @@ export async function revokeAllTokensForUser(
   });
 }
 
-export type RotateTokenError = 'not_found' | 'no_instances_left' | TokenExpiryError;
+export type RotateTokenError =
+  'not_found' | 'no_instances_left' | 'reauth_required' | TokenExpiryError;
 
 /**
- * Replaces a token with a new one that has the same name, risk cap and instance allow-list, and
- * revokes the old one in the same transaction. The new token gets `expiresAt` or the default
- * lifetime.
+ * Replaces an active token with a new one that has the same name, risk cap and instance
+ * allow-list, and revokes the old one in the same transaction. The new token gets `expiresAt` or
+ * the default lifetime. Revoked and expired tokens are `not_found` (rotation must not revive a
+ * token), and a token that can use destructive tools needs `reauthenticated`, like creating one.
  */
 export async function rotateToken(
   db: Database,
   tokenId: ApiTokenId,
-  options: TokenServiceOptions & { ownerId?: UserId; expiresAt?: Date } = {},
+  options: TokenMintOptions & { ownerId?: UserId; expiresAt?: Date },
 ): Promise<Result<CreatedToken, RotateTokenError>> {
   const clock = options.now ?? systemClock;
   const now = clock();
@@ -291,11 +321,15 @@ export async function rotateToken(
           eq(apiTokens.id, tokenId),
           eq(apiTokens.kind, 'pat'),
           isNull(apiTokens.revokedAt),
+          or(isNull(apiTokens.expiresAt), gt(apiTokens.expiresAt, now)),
           options.ownerId ? eq(apiTokens.userId, options.ownerId) : undefined,
         ),
       )
       .for('update');
     if (!old) return Result.err('not_found' as const);
+    if (tokenNeedsReauth(old.maxRisk) && !options.reauthenticated) {
+      return Result.err('reauth_required' as const);
+    }
 
     const links = await tx
       .select({ instanceId: apiTokenInstances.instanceId, deletedAt: instances.deletedAt })
@@ -316,7 +350,8 @@ export async function rotateToken(
         maxRisk: old.maxRisk,
         instanceIds: hadAllowList ? live : null,
       },
-      { settings: options.settings, now: clock },
+      // Checked above, against the row locked in this transaction.
+      { settings: options.settings, now: clock, reauthenticated: true },
     );
     if (!created.ok) {
       // Only instance validation can fail here, and the links were just read in this transaction.

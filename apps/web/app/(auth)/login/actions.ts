@@ -1,7 +1,12 @@
 'use server';
 
 import { redirect } from 'next/navigation';
-import { signIn, verifySecondFactor, completeEnrollment } from '@/lib/server/auth-flows';
+import {
+  completeEnrollment,
+  restartEnrollment,
+  signIn,
+  verifySecondFactor,
+} from '@/lib/server/auth-flows';
 import { ACCOUNT_ROUTES, ROUTES } from '@/lib/server/routes';
 import {
   normalizeCode,
@@ -67,4 +72,13 @@ export async function enrollAction(_previous: EnrollState, form: FormData): Prom
     status: 'idle',
     error: 'That code is not correct. Check the time on your device and try the next code.',
   };
+}
+
+/**
+ * "Start over" on the enrollment page: replaces the unconfirmed authenticator secret with a new
+ * one and shows the page again. Loading the page alone never replaces it.
+ */
+export async function restartEnrollmentAction(): Promise<void> {
+  const restarted = await restartEnrollment();
+  redirect(restarted ? ROUTES.loginEnroll : ROUTES.login);
 }
