@@ -17,18 +17,23 @@ case "$MASTER_KEY_FILE" in
     exit 1
     ;;
 esac
-if [ ! -r "$MASTER_KEY_FILE" ]; then
-  echo "MASTER_KEY_FILE ($MASTER_KEY_FILE) is not readable by uid $(id -u)" >&2
-  exit 1
-fi
-key_bytes=$(wc -c < "$MASTER_KEY_FILE")
-if [ "$key_bytes" -ne 32 ]; then
-  echo "MASTER_KEY_FILE must contain exactly 32 bytes (found $key_bytes)" >&2
-  exit 1
+# A missing file is judged by migrate.mjs, which knows whether the database already holds data
+# sealed with a key (and names that key id). The container never generates a key.
+if [ -e "$MASTER_KEY_FILE" ]; then
+  if [ ! -r "$MASTER_KEY_FILE" ]; then
+    echo "MASTER_KEY_FILE ($MASTER_KEY_FILE) is not readable by uid $(id -u)" >&2
+    exit 1
+  fi
+  key_bytes=$(wc -c < "$MASTER_KEY_FILE")
+  if [ "$key_bytes" -ne 32 ]; then
+    echo "MASTER_KEY_FILE must contain exactly 32 bytes (found $key_bytes)" >&2
+    exit 1
+  fi
 fi
 
 # Validates every environment variable (and exits with a readable message when one is wrong),
-# then applies pending migrations under a database lock. Safe to run on every start.
+# applies pending migrations under a database lock (safe to run on every start) and checks the
+# master key against the stored data (missing or wrong key: refuse, write nothing).
 node /app/migrate.mjs
 
 exec node /app/apps/web/server.js

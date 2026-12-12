@@ -7,6 +7,7 @@ import {
   loadMasterKey,
   masterKeyId,
   MASTER_KEY_BYTES,
+  readMasterKeyFile,
   SecretBoxError,
 } from './secret-box-aes.ts';
 
@@ -77,15 +78,28 @@ describe('loadMasterKey', () => {
   it('generates a 0600 key file with a loud warning when missing', async () => {
     const warnings: string[] = [];
     const path = join(dir, 'nested', 'master.key');
-    const first = await loadMasterKey(path, { warn: (m) => warnings.push(m) });
+    const first = await loadMasterKey(path, {
+      warn: (m) => warnings.push(m),
+      createIfMissing: true,
+    });
     expect(first).toHaveLength(MASTER_KEY_BYTES);
     expect(warnings.join('\n')).toMatch(/BACK THIS FILE UP/);
+    expect(warnings.join('\n')).toContain(masterKeyId(first));
     expect((await stat(path)).mode & 0o777).toBe(0o600);
     expect((await readFile(path)).equals(first)).toBe(true);
 
     const again = await loadMasterKey(path, { warn: (m) => warnings.push(m) });
     expect(again.equals(first)).toBe(true);
     expect(warnings).toHaveLength(1);
+  });
+
+  it('refuses a missing file unless asked to create one, and writes nothing', async () => {
+    const path = join(dir, 'absent', 'master.key');
+    await expect(loadMasterKey(path, { warn: () => {} })).rejects.toMatchObject({
+      code: 'missing_key',
+    });
+    expect(await readMasterKeyFile(path)).toBeNull();
+    await expect(stat(join(dir, 'absent'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('rejects a key file of the wrong size', async () => {

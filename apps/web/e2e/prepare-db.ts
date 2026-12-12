@@ -25,7 +25,9 @@ try {
     // as this admin with real codes, and the last-admin guard counts them as able to sign in.
     const masterKeyFile = process.env.MASTER_KEY_FILE;
     if (!masterKeyFile) throw new Error('MASTER_KEY_FILE is not set');
-    const box = createSecretBox({ current: await loadMasterKey(masterKeyFile) });
+    const box = createSecretBox({
+      current: await loadMasterKey(masterKeyFile, { createIfMissing: true }),
+    });
     const sealed = await box.seal(
       base32Decode(E2E_ADMIN.totpSecret),
       `totp:${created.value.userId}`,

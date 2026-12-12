@@ -28,12 +28,14 @@ COPY . .
 # `public` may not exist in the repository; the runtime stage copies it unconditionally.
 RUN mkdir -p apps/web/public \
     && pnpm build \
-    # One self-contained file for the migration step: the standalone output only contains what the
-    # server imports, and the workspace packages are TypeScript sources.
+    # Self-contained files for the migration step: the standalone output
+    # only contains what the server imports, and the workspace packages are TypeScript sources.
+    # Native addons (argon2) are copied next to the bundles.
     && pnpm --filter web exec esbuild ../../docker/migrate.mjs \
         --bundle --platform=node --format=esm --target=node26 --minify \
+        --loader:.node=copy --out-extension:.js=.mjs \
         --banner:js="import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" \
-        --outfile=/repo/dist/migrate.mjs
+        --outdir=/repo/dist
 
 # ---------------------------------------------------------------------------------------------
 FROM ${NODE_IMAGE} AS runtime
@@ -50,7 +52,8 @@ ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PORT=3000 \
     HOSTNAME=0.0.0.0 \
-    MIGRATIONS_FOLDER=/app/migrations
+    MIGRATIONS_FOLDER=/app/migrations \
+    ZORMA_MASTER_KEY_GENERATE=0
 WORKDIR /app
 
 # Next.js standalone server (traced production dependencies only), then the assets it does not copy.
@@ -58,7 +61,7 @@ COPY --from=build --chown=root:root /repo/apps/web/.next/standalone ./
 COPY --from=build --chown=root:root /repo/apps/web/.next/static ./apps/web/.next/static
 COPY --from=build --chown=root:root /repo/apps/web/public ./apps/web/public
 COPY --from=build --chown=root:root /repo/packages/db/drizzle ./migrations
-COPY --from=build --chown=root:root /repo/dist/migrate.mjs ./migrate.mjs
+COPY --from=build --chown=root:root /repo/dist/ ./
 COPY --chown=root:root docker/entrypoint.sh docker/healthcheck.mjs ./
 # Next.js may write its runtime cache here; everything else is read-only for the runtime user.
 RUN chmod 0555 entrypoint.sh \

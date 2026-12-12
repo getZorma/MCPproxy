@@ -148,7 +148,13 @@ chmod 0400 secrets/master.key
 sudo chown 1000:1000 secrets/master.key     # the container runs as uid 1000
 ```
 
-The entrypoint refuses to start when the path is not absolute, or the file is missing, unreadable or not exactly 32 bytes. The compose file mounts it as a secret at `/run/secrets/master_key`. The app also refuses to start when the key is not the one the stored secrets were encrypted with (for example a fresh key after restoring a database); the log then names the key id the data expects. Nothing is changed in that case: put the right key in place and start again.
+The compose file mounts it as a secret at `/run/secrets/master_key`. The container never creates a key. On every start it checks the key against the database and refuses to start, without changing anything, when:
+
+- the path is not absolute, or the file is unreadable or not exactly 32 bytes;
+- the file is missing. If the database already holds encrypted data (an instance secret or a TOTP seed), the log names the key id the data expects (`k1-…`) and the path: restore that key from your backup. On a fresh install it tells you to create the key as shown above;
+- the file holds a different key than the one the stored data was encrypted with (for example a fresh key after restoring a database). The log names both key ids.
+
+Put the right key in place and start again. Outside the container (`pnpm dev`, `pnpm start`), a missing key file is generated at start only while the database holds no encrypted data at all; as soon as one secret or TOTP seed exists, a missing file stops the start in the same way, so a lost or misplaced key file can never be silently replaced by a new one.
 
 Rules:
 

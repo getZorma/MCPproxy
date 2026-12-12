@@ -1,17 +1,26 @@
 import { randomBytes } from 'node:crypto';
-import { createSecretBox, totpSecretAad } from '@zorma/auth';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createSecretBox, masterKeyId, totpSecretAad } from '@zorma/auth';
 import { instances, userTotp, users } from '@zorma/db';
 import { createTestDatabase, hasTestDatabase, type TestDatabase } from '@zorma/db/testing';
 import { newId, type InstanceId, type UserId } from '@zorma/shared';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { syncConnectorCatalogue } from './connectors/catalogue.ts';
 import { instanceSecretAad } from './instances/internal.ts';
-import { checkMasterKey } from './master-key.ts';
+import {
+  checkMasterKey,
+  describeMasterKeyRefusal,
+  prepareMasterKey,
+  sealedKeyIds,
+} from './master-key.ts';
 import { createFakeConnector } from './testing.ts';
 
 describe.skipIf(!hasTestDatabase())('checkMasterKey (MySQL)', () => {
   let t: TestDatabase;
-  const original = createSecretBox({ current: randomBytes(32) });
+  const originalKey = randomBytes(32);
+  const original = createSecretBox({ current: originalKey });
   const other = createSecretBox({ current: randomBytes(32) });
   const fake = createFakeConnector();
 
@@ -82,5 +91,97 @@ describe.skipIf(!hasTestDatabase())('checkMasterKey (MySQL)', () => {
     await addTotp();
     await t.db.update(userTotp).set({ secretCiphertext: randomBytes(48) });
     expect(await checkMasterKey(t.db, original)).toEqual({ ok: true });
+  });
+
+  describe('prepareMasterKey', () => {
+    let dir: string;
+    beforeEach(async () => {
+      dir = await mkdtemp(join(tmpdir(), 'zorma-mk-'));
+    });
+    afterEach(async () => {
+      await rm(dir, { recursive: true, force: true });
+    });
+    const quiet = { warn: () => {} };
+
+    it('generates a key on a fresh install (nothing sealed)', async () => {
+      const path = join(dir, 'keys', 'master.key');
+      const warnings: string[] = [];
+      const prepared = await prepareMasterKey(t.db, path, {
+        allowGenerate: true,
+        warn: (m) => warnings.push(m),
+      });
+      expect(prepared).toMatchObject({ ok: true, generated: true });
+      const written = await readFile(path);
+      expect(written).toHaveLength(32);
+      expect(prepared.ok && prepared.secretBox.keyId).toBe(masterKeyId(written));
+      expect(warnings.join('\n')).toMatch(/BACK THIS FILE UP/);
+
+      // The next start reads the same file and generates nothing.
+      const again = await prepareMasterKey(t.db, path, { allowGenerate: true, ...quiet });
+      expect(again).toMatchObject({ ok: true, generated: false });
+    });
+
+    it('refuses a fresh install without a key where generating is not allowed (container)', async () => {
+      const path = join(dir, 'master.key');
+      const prepared = await prepareMasterKey(t.db, path, { allowGenerate: false, ...quiet });
+      expect(prepared).toMatchObject({ ok: false, reason: 'missing_not_allowed', path });
+      expect(await readdir(dir)).toEqual([]);
+    });
+
+    it.each([
+      ['a TOTP seed', () => addTotp()],
+      ['an instance secret', () => addInstance()],
+    ])('refuses a missing key file when %s is stored, and writes nothing', async (_, add) => {
+      await add();
+      const path = join(dir, 'keys', 'master.key');
+      const prepared = await prepareMasterKey(t.db, path, { allowGenerate: true, ...quiet });
+      expect(prepared).toEqual({
+        ok: false,
+        reason: 'missing',
+        path,
+        expectedKeyIds: [original.keyId],
+      });
+      expect(await readdir(dir)).toEqual([]);
+      const message = describeMasterKeyRefusal(prepared as Extract<typeof prepared, { ok: false }>);
+      expect(message).toContain(original.keyId);
+      expect(message).toContain(path);
+      expect(message).toMatch(/No new key was generated/);
+    });
+
+    it('counts an unconfirmed TOTP enrollment as sealed data', async () => {
+      await addTotp();
+      await t.db.update(userTotp).set({ confirmedAt: null });
+      expect(await sealedKeyIds(t.db)).toEqual([original.keyId]);
+    });
+
+    it('refuses a wrong key file with both key ids and leaves the file alone', async () => {
+      await addTotp();
+      await addInstance();
+      const path = join(dir, 'master.key');
+      const wrong = randomBytes(32);
+      await writeFile(path, wrong, { mode: 0o600 });
+      const prepared = await prepareMasterKey(t.db, path, { allowGenerate: true, ...quiet });
+      expect(prepared).toMatchObject({
+        ok: false,
+        reason: 'wrong_key',
+        expectedKeyIds: [original.keyId],
+        loadedKeyId: masterKeyId(wrong),
+      });
+      expect((await readFile(path)).equals(wrong)).toBe(true);
+      expect(
+        describeMasterKeyRefusal(prepared as Extract<typeof prepared, { ok: false }>),
+      ).toContain(original.keyId);
+    });
+
+    it('accepts the original key with stored data', async () => {
+      await addTotp();
+      await addInstance();
+      const path = join(dir, 'master.key');
+      await writeFile(path, originalKey, { mode: 0o600 });
+      expect(await prepareMasterKey(t.db, path, { allowGenerate: false, ...quiet })).toMatchObject({
+        ok: true,
+        generated: false,
+      });
+    });
   });
 });
