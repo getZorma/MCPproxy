@@ -47,7 +47,10 @@ async function signInAsAdmin(context: BrowserContext): Promise<void> {
 
 test.describe('MCP servers: create, restrict, disable', () => {
   let fake: FakePve;
-  const slug = 'lab-cluster';
+  // Unique per attempt: slugs are never reused, and a retry runs against the same database.
+  const suffix = `${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
+  const name = `Lab cluster ${suffix}`;
+  const slug = `lab-cluster-${suffix}`;
 
   test.beforeAll(async () => {
     fake = await startFakePve();
@@ -68,7 +71,7 @@ test.describe('MCP servers: create, restrict, disable', () => {
     await page.goto('/servers/new');
     await page.getByRole('button', { name: /Proxmox VE/ }).click();
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
-    await page.getByLabel('Name', { exact: true }).fill('Lab cluster');
+    await page.getByLabel('Name', { exact: true }).fill(name);
     await expect(page.getByLabel('Slug')).toHaveValue(slug);
     await page.getByLabel('Base URL').fill(fake.url);
     await page.getByLabel('API token ID').fill(FAKE_TOKEN_ID);
@@ -106,7 +109,7 @@ test.describe('MCP servers: create, restrict, disable', () => {
 
     // The list shows it.
     await page.goto('/servers');
-    const row = page.getByRole('row').filter({ hasText: 'Lab cluster' });
+    const row = page.getByRole('row').filter({ hasText: name });
     await expect(row).toContainText(`/mcp/${slug}`);
     await expect(row).toContainText('Enabled');
 
@@ -117,8 +120,14 @@ test.describe('MCP servers: create, restrict, disable', () => {
     await tabs.getByRole('link', { name: 'Tools' }).click();
     const deleteGuest = page.getByRole('switch', { name: /Delete guest/ });
     await expect(deleteGuest).toBeChecked();
+    // The switch flips optimistically; wait for the Server Action to answer before reloading.
+    const saved = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' && !!response.request().headers()['next-action'],
+    );
     await deleteGuest.uncheck();
     await expect(deleteGuest).not.toBeChecked();
+    expect((await saved).ok()).toBe(true);
     await page.reload();
     await expect(page.getByRole('switch', { name: /Delete guest/ })).not.toBeChecked();
     await expect(page.getByRole('switch', { name: /Stop guest/ })).toBeChecked();
@@ -128,9 +137,7 @@ test.describe('MCP servers: create, restrict, disable', () => {
     await page.getByRole('button', { name: 'Disable server' }).click();
     await expect(page.getByText('This server is disabled')).toBeVisible();
     await page.goto('/servers');
-    await expect(page.getByRole('row').filter({ hasText: 'Lab cluster' })).toContainText(
-      'Disabled',
-    );
+    await expect(page.getByRole('row').filter({ hasText: name })).toContainText('Disabled');
 
     expect(problems).toEqual([]);
   });
