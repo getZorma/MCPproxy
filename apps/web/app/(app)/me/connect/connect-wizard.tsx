@@ -12,7 +12,7 @@ import {
   TextField,
 } from '@heroui/react';
 import { KeyRound } from 'lucide-react';
-import { useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useWithCsrf } from '@/components/csrf';
 import { useReauthRetry } from '@/components/dialogs/use-reauth-retry';
 import { PlainCode } from '@/components/ui/plain-code';
@@ -44,21 +44,6 @@ const CLIENT_LABEL: Record<SnippetClientId, string> = {
   curl: 'curl',
 };
 
-const subscribeNever = () => () => {};
-
-/**
- * True once running in the browser. React Aria renders its visually hidden radio input with an
- * inline `style` attribute, which the page's CSP blocks in server-rendered HTML; rendered in the
- * browser it is set through the CSSOM and works.
- */
-function useIsClient(): boolean {
-  return useSyncExternalStore(
-    subscribeNever,
-    () => true,
-    () => false,
-  );
-}
-
 /** Pick a server and a client, optionally mint a token, copy the ready-made configuration. */
 export function ConnectWizard({
   servers,
@@ -67,7 +52,6 @@ export function ConnectWizard({
   maxLifetimeDays,
 }: ConnectWizardProps) {
   const withCsrf = useWithCsrf();
-  const isClient = useIsClient();
   const { run, dialog } = useReauthRetry(
     'A token without a risk limit can use destructive tools. Confirm your password and code to create it.',
   );
@@ -125,23 +109,19 @@ export function ConnectWizard({
   return (
     <div className="space-y-5">
       <Section title="1. Choose a server">
-        {isClient ? (
-          <RadioGroup aria-label="Server" value={slug} onChange={setSlug} className="gap-2">
-            {servers.map((s) => (
-              <Radio key={s.slug} value={s.slug}>
-                <Radio.Content>
-                  <Radio.Control>
-                    <Radio.Indicator />
-                  </Radio.Control>
-                  <span className="font-medium">{s.name}</span>
-                </Radio.Content>
-                <Description className="ml-6 font-mono break-all">{s.endpoint}</Description>
-              </Radio>
-            ))}
-          </RadioGroup>
-        ) : (
-          <div className="h-12" aria-hidden />
-        )}
+        <RadioGroup aria-label="Server" value={slug} onChange={setSlug} className="gap-2">
+          {servers.map((s) => (
+            <Radio key={s.slug} value={s.slug}>
+              <Radio.Content>
+                <Radio.Control>
+                  <Radio.Indicator />
+                </Radio.Control>
+                <span className="font-medium">{s.name}</span>
+              </Radio.Content>
+              <Description className="ml-6 font-mono break-all">{s.endpoint}</Description>
+            </Radio>
+          ))}
+        </RadioGroup>
       </Section>
 
       <Section

@@ -16,11 +16,19 @@ export function buildCsp(nonce: string, options: { development?: boolean } = {})
     `default-src 'self'`,
     // React needs eval in development only (debug stack reconstruction).
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ''}`,
+    // Style sheets and <style> elements: own files and nonced elements only.
     `style-src 'self' 'nonce-${nonce}'`,
-    // No inline style attributes in server-rendered HTML (they cannot carry a nonce). React sets
-    // styles from the client through the CSSOM, which this directive does not restrict. Use
-    // classes instead; HeroUI works without them.
-    `style-src-attr 'none'`,
+    `style-src-elem 'self' 'nonce-${nonce}'`,
+    // Inline style *attributes* are allowed. Server-rendered HeroUI / React Aria controls carry
+    // them (the visually hidden input of Switch, Radio and Checkbox, the scroll shadow of Tabs),
+    // and so do the server-highlighted code snippets (shiki colour variables); attributes cannot
+    // carry a nonce, and blocking them breaks those controls and reports a violation per element.
+    // Residual risk: markup injected into a page could restyle or overlay parts of it (UI
+    // redressing). It cannot run script (script-src stays nonce-only), add style sheets or
+    // selectors (style-src-elem), or load anything from elsewhere (img-src, font-src and
+    // connect-src are 'self'). React escapes all rendered text; the only raw HTML is shiki's
+    // output, which is generated from escaped text.
+    `style-src-attr 'unsafe-inline'`,
     `img-src 'self' data: blob:`,
     `font-src 'self'`,
     `connect-src 'self'${dev ? ' ws: wss:' : ''}`,

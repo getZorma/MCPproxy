@@ -6,7 +6,13 @@
 // real sign-in pages.
 import { request as httpRequest } from 'node:http';
 import { Readable } from 'node:stream';
-import { expect, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import {
+  expect,
+  type Browser,
+  type BrowserContext,
+  type BrowserContextOptions,
+  type Page,
+} from '@playwright/test';
 import { createDb, createPool } from '@zorma/db';
 import { testDatabaseUrl } from '@zorma/db/testing';
 import { openSession, type SeededUser } from './seed';
@@ -19,8 +25,11 @@ export const SESSION_COOKIE = '__Host-zorma_session';
  * A new browser context for the dashboard. Contexts from `browser.newContext()` do not inherit
  * the config's `use` options, so the public origin and the test certificate are set here.
  */
-export function newDashboardContext(browser: Browser): Promise<BrowserContext> {
-  return browser.newContext({ baseURL: PUBLIC_ORIGIN, ignoreHTTPSErrors: true });
+export function newDashboardContext(
+  browser: Browser,
+  options: BrowserContextOptions = {},
+): Promise<BrowserContext> {
+  return browser.newContext({ ...options, baseURL: PUBLIC_ORIGIN, ignoreHTTPSErrors: true });
 }
 
 /** Signs the context in with an existing session cookie value. */

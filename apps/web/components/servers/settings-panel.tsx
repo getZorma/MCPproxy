@@ -20,7 +20,6 @@ import {
 } from '@/components/forms/connection-security-fieldset';
 import { SchemaForm } from '@/components/forms/schema-form';
 import { useReauthGate } from '@/components/reauth-gate';
-import { ClientOnly } from '@/components/ui/client-only';
 import { Section } from '@/components/ui/section';
 import type { ActionResult } from '@/lib/actions/action';
 import type { FieldSpec, FormPayload } from '@/lib/ui/schema-form';
@@ -328,17 +327,15 @@ function SecuritySection({ server }: Pick<SettingsPanelProps, 'server'>) {
             </p>
           </div>
         ) : null}
-        <ClientOnly>
-          <ConnectionSecurityFieldset
-            value={tls}
-            onChange={(value) => {
-              setTls(value);
-              setErrors({});
-            }}
-            host={hostOf(typeof server.config.baseUrl === 'string' ? server.config.baseUrl : '')}
-            errors={errors}
-          />
-        </ClientOnly>
+        <ConnectionSecurityFieldset
+          value={tls}
+          onChange={(value) => {
+            setTls(value);
+            setErrors({});
+          }}
+          host={hostOf(typeof server.config.baseUrl === 'string' ? server.config.baseUrl : '')}
+          errors={errors}
+        />
         {message ? (
           <Alert status={message.ok ? 'success' : 'danger'}>
             <Alert.Indicator />

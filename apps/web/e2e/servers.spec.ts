@@ -88,7 +88,8 @@ test.describe('MCP servers: create, restrict, disable', () => {
       (response) =>
         response.request().method() === 'POST' && !!response.request().headers()['next-action'],
     );
-    await deleteGuest.uncheck();
+    // React Aria hides the input itself; users click the switch, the label around it.
+    await page.locator('label', { has: deleteGuest }).click();
     await expect(deleteGuest).not.toBeChecked();
     expect((await saved).ok()).toBe(true);
     await page.reload();
