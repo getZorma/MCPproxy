@@ -142,7 +142,11 @@ export async function seedHuman(
   role: 'user' | 'admin' = 'user',
 ): Promise<SignedInUser> {
   const password = `correct horse ${username} 4711`;
-  const created = value(await services.users.createUser(admin, { username, role, kind: 'human' }));
+  // Seeding stands in for an admin who has just confirmed password and code: creating another
+  // admin needs re-authentication since the security fixes.
+  const created = value(
+    await services.users.createUser(admin, { username, role, kind: 'human' }, true),
+  );
   value(await services.users.acceptInvite(created.invite!.token, password));
   return signIn(services, { id: created.user.id, username, password });
 }
