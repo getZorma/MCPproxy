@@ -61,7 +61,7 @@ import {
   type SessionRevoker,
   type UserService,
 } from '@zorma/core';
-import { instances as instancesTable, type Database } from '@zorma/db';
+import { instances as instancesTable, users as usersTable, type Database } from '@zorma/db';
 import { runWithConcurrency, type JobPool } from '@zorma/jobs';
 import {
   ErrorCode,
@@ -139,6 +139,11 @@ const TOKEN_ERRORS: Record<CreateTokenError | RotateTokenError, TokenFailure> = 
     message: 'The expiry must be in the future',
     fieldErrors: { expiresAt: ['The expiry must be in the future.'] },
   },
+  expiry_required: {
+    code: ErrorCode.ValidationFailed,
+    message: 'Choose an expiry date',
+    fieldErrors: { expiresOn: ['Tokens without expiry are not allowed. Choose a date.'] },
+  },
   expiry_too_far: {
     code: ErrorCode.ValidationFailed,
     message: 'The expiry is beyond the maximum token lifetime',
@@ -214,11 +219,14 @@ export function createServices(deps: ServiceDeps) {
     };
   }
 
-  async function tokenExpirySettings(): Promise<TokenExpirySettings> {
+  async function tokenExpirySettings(): Promise<
+    TokenExpirySettings & { serviceAccountNoExpiry: boolean }
+  > {
     const all = await settings.getAll();
     return {
       defaultLifetimeDays: all['token.default_lifetime_days'],
       maxLifetimeDays: all['token.max_lifetime_days'],
+      serviceAccountNoExpiry: all['token.service_account_no_expiry'],
     };
   }
 
@@ -247,7 +255,75 @@ export function createServices(deps: ServiceDeps) {
                 name: token.name,
                 maxRisk: token.maxRisk ?? null,
                 instanceIds: token.instanceIds ?? null,
-                expiresAt: created.value.expiresAt.toISOString(),
+                expiresAt: created.value.expiresAt?.toISOString() ?? null,
+              },
+            },
+          },
+          tx,
+        );
+        return created;
+      });
+    },
+
+    /**
+     * An administrator mints a token for a service account (people create their own). Always
+     * needs `reauthenticated`: whoever holds the token acts as that account, and nobody signs in
+     * as it to notice. `expiresAt: null` (never expires) only when the setting
+     * `token.service_account_no_expiry` is on. The plaintext is returned once.
+     */
+    async createForServiceAccount(
+      actor: UserActor,
+      serviceUserId: UserId,
+      input: CreateTokenInput & { reauthenticated: boolean },
+    ) {
+      if (actor.role !== 'admin') {
+        return Result.err<TokenFailure>({
+          code: ErrorCode.Forbidden,
+          message: 'Administrator role required',
+        });
+      }
+      const { reauthenticated, ...token } = input;
+      if (!reauthenticated) return tokenFailure('reauth_required');
+      const all = await settings.getAll();
+      return db.transaction(async (tx) => {
+        const [owner] = await tx
+          .select({ id: usersTable.id, username: usersTable.username, kind: usersTable.kind })
+          .from(usersTable)
+          .where(eq(usersTable.id, serviceUserId))
+          .for('update');
+        if (!owner)
+          return Result.err<TokenFailure>({ code: ErrorCode.NotFound, message: 'User not found' });
+        if (owner.kind !== 'service') {
+          return Result.err<TokenFailure>({
+            code: ErrorCode.ValidationFailed,
+            message:
+              'Only service accounts get tokens from an administrator; people create their own',
+          });
+        }
+        const created = await createToken(tx, owner.id, token, {
+          settings: {
+            defaultLifetimeDays: all['token.default_lifetime_days'],
+            maxLifetimeDays: all['token.max_lifetime_days'],
+          },
+          reauthenticated: true,
+          allowNoExpiry: all['token.service_account_no_expiry'],
+        });
+        if (!created.ok) return tokenFailure(created.error);
+        await audit.recordAdminEvent(
+          {
+            actor,
+            action: 'token.create',
+            targetType: 'token',
+            targetId: created.value.id,
+            targetLabel: token.name,
+            diff: {
+              after: {
+                name: token.name,
+                owner: owner.username,
+                ownerKind: 'service',
+                maxRisk: token.maxRisk ?? null,
+                instanceIds: token.instanceIds ?? null,
+                expiresAt: created.value.expiresAt?.toISOString() ?? null,
               },
             },
           },

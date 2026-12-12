@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { createSecretBox } from '@zorma/auth';
 import { apiTokens, auditAdminEvents } from '@zorma/db';
 import { createTestDatabase, hasTestDatabase, type TestDatabase } from '@zorma/db/testing';
-import { ErrorCode, parseConfig, type ApiTokenId } from '@zorma/shared';
+import { ErrorCode, parseConfig, type ApiTokenId, type UserId } from '@zorma/shared';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServices, type Services, type UserActor } from './services';
@@ -114,5 +114,134 @@ describe.skipIf(!hasTestDatabase())('token service re-authentication (MySQL)', (
     const [row] = await t.db.select().from(apiTokens).where(eq(apiTokens.id, rotated.value.id));
     expect(row!.expiresAt).toEqual(expiresAt);
     expect(row!.maxRisk).toBe('read');
+  });
+
+  describe('service-account tokens', () => {
+    let robot: UserId;
+    let person: UserId;
+
+    beforeAll(async () => {
+      const created = await services.users.createUser(actor, {
+        username: 'backup-robot',
+        role: 'user',
+        kind: 'service',
+      });
+      const human = await services.users.createUser(actor, {
+        username: 'erin',
+        role: 'user',
+        kind: 'human',
+      });
+      if (!created.ok || !human.ok) throw new Error('setup failed');
+      robot = created.value.user.id;
+      person = human.value.user.id;
+    });
+
+    it('an administrator creates one after re-authenticating; it is audited and authenticates', async () => {
+      expect(
+        await services.tokens.createForServiceAccount(actor, robot, {
+          name: 'nightly',
+          maxRisk: 'read',
+          reauthenticated: false,
+        }),
+      ).toMatchObject({ ok: false, error: { code: ErrorCode.ReauthRequired } });
+
+      const created = await services.tokens.createForServiceAccount(actor, robot, {
+        name: 'nightly',
+        maxRisk: 'read',
+        reauthenticated: true,
+      });
+      if (!created.ok) throw new Error(created.error.message);
+      expect(created.value.expiresAt).toBeInstanceOf(Date);
+      const authenticated = await services.authenticator.authenticate(created.value.plaintext, {
+        ip: null,
+      });
+      expect(authenticated.ok && authenticated.principal.userId).toBe(robot);
+
+      const listed = await services.tokens.list(actor, { userId: robot });
+      expect(listed.ok && listed.value.map((x) => x.name)).toEqual(['nightly']);
+      const [event] = await t.db
+        .select()
+        .from(auditAdminEvents)
+        .where(eq(auditAdminEvents.targetId, created.value.id));
+      expect(event).toMatchObject({ action: 'token.create', targetLabel: 'nightly' });
+      expect(event!.diff).toMatchObject({ after: { owner: 'backup-robot', ownerKind: 'service' } });
+
+      expect((await services.tokens.revoke(actor, created.value.id)).ok).toBe(true);
+      expect(
+        (await services.authenticator.authenticate(created.value.plaintext, { ip: null })).ok,
+      ).toBe(false);
+    });
+
+    it('refuses people, unknown users and non-administrators', async () => {
+      expect(
+        await services.tokens.createForServiceAccount(actor, person, {
+          name: 'x',
+          reauthenticated: true,
+        }),
+      ).toMatchObject({ ok: false, error: { code: ErrorCode.ValidationFailed } });
+      expect(
+        await services.tokens.createForServiceAccount(
+          actor,
+          '01890000-0000-7000-8000-000000000000' as UserId,
+          {
+            name: 'x',
+            reauthenticated: true,
+          },
+        ),
+      ).toMatchObject({ ok: false, error: { code: ErrorCode.NotFound } });
+      expect(
+        await services.tokens.createForServiceAccount({ ...actor, role: 'user' }, robot, {
+          name: 'x',
+          reauthenticated: true,
+        }),
+      ).toMatchObject({ ok: false, error: { code: ErrorCode.Forbidden } });
+    });
+
+    it('a token without expiry only when the setting allows it, and never for people', async () => {
+      const never = {
+        name: 'forever',
+        maxRisk: 'read' as const,
+        expiresAt: null,
+        reauthenticated: true,
+      };
+      expect(await services.tokens.createForServiceAccount(actor, robot, never)).toMatchObject({
+        ok: false,
+        error: { code: ErrorCode.ValidationFailed },
+      });
+
+      expect(
+        (
+          await services.settings.set(actor, 'token.service_account_no_expiry', true, {
+            reauthenticated: true,
+          })
+        ).ok,
+      ).toBe(true);
+      try {
+        const created = await services.tokens.createForServiceAccount(actor, robot, never);
+        if (!created.ok) throw new Error(created.error.message);
+        expect(created.value.expiresAt).toBeNull();
+        const listed = await services.tokens.list(actor, { userId: robot });
+        expect(listed.ok && listed.value.find((x) => x.name === 'forever')?.expiresAt).toBeNull();
+        // A rotation keeps "never".
+        const rotated = await services.tokens.rotate(
+          { ...actor, userId: robot, username: 'backup-robot', role: 'user' },
+          created.value.id,
+          { reauthenticated: false },
+        );
+        expect(rotated.ok && rotated.value.expiresAt).toBeNull();
+
+        // A person's own token always expires, whatever the setting.
+        expect(
+          await services.tokens.create(actor, {
+            name: 'mine',
+            maxRisk: 'read',
+            expiresAt: null,
+            reauthenticated: true,
+          }),
+        ).toMatchObject({ ok: false, error: { code: ErrorCode.ValidationFailed } });
+      } finally {
+        await services.settings.set(actor, 'token.service_account_no_expiry', false);
+      }
+    });
   });
 });

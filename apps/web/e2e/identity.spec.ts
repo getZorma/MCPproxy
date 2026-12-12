@@ -2,7 +2,8 @@ import { expect, test } from '@playwright/test';
 import { createDb, createPool, users } from '@zorma/db';
 import { testDatabaseUrl } from '@zorma/db/testing';
 import { and, count, eq } from 'drizzle-orm';
-import { signInAs } from './browser';
+import { signInAs, viaProxy } from './browser';
+import { openSeed, seedServiceAccount, uniqueSuffix } from './seed';
 import { E2E_ADMIN, PUBLIC_ORIGIN } from './support';
 
 async function activeAdmins(): Promise<number> {
@@ -109,5 +110,75 @@ test.describe('users and groups', () => {
     await confirm.click();
     await expect(page).toHaveURL(/\/groups$/);
     await expect(page.getByRole('link', { name: groupName })).toHaveCount(0);
+  });
+
+  test('an administrator creates a token for a service account, shown once, and revokes it', async ({
+    page,
+    context,
+  }) => {
+    const seed = await openSeed();
+    const name = `e2e-robot-${uniqueSuffix()}`;
+    let robotId: string;
+    try {
+      robotId = await seedServiceAccount(seed, name);
+    } finally {
+      await seed.close();
+    }
+    // A fresh confirmation, so the dialog does not ask (the service requires one every time).
+    await signInAs(context, E2E_ADMIN.username, { reauthenticated: true });
+    await page.goto(`/users/${robotId}`);
+    await expect(page.getByRole('heading', { name, level: 1 })).toBeVisible();
+    await expect(
+      page.getByText('Create a token for the client that runs as this service account.'),
+    ).toBeVisible();
+
+    await page.getByRole('button', { name: 'Create token' }).click();
+    const dialog = page.getByRole('dialog', { name: `Create token for ${name}` });
+    await dialog.getByLabel('Name').fill('nightly backup');
+    // Tokens without expiry are off by default: no such choice.
+    await expect(dialog.getByText('Never expires')).toHaveCount(0);
+    await dialog.getByText('Read only').click();
+    await dialog.getByRole('button', { name: 'Create token' }).click();
+
+    const created = page.getByRole('dialog', { name: 'Token created' });
+    await expect(created).toBeVisible();
+    await created.getByRole('button', { name: 'Show token' }).click();
+    const plaintext = ((await created.getByLabel('Your new token').textContent()) ?? '').trim();
+    expect(plaintext).toMatch(/^zmcp_pat_[A-Za-z0-9_-]{24}_[A-Za-z0-9_-]{43}$/);
+    await created.getByRole('button', { name: 'I have stored it' }).click();
+    await expect(created).toBeHidden();
+
+    // The token works as the service account (no grants yet: an unknown server is a 404, not 401).
+    const response = await viaProxy(`${PUBLIC_ORIGIN}/mcp/no-such-server`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${plaintext}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(response.status).toBe(404);
+
+    // Listed without its secret, then revoked.
+    const row = page.getByRole('row').filter({ hasText: 'nightly backup' });
+    await expect(row).toContainText('up to read');
+    expect(await page.content()).not.toContain(plaintext);
+    await row.getByRole('button', { name: 'Revoke token nightly backup' }).click();
+    await page
+      .getByRole('alertdialog', { name: /Revoke/ })
+      .getByRole('button', { name: 'Revoke token' })
+      .click();
+    await expect(row).toContainText('Revoked');
+    const after = await viaProxy(`${PUBLIC_ORIGIN}/mcp/no-such-server`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${plaintext}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(after.status).toBe(401);
   });
 });

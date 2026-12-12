@@ -25,9 +25,10 @@ describe('setting definitions', () => {
       'session.absolute_timeout_hours': 12,
       'token.default_lifetime_days': 90,
       'token.max_lifetime_days': 365,
+      'token.service_account_no_expiry': false,
       'audit.retention_days': 90,
     });
-    expect(SETTING_KEYS).toHaveLength(5);
+    expect(SETTING_KEYS).toHaveLength(6);
     // TOTP is mandatory by design, not a setting.
     expect(isSettingKey('auth.require_totp_for_all')).toBe(false);
   });
@@ -95,6 +96,21 @@ describe.skipIf(!hasTestDatabase())('SettingsService (MySQL)', () => {
     await service.set(admin, 'token.default_lifetime_days', 90);
     expect(await service.get('token.default_lifetime_days')).toBe(90);
     expect(await t.db.select().from(settingsTable)).toHaveLength(1);
+  });
+
+  it('needs re-authentication to allow service-account tokens without expiry, not to forbid them', async () => {
+    const key = 'token.service_account_no_expiry';
+    expect(await service.get(key)).toBe(false);
+    expect(await service.set(admin, key, true)).toMatchObject({
+      ok: false,
+      error: { code: 'reauth_required' },
+    });
+    expect(await service.get(key)).toBe(false);
+    expect(await service.set(admin, key, 'yes')).toMatchObject({ ok: false });
+    expect((await service.set(admin, key, true, { reauthenticated: true })).ok).toBe(true);
+    expect(await service.get(key)).toBe(true);
+    expect((await service.set(admin, key, false)).ok).toBe(true);
+    expect(await service.get(key)).toBe(false);
   });
 
   it('keeps at least 30 days of audit retention and needs re-authentication to lower it', async () => {

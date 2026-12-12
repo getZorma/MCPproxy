@@ -15,7 +15,10 @@ import { generateToken } from './token-format.ts';
 export interface TokenExpirySettings {
   /** Lifetime when the user does not choose an expiry. */
   defaultLifetimeDays: number;
-  /** Longest lifetime a user may choose. Tokens never live forever. */
+  /**
+   * Longest lifetime a user may choose. Personal tokens never live forever; only an administrator
+   * may give a service account a token without expiry, when the settings allow it.
+   */
   maxLifetimeDays: number;
 }
 
@@ -60,8 +63,11 @@ export function maxTokenExpiry(
 
 export interface CreateTokenInput {
   name: string;
-  /** `undefined` → default lifetime from the settings. */
-  expiresAt?: Date;
+  /**
+   * `undefined` → default lifetime from the settings; `null` → never expires, only with
+   * `allowNoExpiry` (service accounts, when the settings allow it).
+   */
+  expiresAt?: Date | null;
   /** Per-token risk cap; `null`/`undefined` = no cap beyond the grants. */
   maxRisk?: Risk | null;
   /** Instance allow-list; `null`/`undefined` = every instance the user has grants for. */
@@ -91,10 +97,16 @@ export interface TokenMintOptions extends TokenServiceOptions {
    * the operation answers `reauth_required` and changes nothing.
    */
   reauthenticated: boolean;
+  /**
+   * Accept `expiresAt: null` (a token that never expires). The caller decides: only for service
+   * accounts, and only when `token.service_account_no_expiry` is on.
+   */
+  allowNoExpiry?: boolean;
 }
 
 export type CreateTokenError =
   | TokenExpiryError
+  | 'expiry_required'
   | 'invalid_name'
   | 'empty_instance_list'
   | 'unknown_instance'
@@ -105,7 +117,8 @@ export interface CreatedToken {
   publicId: string;
   /** Full token; returned exactly once and never stored. */
   plaintext: string;
-  expiresAt: Date;
+  /** `null`: never expires (service-account tokens only). */
+  expiresAt: Date | null;
 }
 
 export type TokenStatus = 'active' | 'expired' | 'revoked';
@@ -148,7 +161,12 @@ export async function createToken(
   const now = (options.now ?? systemClock)();
   const name = input.name.trim();
   if (name.length === 0 || name.length > TOKEN_NAME_MAX_LENGTH) return Result.err('invalid_name');
-  const expiry = resolveTokenExpiry(input.expiresAt, options.settings, now);
+  let expiry: Result<Date | null, TokenExpiryError | 'expiry_required'>;
+  if (input.expiresAt === null) {
+    expiry = options.allowNoExpiry ? Result.ok(null) : Result.err('expiry_required');
+  } else {
+    expiry = resolveTokenExpiry(input.expiresAt, options.settings, now);
+  }
   if (!expiry.ok) return expiry;
 
   const instanceIds = input.instanceIds == null ? null : [...new Set(input.instanceIds)];
@@ -185,7 +203,7 @@ async function insertToken(
     name: string;
     maxRisk: Risk | null;
     instanceIds: readonly InstanceId[] | null;
-    expiresAt: Date;
+    expiresAt: Date | null;
     createdAt: Date;
   },
 ): Promise<CreatedToken> {
@@ -361,7 +379,7 @@ export async function rotateToken(
       name: old.name ?? 'token',
       maxRisk: old.maxRisk,
       instanceIds: hadAllowList ? live.sort() : null,
-      expiresAt: old.expiresAt!,
+      expiresAt: old.expiresAt,
       createdAt: now,
     });
     await tx.update(apiTokens).set({ revokedAt: now }).where(eq(apiTokens.id, tokenId));

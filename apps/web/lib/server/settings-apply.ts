@@ -14,14 +14,14 @@ export type SetResult = { ok: true } | { ok: false; error: SetFailure };
  * retried after the others; the pass stops when nothing more can be written. Any other failure
  * (forbidden, re-authentication needed) stops at once. Returns the first failure left, if any.
  */
-export async function applyInDependencyOrder(
-  changes: readonly (readonly [SettingKey, number])[],
-  set: (key: SettingKey, value: number) => Promise<SetResult>,
+export async function applyInDependencyOrder<V>(
+  changes: readonly (readonly [SettingKey, V])[],
+  set: (key: SettingKey, value: V) => Promise<SetResult>,
 ): Promise<SetFailure | null> {
   let pending = [...changes];
   let lastFailure: SetFailure | null = null;
   while (pending.length > 0) {
-    const retry: (readonly [SettingKey, number])[] = [];
+    const retry: (readonly [SettingKey, V])[] = [];
     for (const change of pending) {
       const result = await set(change[0], change[1]);
       if (result.ok) continue;

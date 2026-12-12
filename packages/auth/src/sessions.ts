@@ -164,6 +164,7 @@ export async function validateSession(
       username: users.username,
       role: users.role,
       status: users.status,
+      kind: users.kind,
     })
     .from(sessions)
     .innerJoin(users, eq(users.id, sessions.userId))
@@ -178,6 +179,8 @@ export async function validateSession(
     return null;
   }
   if (row.status !== 'active') return null;
+  // Service accounts have no password and never sign in; a session row for one is never valid.
+  if (row.kind !== 'human') return null;
   // A password alone is not a sign-in: TOTP is mandatory.
   if (row.mfaAt === null && !options.allowPending) return null;
 

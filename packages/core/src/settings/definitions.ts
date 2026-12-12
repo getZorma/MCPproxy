@@ -31,6 +31,15 @@ export const SETTING_DEFINITIONS = {
     default: 365,
   },
   /**
+   * Whether administrators may create tokens for service accounts that never expire. Off by
+   * default; personal tokens of people always expire. Turning it on needs a recent
+   * re-authentication.
+   */
+  'token.service_account_no_expiry': {
+    schema: z.boolean(),
+    default: false,
+  },
+  /**
    * Audit rows older than this are purged by the daily job. At least 30 days, so the trail cannot
    * be wiped quietly; lowering it needs a recent re-authentication (see `SettingsService.set`).
    * TOTP is mandatory by design and therefore not a setting.
@@ -66,6 +75,7 @@ export function changeNeedsReauth<K extends SettingKey>(
   after: SettingValue<K>,
 ): boolean {
   if (key === 'audit.retention_days') return (after as number) < (before as number);
+  if (key === 'token.service_account_no_expiry') return after === true && before !== true;
   return false;
 }
 

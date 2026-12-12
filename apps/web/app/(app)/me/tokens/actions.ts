@@ -63,7 +63,7 @@ export const createTokenAction = action(
         reauthenticated: ctx.reauthenticated,
       }),
     );
-    return { plaintext: created.plaintext, expiresAt: created.expiresAt.toISOString() };
+    return { plaintext: created.plaintext, expiresAt: created.expiresAt?.toISOString() ?? null };
   },
 );
 
@@ -78,7 +78,7 @@ export const rotateTokenAction = action(z.object({ id: uuidSchema }), {}, async 
       reauthenticated: ctx.reauthenticated,
     }),
   );
-  return { plaintext: rotated.plaintext, expiresAt: rotated.expiresAt.toISOString() };
+  return { plaintext: rotated.plaintext, expiresAt: rotated.expiresAt?.toISOString() ?? null };
 });
 
 export const revokeTokenAction = action(z.object({ id: uuidSchema }), {}, async ({ id }, ctx) => {

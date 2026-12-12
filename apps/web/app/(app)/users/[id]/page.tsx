@@ -7,6 +7,7 @@ import { AccountActions, DeleteUser, EmailForm } from '@/components/identity/acc
 import { EffectiveAccess } from '@/components/identity/effective-access';
 import { MembershipDialog } from '@/components/identity/membership-dialog';
 import { RemoveMemberButton } from '@/components/identity/remove-member-button';
+import { ServiceTokenButton } from '@/components/identity/service-token-button';
 import { TokenRevokeButton } from '@/components/identity/token-revoke-button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
@@ -17,6 +18,7 @@ import { groupIdsOfUser, pageValue } from '@/lib/server/identity-admin';
 import { requireAdmin } from '@/lib/server/session';
 import { formatTimestamp } from '@/lib/ui/identity';
 import { firstParam, type SearchParams } from '@/lib/ui/search-params';
+import { expiryChoice } from '@/lib/ui/token-time';
 
 export const metadata = { title: 'User' };
 
@@ -33,13 +35,16 @@ export default async function UserPage({
   const services = await getServices();
 
   const user = pageValue(await services.users.getUser(actor, id));
-  const [groupList, memberOf, tokenResult, instanceResult, explained] = await Promise.all([
-    services.groups.listGroups(actor),
-    groupIdsOfUser(services, user.id),
-    services.tokens.list(actor, { userId: user.id as UserId, includeRevoked: true }),
-    services.instances.listInstances(actor),
-    services.explainAccess(user.id),
-  ]);
+  const [groupList, memberOf, tokenResult, instanceResult, explained, expirySettings] =
+    await Promise.all([
+      services.groups.listGroups(actor),
+      groupIdsOfUser(services, user.id),
+      services.tokens.list(actor, { userId: user.id as UserId, includeRevoked: true }),
+      services.instances.listInstances(actor),
+      services.explainAccess(user.id),
+      services.tokens.expirySettings(),
+    ]);
+  const isService = user.kind === 'service';
   const groups = pageValue(groupList);
   const tokens = tokenResult.ok ? tokenResult.value : [];
   const slugById = new Map(
@@ -262,7 +267,25 @@ export default async function UserPage({
 
       <Section
         title="Tokens"
-        description="Personal access tokens of this user. Secrets are never shown; revoking stops a token immediately."
+        description={
+          isService
+            ? 'Tokens of this service account. Create one here; the secret is shown once. Revoking stops a token immediately.'
+            : 'Personal access tokens of this user. Secrets are never shown; revoking stops a token immediately.'
+        }
+        actions={
+          isService && user.status === 'active' ? (
+            <ServiceTokenButton
+              userId={user.id}
+              username={user.username}
+              servers={(instanceResult.ok ? instanceResult.value : [])
+                .filter((i) => explained.some((e) => e.instanceId === i.id))
+                .map((i) => ({ id: i.id, name: i.displayName, slug: i.slug }))}
+              expiry={expiryChoice(expirySettings, new Date())}
+              maxLifetimeDays={expirySettings.maxLifetimeDays}
+              allowNoExpiry={expirySettings.serviceAccountNoExpiry}
+            />
+          ) : null
+        }
       >
         <DataTable
           caption={`Tokens of ${user.username}`}
@@ -271,7 +294,16 @@ export default async function UserPage({
           getRowId={(token) => token.id}
           pathname={pathname}
           searchParams={query}
-          empty={<EmptyState title="No tokens" description="This user has not created a token." />}
+          empty={
+            <EmptyState
+              title="No tokens"
+              description={
+                isService
+                  ? 'Create a token for the client that runs as this service account.'
+                  : 'This user has not created a token.'
+              }
+            />
+          }
         />
       </Section>
 

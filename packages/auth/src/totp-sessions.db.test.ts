@@ -332,6 +332,17 @@ describe.skipIf(!hasTestDatabase())('TOTP and sessions (MySQL)', () => {
       expect(await validateSession(t.db, token, { now: clock.now })).toBeNull();
     });
 
+    it('never accepts a session of a service account', async () => {
+      const userId = await createUser(t.db, { kind: 'service' });
+      const { token } = await createSession(
+        t.db,
+        { userId, mfaAt: clock.now() },
+        { now: clock.now },
+      );
+      expect(await validateSession(t.db, token, { now: clock.now })).toBeNull();
+      expect(await validateSession(t.db, token, { now: clock.now, allowPending: true })).toBeNull();
+    });
+
     it('rotates the id and CSRF secret while keeping MFA and re-auth state', async () => {
       const userId = await createUser(t.db);
       const { token, session } = await createSession(

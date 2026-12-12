@@ -176,7 +176,7 @@ A summary of the last 24 hours (**Allowed**, **Denied**, **Errors**), the latest
 | ------------ | --------------------------------------------------------------------------------------------------------------- |
 | **Username** | 3 to 64 letters, digits, dots, dashes or underscores, starting with a letter or digit. Unique.                  |
 | **Email**    | Optional. For contact only.                                                                                     |
-| **Kind**     | **Person** signs in to the dashboard. **Service account** has no password and no sign-in; it only holds grants. |
+| **Kind**     | **Person** signs in to the dashboard. **Service account** has no password and no sign-in; it holds grants and tokens that an administrator creates for it. |
 | **Role**     | **User** or **Administrator**. Service accounts are always users.                                               |
 
 ### Invite links
@@ -187,7 +187,7 @@ Creating a person shows an **invite link**. Send it to them through a channel yo
 
 ### User page
 
-The page shows profile data, tokens (with last use and address; you can revoke them), group memberships and **Effective access**: which tools the user may use on each server and where the access comes from. Use it to answer "why can or can't this person do X?".
+The page shows profile data, tokens (with last use and address; you can revoke them, and create them for a service account), group memberships and **Effective access**: which tools the user may use on each server and where the access comes from. Use it to answer "why can or can't this person do X?".
 
 Actions on the page:
 
@@ -201,7 +201,11 @@ Actions on the page:
 
 The gateway always keeps one administrator who can sign in. Disabling, demoting or deleting the last one is refused with "This is the last administrator who can sign in", and an administrator who cannot sign in cannot be removed while no other administrator can ("No other administrator can sign in, so this administrator cannot be removed"). Create or promote another administrator first.
 
-Note: the dashboard has no page for creating tokens on behalf of another account, and a service account cannot sign in. Use a person account for automation that needs a token (see [Example 3](#example-3-read-only-token-for-an-unattended-agent)).
+### Tokens for service accounts
+
+A service account never signs in, so an administrator creates its tokens: on the account's page, **Tokens → Create token** (name, expiry, servers, risk limit, like a personal token). Creating one always needs a fresh confirmation, because whoever holds the token acts as that account. The token is shown **once**; copy it into the client's configuration. The page lists the account's tokens with last use and address; **Revoke** stops one immediately. People create their own tokens under **My tokens**; administrators cannot create tokens for them.
+
+A service-account token expires like any other, at most **Maximum token lifetime** from now. If **Settings → Allow service-account tokens that never expire** is on (off by default; turning it on needs a fresh confirmation), the dialog also offers **Never expires**. Personal tokens always expire. Creating and revoking are recorded as `token.create` and `token.revoke` in the admin audit log, with the owner.
 
 ## Groups
 
@@ -263,9 +267,9 @@ Result: Alex gets everything `ops` has, plus `pve_guest_stop` (union of grants).
 
 Goal: a monitoring agent that lists guests and tasks and must never change anything.
 
-1. Create a user `monitor-agent` of kind **Person**. Accept the invite (set a password and an authenticator) so the account can create a token.
+1. Create a user `monitor-agent` of kind **Service account**. It cannot sign in, so nobody has a password or authenticator to lose for it.
 2. `proxmox-lab` → **Access → Add grant**: user `monitor-agent`, scope **Up to risk level**, **Read**. No confirmation needed beyond the grant (read level).
-3. As `monitor-agent`: **My tokens → Create token**, **Only for selected servers**: `proxmox-lab`, **Risk limit**: **Read only**, with an expiry.
+3. On the user page of `monitor-agent`: **Tokens → Create token**, **Only for selected servers**: `proxmox-lab`, **Risk limit**: **Read only**, with an expiry. Confirm with your password and code; copy the token, it is shown once.
 4. Put the token into the agent's configuration.
 
 Result: the agent sees only the 19 read tools. Even if someone later grants the account more, the token cannot go above read. If the token leaks, revoke it.
@@ -304,9 +308,9 @@ The reason: these actions widen access, change which server receives a credentia
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Servers         | Creating a server in insecure TLS mode; changing the base URL; rotating credentials; changing any TLS setting; deleting a server; raising the risk cap; switching a write or destructive tool back on (one or in bulk); enabling a disabled server. |
 | Access          | Adding or extending a grant at write level or above (a grant that includes destructive tools also needs the slug typed); adding a member to a group whose grants reach write level or above. |
-| Users           | Creating an administrator; changing anyone's role; disabling or enabling an administrator; resetting an administrator's password; deleting a user; resetting two-factor.                     |
-| Settings        | Lowering the audit retention.                                                                                                                                                                |
-| Your own tokens | Creating a token without a risk limit (or with the destructive limit); regenerating recovery codes.                                                                                          |
+| Users           | Creating an administrator; changing anyone's role; disabling or enabling an administrator; resetting an administrator's password; deleting a user; resetting two-factor; creating a token for a service account. |
+| Settings        | Lowering the audit retention; allowing service-account tokens that never expire.                                                                                                            |
+| Your own tokens | Creating or rotating a token without a risk limit (or with the destructive limit); regenerating recovery codes.                                                                              |
 
 No confirmation is needed to take access away or to stop things: removing a grant, removing a group member, disabling a server (the emergency stop), switching tools off, lowering the risk cap, revoking tokens, disabling a regular user.
 
@@ -346,6 +350,7 @@ Users see their own calls under **My activity**, without deny reasons.
 | Default token lifetime | 90 days  | 1 to 3650 days    | Preselected when someone creates a token. Must not exceed the maximum.                        |
 | Maximum token lifetime | 365 days | 1 to 3650 days    | No token can live longer. Existing tokens keep their expiry.                                  |
 | Audit log retention    | 90 days  | 30 to 3650 days   | Older audit rows are deleted for good by a daily job. Lowering it needs a fresh confirmation. |
+| Allow service-account tokens that never expire | Off | on / off | Lets administrators choose **Never expires** for a service account's token. Personal tokens always expire. Turning it on needs a fresh confirmation; turning it off does not change existing tokens. |
 
 **Deployment** (read-only): the public base URL, the version and commit if the image provides them, and whether the database schema is up to date ("Migrations pending" means the application is newer than its database).
 
