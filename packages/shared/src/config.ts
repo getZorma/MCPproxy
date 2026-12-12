@@ -114,7 +114,14 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
       if (url.protocol !== 'https:' && url.protocol !== 'http:') {
         problems.push('PUBLIC_BASE_URL: must start with https:// (or http:// outside production)');
       } else if (url.protocol === 'http:' && production) {
-        problems.push('PUBLIC_BASE_URL: must be https:// when NODE_ENV=production');
+        problems.push(
+          [
+            `PUBLIC_BASE_URL: must be https:// when NODE_ENV=production (got ${url.origin}).`,
+            'The production server (pnpm start, the container) only runs behind a TLS reverse proxy:',
+            'set PUBLIC_BASE_URL to the https:// origin the proxy serves, e.g. https://mcp.example.com.',
+            'For local development use `pnpm dev` instead, which accepts http://localhost:3000.',
+          ].join('\n    '),
+        );
       } else if (url.username || url.password) {
         problems.push('PUBLIC_BASE_URL: must not contain credentials');
       } else if ((url.pathname !== '/' && url.pathname !== '') || url.search || url.hash) {

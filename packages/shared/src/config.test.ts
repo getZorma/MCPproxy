@@ -72,9 +72,14 @@ describe('parseConfig', () => {
 
   describe('PUBLIC_BASE_URL', () => {
     it('must be https in production', () => {
-      expect(problems({ ...base, PUBLIC_BASE_URL: 'http://mcp.example.com' })).toEqual([
-        'PUBLIC_BASE_URL: must be https:// when NODE_ENV=production',
-      ]);
+      const found = problems({ ...base, PUBLIC_BASE_URL: 'http://mcp.example.com' });
+      expect(found).toHaveLength(1);
+      // The message says what to do, not only what is wrong.
+      expect(found[0]).toMatch(
+        /^PUBLIC_BASE_URL: must be https:\/\/ when NODE_ENV=production \(got http:\/\/mcp\.example\.com\)\./,
+      );
+      expect(found[0]).toMatch(/set PUBLIC_BASE_URL to the https:\/\/ origin/);
+      expect(found[0]).toMatch(/use `pnpm dev`/);
     });
 
     it('may be http outside production, and cookies then lose Secure', () => {
