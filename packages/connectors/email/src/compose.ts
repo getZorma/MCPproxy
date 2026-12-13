@@ -455,7 +455,7 @@ export async function composeReply(input: ReplyInput): Promise<ComposedMessage> 
 }
 
 function joinBody(text: string, appended: string): string {
-  const head = text.replace(/\s+$/, '');
+  const head = text.trimEnd();
   return head ? `${head}\n\n${appended}` : appended;
 }
 

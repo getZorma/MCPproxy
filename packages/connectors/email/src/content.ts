@@ -57,6 +57,14 @@ const CONTROL_EXCEPT_TAB_LF_RE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
 // eslint-disable-next-line no-control-regex -- matching control characters is the point
 const CONTROL_RE = /[\u0000-\u001F\u007F-\u009F]/g;
 
+/**
+ * Blanks before a line break / at a line end. The lookbehind lets a match start only at the first
+ * blank of a run: without it a long run of blanks that is not followed by a line break is
+ * retried from every position, which is quadratic and lets one message block the event loop.
+ */
+const TRAILING_BLANKS_RE = /(?<![ \t])[ \t]+\n/g;
+const LINE_END_BLANKS_RE = /(?<![ \t])[ \t]+$/gm;
+
 /** Removes invisible and bidi characters (see `INVISIBLE_RE`); used for display names too. */
 export function stripInvisible(value: string): string {
   return value.replace(INVISIBLE_RE, '');
@@ -115,7 +123,7 @@ export function cleanText(value: string | null | undefined, options: CleanTextOp
       .replace(CONTROL_EXCEPT_TAB_LF_RE, '')
       .replace(INVISIBLE_RE, '')
       .normalize('NFC')
-      .replace(/[ \t]+\n/g, '\n')
+      .replace(TRAILING_BLANKS_RE, '\n')
       .replace(/\n{4,}/g, '\n\n\n')
       .replace(/^\n+/, '')
       .trimEnd();
@@ -165,7 +173,7 @@ interface CssLength {
 }
 
 function parseLength(raw: string): CssLength | undefined {
-  const m = /^([+-]?(?:\d+\.?\d*|\.\d+))([a-z%]*)$/.exec(raw.trim());
+  const m = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)([a-z%]*)$/.exec(raw.trim());
   if (!m) return undefined;
   return { value: Number(m[1]), unit: m[2] ?? '' };
 }
@@ -203,11 +211,14 @@ function isTransparentColor(raw: string): boolean {
   const v = raw.replace(/\s+/g, '');
   if (v === 'transparent') return true;
   if (/^#(?:[0-9a-f]{3}0|[0-9a-f]{6}00)$/.test(v)) return true;
+  // `v` has no whitespace any more: `rgb(0 0 0 / 0)` arrives as `rgb(000/0)`, so the alpha is
+  // whatever follows a slash, or the fourth comma-separated value.
   const fn = /^(?:rgba?|hsla?)\((.*)\)$/.exec(v);
   if (fn?.[1]) {
-    const parts = fn[1].split(/[,/]/);
-    if (parts.length === 4) {
-      const alpha = parts[3] ?? '';
+    const slash = fn[1].split('/');
+    const parts = slash.length === 2 ? slash : fn[1].split(',');
+    if (slash.length === 2 || parts.length === 4) {
+      const alpha = parts[parts.length - 1] ?? '';
       const n = alpha.endsWith('%') ? Number(alpha.slice(0, -1)) / 100 : Number(alpha);
       return Number.isFinite(n) && n <= 0.05;
     }
@@ -233,6 +244,20 @@ function parseStyle(style: string): Map<string, string> {
   return out;
 }
 
+/**
+ * The size part of a `font` shorthand (`[style] [weight] size[/line-height] family`): the first
+ * token that is a length or percentage, or a bare `0`. Unitless numbers other than 0 are weights.
+ */
+function fontShorthandSize(font: string | undefined): string | undefined {
+  if (font === undefined) return undefined;
+  for (const token of font.split(/\s+/)) {
+    const size = token.split('/')[0] ?? '';
+    const len = parseLength(size);
+    if (len && (len.unit !== '' || len.value === 0)) return size;
+  }
+  return undefined;
+}
+
 /** Off-screen distance from which positioned or indented content counts as hidden. */
 const OFFSCREEN_PX = 1000;
 
@@ -248,7 +273,7 @@ function hiddenByStyle(style: string): boolean {
     const n = opacity.endsWith('%') ? Number(opacity.slice(0, -1)) / 100 : Number(opacity);
     if (Number.isFinite(n) && n <= 0.05) return true;
   }
-  const fontSize = get('font-size');
+  const fontSize = get('font-size') ?? fontShorthandSize(get('font'));
   if (fontSize !== undefined) {
     const len = parseLength(fontSize);
     if (len) {
@@ -456,10 +481,7 @@ export function htmlToSafeText(html: string): string {
     html.length > MAX_HTML_INPUT_CHARS ? html.slice(0, MAX_HTML_INPUT_CHARS) : html,
   );
   const text = convertHtml(`<${ROOT_TAG}>${input}</${ROOT_TAG}>`);
-  return text
-    .replace(/[ \t]+$/gm, '')
-    .replace(/^\n+/, '')
-    .replace(/\s+$/, '');
+  return text.replace(LINE_END_BLANKS_RE, '').replace(/^\n+/, '').trimEnd();
 }
 
 /** Tags after which the HTML is cut: parsing and conversion cost grow with the element count. */
@@ -482,9 +504,12 @@ const OPTIONAL_END = new Set(
  */
 function boundHtml(html: string): string {
   const tagRe = /<!--[\s\S]*?(?:-->|$)|<(\/?)([A-Za-z][A-Za-z0-9:-]*)\b[^>]*?(\/?)>/g;
+  // Only the part up to the last `>` can hold a complete tag. Scanning past it would retry the
+  // tag pattern from every `<` to the end of the input (quadratic for `<a <a <a …`).
+  const scanned = html.slice(0, html.lastIndexOf('>') + 1);
   let depth = 0;
   let tags = 0;
-  for (let m = tagRe.exec(html); m; m = tagRe.exec(html)) {
+  for (let m = tagRe.exec(scanned); m; m = tagRe.exec(scanned)) {
     const name = m[2]?.toLowerCase();
     if (!name) continue;
     tags += 1;
