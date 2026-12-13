@@ -28,6 +28,8 @@
 #    --mcp-origins <list|none>  browser origins allowed to call /mcp/*, e.g. https://app.example.com
 #    --images <file.tar.gz>     load the images from a file instead of the registry (no internet)
 #    --image <name:tag>         use another image, for example from your own registry
+#    --no-updater               switch the "updater" service off (updates then only with ./setup.sh update, not in the
+#                               dashboard); --updater switches it on again. It has access to Docker, see docs/deployment.md
 #
 #  setup.sh writes docker-compose.yml, .env and the master key (secrets/master.key) itself.
 #  TLS is not part of this stack: you run the reverse proxy; what it has to do is described in
@@ -50,7 +52,7 @@ die() { printf '\n✗ %s\n' "$*" >&2; exit 1; }
 
 # --- arguments --------------------------------------------------------------------
 cmd=install; url=""; port=""; hops=""; admin_cidrs=""; mcp_origins=""
-images_archive=""; image_override=""; restore_from=""; logs_service=""; recover_args=()
+images_archive=""; image_override=""; restore_from=""; logs_service=""; recover_args=(); updater_mode=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     install) cmd=install ;;
@@ -66,6 +68,8 @@ while [[ $# -gt 0 ]]; do
     --mcp-origins) mcp_origins=${2:?--mcp-origins needs a value (a list or none)}; shift ;;
     --images) images_archive=${2:?--images needs a file}; shift ;;
     --image) image_override=${2:?--image needs a value}; shift ;;
+    --updater) updater_mode=on ;;
+    --no-updater) updater_mode=off ;;
     -h | --help) sed -n '2,/^set -euo/p' "$0" | grep '^#' | grep -v '^# ===' | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "Unknown option: $1 (help: ./setup.sh --help)" ;;
   esac
@@ -231,6 +235,42 @@ EOF
   umask 022
 }
 
+# Section of the .env for updates from the dashboard (service "updater", see deploy/updater)
+updater_env_block() {
+  cat << 'EOF'
+
+# Updates from the dashboard (service "updater" with access to Docker). Switch on/off: ./setup.sh --updater / --no-updater
+# ZORMA_DIR is the installation folder (the updater runs setup.sh update there), ZORMA_RELEASE_URL the source of new
+# versions and UPDATER_TOKEN the password between the app and the updater (empty = updater off).
+ZORMA_DIR=
+ZORMA_UPDATER_IMAGE=
+ZORMA_RELEASE_URL=
+UPDATER_TOKEN=
+COMPOSE_PROFILES=
+EOF
+}
+
+# Updater for updates from the dashboard: on by default for release installations, afterwards the administrator's choice
+# stands. An installation built from the source tree has no update source, there it stays off.
+configure_updater() {
+  local fresh=0
+  if ! grep -q '^ZORMA_DIR=' .env; then fresh=1; updater_env_block >> .env; fi
+  env_set ZORMA_DIR "$dir"
+  env_set ZORMA_UPDATER_IMAGE "$updater_image"
+  if [[ $EMBEDDED == 1 && $ZORMA_RELEASE_URL != @@* ]]; then env_set ZORMA_RELEASE_URL "$ZORMA_RELEASE_URL"; fi
+  local mode=$updater_mode
+  if [[ -z $mode && $fresh == 1 && $EMBEDDED == 1 ]]; then mode=on; fi
+  if [[ $mode == on ]]; then
+    [[ $EMBEDDED == 1 ]] || die "The updater needs a release installation (it runs the installer from the release)."
+    env_set COMPOSE_PROFILES updater
+    [[ -n $(env_get UPDATER_TOKEN) ]] || env_set UPDATER_TOKEN "$(random_hex)"
+  elif [[ $mode == off ]]; then
+    env_set COMPOSE_PROFILES ""
+    # Without the token the dashboard knows there is no updater and says how to switch it on
+    env_set UPDATER_TOKEN ""
+  fi
+}
+
 # Adds values missing in older installations and applies the options
 upgrade_env() {
   [[ -n $(env_get MYSQL_PASSWORD) ]] || die ".env has no MYSQL_PASSWORD. Restore .env from a backup (env.backup)."
@@ -248,6 +288,7 @@ upgrade_env() {
   if [[ -n $admin_cidrs ]]; then env_set ADMIN_ALLOWED_CIDRS "$([[ $admin_cidrs == none ]] || echo "$admin_cidrs")"; fi
   if [[ -n $mcp_origins ]]; then env_set MCP_ALLOWED_ORIGINS "$([[ $mcp_origins == none ]] || echo "$mcp_origins")"; fi
   env_set ZORMA_IMAGE "$image"
+  configure_updater
   if [[ $(env_get ZORMA_HTTP_BIND) != *:* ]]; then
     warn "The app listens on all interfaces (port $(env_get ZORMA_HTTP_BIND)). It believes the X-Forwarded-For header of"
     warn "whoever connects, so a firewall must make sure that only your reverse proxy can reach this port."
@@ -279,12 +320,13 @@ provide_images() {
     docker build -q -f "$repo/docker/Dockerfile" -t "$image" \
       --build-arg ZORMA_VERSION=dev \
       --build-arg ZORMA_COMMIT="$(git -C "$repo" rev-parse --short=12 HEAD 2> /dev/null || true)" "$repo" > /dev/null
+    docker build -q -t "$updater_image" "$repo/deploy/updater" > /dev/null
     compose pull -q mysql > /dev/null 2>&1 || compose pull mysql
   elif all_images_present; then
     say "The images are already present ($image)."
   else
     say "Pulling the images ($image) …"
-    compose pull -q || die "Could not pull the images. For a private registry run 'docker login' first; without internet use --images."
+    compose pull -q || die "Could not pull the images. For a private registry run 'docker login' first and provide the -updater image next to the app image (or use --no-updater); without internet use --images."
   fi
 }
 
@@ -383,6 +425,9 @@ install() {
     image="zorma-mcptools:dev"
   fi
 
+  # The updater image for updates from the dashboard: same registry and version, tag with the suffix -updater
+  updater_image="${image}-updater"
+
   if [[ $first == 1 ]]; then
     say "New installation in $dir"
     ask_url
@@ -465,7 +510,8 @@ self_update() {
   cp "$tmp" "$script_dir/setup.sh"
   chmod +x "$script_dir/setup.sh"
   exec "$script_dir/setup.sh" install ${url:+--url "$url"} ${port:+--port "$port"} ${hops:+--proxy-hops "$hops"} \
-    ${admin_cidrs:+--admin-cidrs "$admin_cidrs"} ${mcp_origins:+--mcp-origins "$mcp_origins"}
+    ${admin_cidrs:+--admin-cidrs "$admin_cidrs"} ${mcp_origins:+--mcp-origins "$mcp_origins"} \
+    ${updater_mode:+--$([[ $updater_mode == on ]] || echo no-)updater}
 }
 
 case $cmd in

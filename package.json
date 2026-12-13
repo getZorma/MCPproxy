@@ -13,7 +13,7 @@
     "start": "pnpm --filter web start",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
-    "typecheck": "pnpm -r --workspace-concurrency=4 typecheck",
+    "typecheck": "pnpm -r --workspace-concurrency=4 typecheck && tsc --noEmit -p deploy/updater",
     "test": "vitest run",
     "test:watch": "vitest",
     "build": "pnpm --filter web build",
