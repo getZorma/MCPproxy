@@ -83,6 +83,9 @@ jobs:
             --build-arg ZORMA_VERSION="0.0.0-ci.${GITHUB_RUN_NUMBER}" \
             --build-arg ZORMA_COMMIT="${GITHUB_SHA::12}" .
 
+      - name: Build updater image
+        run: docker build --tag zorma-mcptools-updater:ci deploy/updater
+
       - name: Image runs as a non-root user without dev dependencies
         run: |
           test "$(docker run --rm --entrypoint id zorma-mcptools:ci -u)" != 0

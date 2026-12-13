@@ -21,7 +21,7 @@ One Next.js app serves the dashboard and the MCP endpoints. MySQL 8.4 stores eve
 - **Audit log.** Every tool call, allowed or denied, and every dashboard change, with filters, CSV export and a retention period.
 - **Encrypted secrets.** Upstream credentials and authenticator seeds are encrypted with AES-256-GCM using a key file you control.
 - **Connect snippets.** Ready-made configuration for Claude Code, Cursor, VS Code, Claude Desktop (through `mcp-remote`) and curl.
-- **Operations.** Health endpoints, graceful shutdown (running MCP calls get 20 seconds to finish), a proxy diagnostics page in the dashboard, and an `admin-recover` command for a locked-out administrator.
+- **Operations.** Health endpoints, graceful shutdown (running MCP calls get 20 seconds to finish), a proxy diagnostics page in the dashboard, an `admin-recover` command for a locked-out administrator, and **updates from the dashboard**: Settings › Updates shows new releases and installs them with one click (database backup, new images, restart). A small `updater` service with Docker access does the work; `./setup.sh --no-updater` switches it off.
 
 ## How it works
 
@@ -118,6 +118,7 @@ packages/
   gateway/                MCP request handling (framework-free)
   jobs/                   in-process scheduler: health checks, purges
 docker/                   Dockerfile and entrypoint
+deploy/updater/           the updater service (updates from the dashboard)
 scripts/                  setup.sh (install, update, backup) and the release installer build
 docs/                     documentation (below)
 compose.yaml              MySQL for development and tests

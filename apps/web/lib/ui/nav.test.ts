@@ -13,3 +13,20 @@ describe('navigation', () => {
     expect(isActivePath('/servers-old', '/servers')).toBe(false);
   });
 });
+
+describe('update hint', () => {
+  const settings = (sections: ReturnType<typeof navFor>) =>
+    sections.flatMap((s) => s.items).find((item) => item.href === '/settings');
+
+  it('marks Settings for admins when an update is available', () => {
+    expect(settings(navFor('admin', { updateAvailable: true }))?.attention).toBe(
+      'Update available',
+    );
+    expect(settings(navFor('admin', { updateAvailable: false }))?.attention).toBeUndefined();
+    expect(settings(navFor('admin'))?.attention).toBeUndefined();
+  });
+
+  it('never shows anything to plain users', () => {
+    expect(settings(navFor('user', { updateAvailable: true }))).toBeUndefined();
+  });
+});

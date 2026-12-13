@@ -7,9 +7,11 @@ import { cn } from '@/components/ui/cn';
 import { getDeploymentInfo } from '@/lib/server/deployment';
 import { getServices } from '@/lib/server/container';
 import { requireAdmin } from '@/lib/server/session';
+import { peekUpdateOverview } from '@/lib/server/updates';
 import { diagnoseProxy, type CheckStatus } from '@/lib/ui/proxy-diagnostics';
 import { settingsToForm } from '@/lib/ui/settings-fields';
 import { SettingsForm } from './settings-form';
+import { UpdatesSection } from './updates-section';
 
 export const metadata: Metadata = { title: 'Settings' };
 
@@ -23,10 +25,11 @@ const STATUS: Record<CheckStatus, { label: string; icon: typeof Info; tone: stri
 export default async function SettingsPage() {
   await requireAdmin();
   const services = await getServices();
-  const [settings, deployment, requestHeaders] = await Promise.all([
+  const [settings, deployment, requestHeaders, updates] = await Promise.all([
     services.settings.getAll(),
     getDeploymentInfo(),
     headers(),
+    peekUpdateOverview(),
   ]);
   const checks = diagnoseProxy({
     headers: requestHeaders,
@@ -48,6 +51,8 @@ export default async function SettingsPage() {
       >
         <SettingsForm initial={settingsToForm(settings)} />
       </Section>
+
+      <UpdatesSection initial={updates} />
 
       <Section
         title="Deployment"

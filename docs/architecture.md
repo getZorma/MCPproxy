@@ -60,6 +60,7 @@ packages/
   gateway/           framework-free MCP request handling: createGateway(deps).handle(req, slug) → Response
   jobs/              in-process scheduler (health checks, purges, last-used flush)
 docker/              Dockerfile, entrypoint, bundled migrate step (migrate.mjs) and operator commands (admin.mjs)
+deploy/updater/      the `updater` service for updates from the dashboard (its own small image, not part of the app)
 compose.yaml         MySQL for development and tests
 ```
 
