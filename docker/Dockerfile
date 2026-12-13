@@ -16,6 +16,7 @@ COPY apps/web/package.json apps/web/
 COPY packages/auth/package.json packages/auth/
 COPY packages/connector-sdk/package.json packages/connector-sdk/
 COPY packages/connectors/email/package.json packages/connectors/email/
+COPY packages/connectors/paperless/package.json packages/connectors/paperless/
 COPY packages/connectors/proxmox/package.json packages/connectors/proxmox/
 COPY packages/core/package.json packages/core/
 COPY packages/db/package.json packages/db/

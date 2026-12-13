@@ -430,9 +430,10 @@ export function createUpstreamDispatcher(
 
 export interface UpstreamRequest {
   url: string | URL;
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   headers?: Record<string, string>;
-  body?: string;
+  /** Request body; binary payloads (e.g. multipart uploads) are sent as given. */
+  body?: string | Uint8Array;
   signal?: AbortSignal;
   /** Overall deadline for the request including the body (default 30 s). */
   timeoutMs?: number;

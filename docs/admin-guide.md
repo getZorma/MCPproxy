@@ -2,7 +2,7 @@
 
 This guide is for the people who run the gateway's dashboard: first-run setup, MCP servers, users, groups, access, audit and settings. Installing the gateway and its reverse proxy is covered in [Deployment](deployment.md). Design decisions are in [Architecture](architecture.md).
 
-Related: [User guide](user-guide.md) · [Proxmox connector](proxmox.md) · [E-mail connector](email.md) · [Security](security.md)
+Related: [User guide](user-guide.md) · [Proxmox connector](proxmox.md) · [E-mail connector](email.md) · [Paperless-ngx connector](paperless.md) · [Security](security.md)
 
 Contents: [Concepts](#concepts) · [First run](#first-run) · [Create a server](#create-a-server) · [Server pages](#server-pages) · [User-owned servers](#user-owned-servers) · [Users](#users) · [Groups](#groups) · [Permissions](#permissions) · [Re-authentication](#re-authentication) · [Audit log](#audit-log) · [Settings](#settings) · [Proxy diagnostics](#proxy-diagnostics) · [Troubleshooting](#troubleshooting)
 
@@ -59,7 +59,7 @@ Store the recovery codes offline, and make a second administrator account soon. 
 
 ### 1. Connector
 
-Choose a connector. There are two: **Proxmox VE** (32 tools) and **E-mail (IMAP/SMTP)** (15 tools). Before you continue, prepare what the connector signs in with: an API token in Proxmox (see [Proxmox connector](proxmox.md#prepare-proxmox)), or a mailbox with an app password (see [E-mail connector](email.md#prepare-a-mailbox)).
+Choose a connector. There are three: **Proxmox VE** (32 tools), **E-mail (IMAP/SMTP)** (15 tools) and **Paperless-ngx** (13 tools). Before you continue, prepare what the connector signs in with: an API token in Proxmox (see [Proxmox connector](proxmox.md#prepare-proxmox)), a mailbox with an app password (see [E-mail connector](email.md#prepare-a-mailbox)), or an API token of a dedicated Paperless-ngx user (see [Paperless-ngx connector](paperless.md#prepare-paperless-ngx)).
 
 ### 2. Configure
 

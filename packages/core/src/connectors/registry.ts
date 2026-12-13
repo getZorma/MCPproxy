@@ -1,5 +1,6 @@
 import type { AnyConnectorDefinition } from '@zorma/connector-sdk';
 import { emailConnector } from '@zorma/connector-email';
+import { paperlessConnector } from '@zorma/connector-paperless';
 import { proxmoxConnector } from '@zorma/connector-proxmox';
 import { describeConnector, type ConnectorDescription } from './describe.ts';
 
@@ -37,6 +38,7 @@ export function createConnectorRegistry(
 export const compiledInConnectors: readonly AnyConnectorDefinition[] = [
   proxmoxConnector,
   emailConnector,
+  paperlessConnector,
 ];
 
 let defaultRegistry: ConnectorRegistry | undefined;

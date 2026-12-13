@@ -16,6 +16,7 @@
     "@heroui/styles": "3.2.9",
     "@zorma/auth": "workspace:*",
     "@zorma/connector-email": "workspace:*",
+    "@zorma/connector-paperless": "workspace:*",
     "@zorma/connector-proxmox": "workspace:*",
     "@zorma/connector-sdk": "workspace:*",
     "@zorma/core": "workspace:*",
