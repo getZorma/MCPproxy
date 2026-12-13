@@ -2,7 +2,7 @@
 
 This guide is for the people who run the gateway's dashboard: first-run setup, MCP servers, users, groups, access, audit and settings. Installing the gateway and its reverse proxy is covered in [Deployment](deployment.md). Design decisions are in [Architecture](architecture.md).
 
-Related: [User guide](user-guide.md) · [Proxmox connector](proxmox.md) · [Security](security.md)
+Related: [User guide](user-guide.md) · [Proxmox connector](proxmox.md) · [E-mail connector](email.md) · [Security](security.md)
 
 Contents: [Concepts](#concepts) · [First run](#first-run) · [Create a server](#create-a-server) · [Server pages](#server-pages) · [Users](#users) · [Groups](#groups) · [Permissions](#permissions) · [Re-authentication](#re-authentication) · [Audit log](#audit-log) · [Settings](#settings) · [Proxy diagnostics](#proxy-diagnostics) · [Troubleshooting](#troubleshooting)
 
@@ -10,7 +10,7 @@ Examples use `gateway.example.com` (the gateway) and `pve.example.com` (a Proxmo
 
 ## Concepts
 
-- **Server.** One connection to one upstream system, for example a Proxmox VE cluster. You create it from a **connector** by entering a base URL and an API token. Every server has its own endpoint `https://gateway.example.com/mcp/<slug>`.
+- **Server.** One connection to one upstream system, for example a Proxmox VE cluster or one mailbox. You create it from a **connector** by entering the upstream address and a credential: a base URL and an API token for Proxmox VE, the IMAP and SMTP servers and a password for e-mail. Every server has its own endpoint `https://gateway.example.com/mcp/<slug>`.
 - **Tool.** One operation the connector offers, for example `pve_guest_start`. Each tool has a **risk level**: `read` < `write` < `destructive`. A tool without a declared risk counts as `destructive`.
 - **Grant.** Gives a user or a group access to a server: the whole server, every tool up to a risk level, or single tools. Access is denied unless a grant allows it.
 - **Caps.** The server's **risk cap**, the per-tool **switches**, and a token's **risk limit** and **server restriction**. Caps always win over grants.
@@ -58,7 +58,7 @@ Store the recovery codes offline, and make a second administrator account soon. 
 
 ### 1. Connector
 
-Choose a connector. Currently there is one: **Proxmox VE** (32 tools). Before you continue, prepare an API token in Proxmox: see [Proxmox connector](proxmox.md#prepare-proxmox).
+Choose a connector. There are two: **Proxmox VE** (32 tools) and **E-mail (IMAP/SMTP)** (15 tools). Before you continue, prepare what the connector signs in with: an API token in Proxmox (see [Proxmox connector](proxmox.md#prepare-proxmox)), or a mailbox with an app password (see [E-mail connector](email.md#prepare-a-mailbox)).
 
 ### 2. Configure
 
@@ -72,6 +72,15 @@ Choose a connector. Currently there is one: **Proxmox VE** (32 tools). Before yo
 | **Connection security** | How the gateway checks the TLS certificate of the upstream server. See below.                                                                                                                                                               |
 
 The slug is part of every client's configuration. Choose it with care: `proxmox-lab` rather than `test1`.
+
+#### E-mail servers
+
+The table above describes a Proxmox server. An e-mail server takes the same **Name**, **Slug** and **Connection security**, and instead of the base URL and API token it asks for the IMAP server, port and encryption, an optional SMTP server, port and encryption, the username, the from address and name, an optional list of allowed recipients, whether to save sent messages, the Sent and Drafts folders and the **Password**. Every field is explained in [E-mail connector: Settings](email.md#settings). Two things to decide before you continue:
+
+- Leave **SMTP server** empty if the assistant should only read and organise mail. The send, reply and forward tools then refuse to run.
+- Use a dedicated mailbox and an app password, and set **Allowed recipients** if the server may send. See [E-mail connector: Security notes](email.md#security-notes).
+
+The **Connection security** setting applies to both the IMAP and the SMTP connection. Pinning a fingerprint only works when both servers present the same certificate: see [E-mail connector: TLS](email.md#tls).
 
 #### Connection security (TLS)
 
@@ -90,7 +99,7 @@ Plain `http://` is never accepted. The gateway does not read `NODE_TLS_REJECT_UN
 
 ### 3. Test
 
-The wizard connects to the upstream server with the settings you entered. **Nothing is saved yet.** The checklist shows five steps:
+The wizard connects to the upstream server with the settings you entered. **Nothing is saved yet.** The checklist shows five steps (the same rows for every connector; the descriptions are for Proxmox, see [E-mail connector: Connection test](email.md#connection-test) for e-mail):
 
 | Step                       | Passes when                                                                                                                                                 |
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -100,7 +109,7 @@ The wizard connects to the upstream server with the settings you entered. **Noth
 | **Privileges**             | The token's permissions could be read. The result says how many of the connector's tools the token can use, for example "The token can use 27 of 31 tools". |
 | **Server version**         | The version was read.                                                                                                                                       |
 
-A passing test also shows facts (version, cluster name, whether the cluster is quorate, node counts) and **warnings**. Warnings do not block creation, but read them:
+A passing test also shows facts (for Proxmox the version, cluster name, whether the cluster is quorate and node counts) and **warnings**. Warnings do not block creation, but read them. These are the Proxmox warnings; the e-mail warnings are in [E-mail connector: Warnings](email.md#warnings).
 
 | Warning                                                                                                            | Meaning                                                                                 |
 | ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
@@ -127,9 +136,9 @@ Click a server in **Servers**. The list shows health, state, enabled tools and y
 
 ### Overview
 
-The endpoint (with a copy button), connector, upstream URL, certificate mode, state, how many tools are switched on, the risk cap and the creation date.
+The endpoint (with a copy button), connector, upstream address (the URL, or the IMAP and SMTP hosts and ports), certificate mode, state, how many tools are switched on, the risk cap and the creation date.
 
-**Health.** The gateway tests every enabled server about once a minute and records the result. Status is **Healthy**, **Down**, **Not checked** or **Disabled**. **Test now** runs the same checklist as the wizard on the stored server and shows facts, warnings and the tools the token cannot fully use.
+**Health.** The gateway tests every enabled server about once a minute and records the result (an e-mail server every 15 minutes, because each test is a login; see [E-mail connector](email.md#connection-test)). Status is **Healthy**, **Down**, **Not checked** or **Disabled**. **Test now** runs the same checklist as the wizard on the stored server and shows facts, warnings and the tools the token cannot fully use.
 
 **Connect a client** shows configuration snippets for the supported clients with a placeholder instead of a token.
 
@@ -138,7 +147,7 @@ The endpoint (with a copy button), connector, upstream URL, certificate mode, st
 - **Risk cap.** The highest risk level that can run on this server, whatever the grants say: **Read only**, **Up to write**, or **No cap (up to destructive)**. Tools above the cap are marked "Blocked by the risk cap". Lowering the cap takes effect at once and needs no confirmation; raising it re-activates every grant above the old cap and needs a fresh confirmation.
 - **Tool switches.** Every tool has a switch. A tool that is switched off is hidden from everyone and cannot be called, whatever the grants say. Switching a write or destructive tool back on needs a fresh confirmation; read tools and switching off do not.
 - **Disable all destructive** switches off every destructive tool in one step (**Enable all destructive** brings them back, after a fresh confirmation).
-- **Check token permissions** runs the connection test and marks each tool as allowed, partly allowed (some objects or some arguments only, with the missing privilege) or not allowed for the Proxmox token. It changes nothing.
+- **Check token permissions** runs the connection test and marks each tool as allowed, partly allowed (some objects or some arguments only, with the missing privilege) or not allowed for the Proxmox token. For an e-mail server it shows which tools the mailbox and the servers cannot fully support, such as sending without an SMTP server. It changes nothing.
 
 Tools that a new gateway version adds are switched on by default. After an upgrade, look at this tab and at the grants that cover whole servers or risk levels.
 
@@ -162,8 +171,8 @@ A summary of the last 24 hours (**Allowed**, **Denied**, **Errors**), the latest
 ### Settings
 
 - **Name.** Rename the server. The slug stays.
-- **Connection.** Change the base URL. Because the stored credentials are only trusted for the old address, you must enter the API token ID and secret again. Needs a fresh confirmation.
-- **Credentials.** **Rotate credentials…** replaces the API token. The gateway tests the new secret first. If the test fails, the current secret stays in use. Needs a fresh confirmation. The page shows when the secret was last rotated. Create the new token in Proxmox first and delete the old one afterwards.
+- **Connection.** Change the server address: the base URL of a Proxmox server, or the IMAP or SMTP host or port of an e-mail server (the other settings of an e-mail server, such as the from address, can be changed without this; loosening the allowed recipients needs a fresh confirmation, but not the password). Because the stored credentials are only trusted for the old address, you must enter them again: the API token ID and secret, or the mailbox password. Needs a fresh confirmation.
+- **Credentials.** **Rotate credentials…** replaces the API token (for an e-mail server, the mailbox password). The gateway tests the new secret first. If the test fails, the current secret stays in use. Needs a fresh confirmation. The page shows when the secret was last rotated. Create the new token in Proxmox first and delete the old one afterwards; for e-mail, create the new app password first and revoke the old one afterwards.
 - **TLS verification.** Change the certificate mode, the CA or the pinned fingerprint. Changes apply to the next request. Any change needs a fresh confirmation, because these settings decide which server receives the API token. After a failed TLS check the page offers the fingerprint the server presented (**Use this fingerprint**).
 - **Availability.** **Disable server** is the emergency stop. From the next request the endpoint answers `404` to everyone, including holders of valid grants. Nothing is deleted: grants and tokens stay, and **Enable server** brings it back (after a fresh confirmation, because every grant works again at once). Disabled servers also disappear from users' **My servers**.
 - **Delete server.** Wipes the stored credentials and stops the endpoint for good. The slug stays reserved forever, so no client can end up on a different system under the same address. The audit history is kept. You must type the slug and confirm your identity.
@@ -276,6 +285,26 @@ Result: the agent sees only the 19 read tools. Even if someone later grants the 
 
 Use a Proxmox API token with read-only privileges as well (see [Proxmox connector](proxmox.md#option-a-read-only)), so the upstream limit matches.
 
+### Example 4: a team may read and file mail but not send
+
+Goal: the team "support" may read the shared mailbox, mark messages, move them into folders and prepare drafts on `mail-support` (an e-mail server), but must never send or delete permanently.
+
+1. **Groups → New group**: `support`. Add the team members.
+2. `mail-support` → **Access → Add grant**: user or group `support`, scope **Up to risk level**, **Write**. Confirm your identity.
+3. Optional belt and braces: `mail-support` → **Tools** → set the risk cap to **Up to write**.
+
+Result: the members can use the 5 read tools and the 5 write tools (list folders, list, read and search messages, read attachments and threads, mark, move, copy, create folders, save drafts). The 5 destructive tools (`email_message_send`, `email_message_reply`, `email_message_forward`, `email_message_delete`, `email_folder_delete`) are not in their tool list. Moving a message to the Trash folder with `email_message_move` is still possible, and reversible. Drafts are saved in the mailbox for a person to review and send from a mail program. See [E-mail connector: Sending and the two-step confirmation](email.md#sending-and-the-two-step-confirmation).
+
+### Example 5: one user may also send
+
+Goal: Alex is in `support` and may additionally send, reply and forward, on `mail-support` only, and only to the company's own addresses.
+
+1. Raise the server's risk cap to **No cap (up to destructive)**. With the cap at **Up to write** the next grant would have no effect.
+2. Set **Allowed recipients** in the server's **Settings → Connection** to `example.com`. Adding a list to a server that has none needs no fresh confirmation; later loosening it (removing it, or adding a domain or address) does, but not the mailbox password. It applies to everyone who can send on this server.
+3. `mail-support` → **Access → Add grant**: user `alex`, scope **Custom tools**, tick `email_message_send`, `email_message_reply` and `email_message_forward`. Because they are destructive, type `mail-support` to confirm. Confirm your identity.
+
+Result: Alex gets everything `support` has, plus the three sending tools (union of grants). `email_message_delete` and `email_folder_delete` stay off for Alex. Every send goes through the two-step confirmation, and the recipients must be at `example.com`. Give people who send a client that shows them the preview. See [E-mail connector: Security notes](email.md#security-notes) before you let a model that reads untrusted mail send anything.
+
 ### How the caps interact
 
 Think of the effective tool list as the tools that pass every filter:
@@ -306,7 +335,7 @@ The reason: these actions widen access, change which server receives a credentia
 
 | Area            | Needs a fresh confirmation                                                                                                                                                                   |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Servers         | Creating a server in insecure TLS mode; changing the base URL; rotating credentials; changing any TLS setting; deleting a server; raising the risk cap; switching a write or destructive tool back on (one or in bulk); enabling a disabled server. |
+| Servers         | Creating a server in insecure TLS mode; changing the server address (the base URL, or an IMAP or SMTP host or port); rotating credentials; changing any TLS setting; deleting a server; raising the risk cap; switching a write or destructive tool back on (one or in bulk); enabling a disabled server. |
 | Access          | Adding or extending a grant at write level or above (a grant that includes destructive tools also needs the slug typed); adding a member to a group whose grants reach write level or above. |
 | Users           | Creating an administrator; changing anyone's role; disabling or enabling an administrator; resetting an administrator's password; deleting a user; resetting two-factor; creating a token for a service account. |
 | Settings        | Lowering the audit retention; allowing service-account tokens that never expire.                                                                                                            |
@@ -391,15 +420,33 @@ A tool that is missing from `tools/list`, or answers "Unknown tool", is filtered
 
 ### The connection test fails
 
-| Step failed              | Typical message                                                                                         | What to do                                                                                                                                                          |
+| Step failed              | Typical message | What to do |
 | ------------------------ | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| DNS and TCP connection   | "Could not reach Proxmox VE (ECONNREFUSED)", "The request to Proxmox VE timed out."                     | Check the base URL, port (8006 unless given), firewall and DNS from the gateway host.                                                                               |
-| TLS certificate          | "The Proxmox VE certificate is not trusted (SELF_SIGNED_CERT_IN_CHAIN)." plus the presented certificate | Pin the certificate, use a custom CA, or fix the certificate. See [TLS for self-signed certificates](proxmox.md#tls-for-self-signed-certificates).                  |
-| TLS certificate (pinned) | "The Proxmox VE certificate does not match the pinned fingerprint."                                     | The certificate was renewed or replaced. Check it, then update the fingerprint.                                                                                     |
-| Authentication           | "Proxmox VE rejected the API token."                                                                    | Check the token ID (`user@realm!name`) and secret. Rotate the credentials.                                                                                          |
-| Privileges               | "Permission denied by Proxmox VE: …"                                                                    | Give the token more privileges (see [Proxmox connector](proxmox.md#prepare-proxmox)). With privilege separation, the **user** needs the roles as well as the token. |
+| DNS and TCP connection | "Could not reach Proxmox VE (ECONNREFUSED)", "The request to Proxmox VE timed out." | Check the base URL, port (8006 unless given), firewall and DNS from the gateway host. |
+| TLS certificate | "The Proxmox VE certificate is not trusted (SELF_SIGNED_CERT_IN_CHAIN)." plus the presented certificate | Pin the certificate, use a custom CA, or fix the certificate. See [TLS for self-signed certificates](proxmox.md#tls-for-self-signed-certificates). |
+| TLS certificate (pinned) | "The Proxmox VE certificate does not match the pinned fingerprint." | The certificate was renewed or replaced. Check it, then update the fingerprint. |
+| Authentication | "Proxmox VE rejected the API token." | Check the token ID (`user@realm!name`) and secret. Rotate the credentials. |
+| Privileges | "Permission denied by Proxmox VE: …" | Give the token more privileges (see [Proxmox connector](proxmox.md#prepare-proxmox)). With privilege separation, the **user** needs the roles as well as the token. |
 
 A host name that is not in the certificate fails like any other certificate error. Use the name that is in the certificate, or a custom CA whose certificate covers it.
+
+### The connection test fails (e-mail servers)
+
+The connector tests the IMAP server first and then the SMTP server (if one is set). A failure of the SMTP server starts with "SMTP: ". The dashboard shows the message in the row of the checklist that matches the kind of failure (network, certificate, authentication). See [E-mail connector: Connection test](email.md#connection-test).
+
+| Typical message                                                                                                                                                                   | What to do                                                                                                                                                                                           |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "Could not reach the IMAP server (ENOTFOUND)." / "(ECONNREFUSED)." / "The IMAP server did not answer in time (ETIMEDOUT)." (the same for the SMTP server)                         | Check the host name, the port and the firewall from the gateway host. Outgoing connections to ports 993, 143, 465 or 587 are often blocked.                                                          |
+| "The TLS handshake with the IMAP server failed (…). An administrator has to check the instance TLS settings and the port."                                                        | The port and the encryption setting do not belong together, for example **tls** on port 143. Use 993 with **tls**, or 143 with **starttls** (SMTP: 465 with **tls**, 587 with **starttls**).         |
+| "The IMAP server did not complete STARTTLS. The connection was closed before login because the password must not be sent unencrypted. Check the port and the encryption setting." | The server did not offer STARTTLS, or the port expects TLS from the start. Check the port and the **encryption** setting. There is no unencrypted fallback.                                          |
+| "The IMAP server certificate is not trusted (SELF_SIGNED_CERT_IN_CHAIN). An administrator has to check the instance TLS settings." plus the presented certificate                 | Use a custom CA, the system trust store with the host name the certificate was issued for, or a pin. See [E-mail connector: TLS](email.md#tls).                                                      |
+| "The IMAP server certificate does not match the pinned fingerprint. An administrator has to check the instance TLS settings."                                                     | The certificate was renewed or replaced. Check it, then update the fingerprint.                                                                                                                      |
+| "SMTP: The SMTP server smtp.example.com presents a different certificate than the pinned one (…). One pin covers both servers; …"                                                 | IMAP and SMTP present different certificates, and one pin cannot cover both. Use a custom CA or the system trust store.                                                                              |
+| "The IMAP server rejected the username or password. An administrator has to check the instance credentials."                                                                      | Check the username (often the full address) and the password. If the provider uses app passwords, enter an app password, and make sure password sign-in for IMAP is allowed. Rotate the credentials. |
+| "SMTP: The SMTP server rejected the username or password. An administrator has to check the instance credentials."                                                                | The same login is used for SMTP. Some providers need SMTP sign-in to be allowed separately.                                                                                                          |
+| "Logged in to imap.example.com, but the mailbox has no INBOX."                                                                                                                    | The account has no INBOX under this login. Check that it is the right account.                                                                                                                       |
+
+Warnings of a passing test (missing Sent or Drafts folder, no UIDPLUS, unrestricted recipients) are explained in [E-mail connector: Warnings](email.md#warnings).
 
 At run time, the same problems reach users as error results and appear in the audit log as **Upstream error**, for example "The Proxmox VE certificate is not trusted (SELF_SIGNED_CERT_IN_CHAIN). An administrator has to check the instance TLS settings." The health status on **Servers** goes to **Down** and the overview shows the last error.
 

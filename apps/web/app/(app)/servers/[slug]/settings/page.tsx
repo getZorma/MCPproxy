@@ -20,6 +20,7 @@ export default async function SettingsPage({ params }: { params: Promise<{ slug:
   return (
     <SettingsPanel
       configFields={config}
+      endpointKeys={description.endpointKeys}
       secretFields={secrets}
       server={{
         id: server.id,
