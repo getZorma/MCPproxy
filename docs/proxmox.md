@@ -73,7 +73,15 @@ pveum acl modify / --tokens 'mcp-gateway@pve!gateway' --roles GatewayAudit,Gatew
 | `VM.Snapshot`                                                   | `pve_snapshot_create` (and `pve_snapshot_rollback`, `pve_snapshot_delete`)                                                                                                          |
 | `VM.Backup` and `Datastore.AllocateSpace` on the backup storage | `pve_backup_create`                                                                                                                                                                 |
 | `VM.Migrate`                                                    | `pve_guest_migrate`, `pve_guest_migrate_check`                                                                                                                                      |
-| `VM.Config.CPU`, `VM.Config.Memory`, `VM.Config.Options`        | `pve_guest_config_update` (each changed setting needs its own privilege: cores and cpulimit need CPU, memory and balloon need Memory, name, description, tags and onboot need Options; with only some of them the connection test shows the tool as partly allowed) |
+| `VM.Config.CPU`, `VM.Config.Memory`, `VM.Config.Options`        | `pve_guest_config_update` (each changed setting needs its own privilege: CPU for cores, cpulimit, sockets, cpu and numa; Memory for memory, balloon and swap; Options for the name of a VM, description, tags, onboot, startup, protection, agent, bios and ostype; with only some of them the connection test shows the tool as partly allowed) |
+
+Some settings of `pve_guest_config_update` need privileges that the role above does not hold, so those settings are refused until you add them (the tool then shows as partly allowed in the connection test). Add them only if you want callers to change these settings:
+
+- `VM.Config.HWType` for the VM settings `machine`, `tablet` and `hotplug`.
+- `VM.Config.Network` for the `name` of a container: Proxmox VE treats a container's hostname as network configuration.
+- `VM.Allocate` for the container feature flag `nesting` (see [Container feature flags](#container-feature-flags)).
+
+The roles below that add `VM.Allocate`, `VM.Config.Network` and `VM.Config.HWType` for other tools cover these settings too; grant them knowing that.
 
 Two more tools need `VM.Allocate`: `pve_guest_delete`, and `pve_guest_clone`, which also needs `VM.Clone`. Add them only if you want these tools:
 
@@ -92,7 +100,7 @@ pveum acl modify /sdn/zones --tokens 'mcp-gateway@pve!gateway' --roles PVESDNUse
 
 Grant it on `/sdn/zones/localnetwork/vmbr0` instead to allow only that bridge; the connection test then shows `pve_guest_clone` as partly allowed. Without `SDN.Use` (or without `Datastore.AllocateSpace`) the test shows it as not allowed and names the missing privilege.
 
-`pve_guest_create` needs `VM.Allocate` as well, plus the privilege of every setting it writes (Proxmox checks them when a guest is created, as for a configuration change), space on the disk storage and `SDN.Use` on the bridge as described above. Add it only if callers should be able to create guests:
+`pve_guest_create` needs `VM.Allocate` as well, plus the privilege of every setting it writes (Proxmox checks them when a guest is created, as for a configuration change; `onboot`, `startup` and `protection` need `VM.Config.Options`, the container flag `nesting` see [Container feature flags](#container-feature-flags)), space on the disk storage and `SDN.Use` on the bridge as described above. Add it only if callers should be able to create guests:
 
 ```sh
 pveum role modify GatewayOps --privs "VM.PowerMgmt,VM.Snapshot,VM.Backup,Datastore.AllocateSpace,VM.Migrate,VM.Config.CPU,VM.Config.Memory,VM.Config.Options,VM.Allocate,VM.Clone,VM.Config.Disk,VM.Config.Network,VM.Config.HWType,VM.Config.CDROM"
@@ -174,8 +182,8 @@ Names are a permission contract: grants refer to them, so they are never renamed
 | `pve_backup_create`       | write       | Starts a vzdump backup of exactly one VM or container on its node and waits for the task (backups often take longer; then use pve_task_status).                                                                                           | `vmid`*, `storage`, `mode`, `compress`, `notes_template`, `protected`                                    |
 | `pve_guest_clone`         | write       | Clones a VM, container or template to a new guest.                                                                                                                                                                                        | `vmid`*, `newid`, `name`, `target_node`, `full`, `storage`, `snapname`, `pool`, `description`, `dry_run` |
 | `pve_guest_migrate`       | write       | Migrates a VM or container to another cluster node.                                                                                                                                                                                       | `vmid`_, `target`_, `online`, `with_local_disks`, `restart`, `target_storage`, `dry_run`                 |
-| `pve_guest_config_update` | write       | Changes a small allow-list of settings of a VM or container: cores, memory (MiB), balloon (MiB, VMs only), name (hostname for containers), description, tags, onboot, cpulimit; `delete` resets some of them.                             | `vmid`_, `changes`_, `delete`, `digest`, `dry_run`                                                       |
-| `pve_guest_create`        | write       | Creates a new VM (KVM) or container (LXC) on a node: one disk, one network device, for a VM optionally an installation ISO, for a container an OS template (always unprivileged).                                                         | `type`*, `node`*, `name`*, `storage`*, `template` (containers), `iso`, `disk_gb`, `cores`, `memory_mb`, `bridge`, `vmid`, `start`, `dry_run` |
+| `pve_guest_config_update` | write       | Changes a small allow-list of settings of a VM or container. Both: cores, memory (MiB), name (hostname for containers), description, tags, onboot, cpulimit, startup, protection (can only be turned on). VMs only: balloon (MiB), agent, sockets, cpu, machine, bios, ostype, numa, tablet, hotplug. Containers only: swap (MiB), features ({nesting}, merged into the existing flags; see Container feature flags). `delete` resets balloon, description, tags, onboot, cpulimit, startup, agent, sockets, cpu, machine, bios, numa, tablet or hotplug. | `vmid`*, `changes`*, `delete`, `digest`, `dry_run` |
+| `pve_guest_create`        | write       | Creates a new VM (KVM) or container (LXC) on a node: one disk, one network device, for a VM optionally an installation ISO, for a container an OS template (always unprivileged) and optionally `nesting`. Both: onboot, startup, protection. | `type`*, `node`*, `name`*, `storage`*, `template` (containers), `iso`, `disk_gb`, `cores`, `memory_mb`, `bridge`, `vmid`, `onboot`, `startup`, `protection`, `features` and `nesting` (containers), `start`, `dry_run` |
 | `pve_guest_stop`          | destructive | Immediately powers off a VM or kills a container, like pulling the power plug; unsaved data inside the guest can be lost.                                                                                                                 | `vmid`*                                                                                                  |
 | `pve_snapshot_rollback`   | destructive | Resets a VM or container to a snapshot: all changes to disks (and RAM, if the snapshot has it) since then are lost; the guest is stopped during the rollback.                                                                             | `vmid`_, `snapname`_, `start_after`                                                                      |
 | `pve_snapshot_delete`     | destructive | Permanently deletes one snapshot of a VM or container (its disk snapshot data is removed; the running state is not affected).                                                                                                             | `vmid`_, `snapname`_                                                                                     |
@@ -213,7 +221,7 @@ The tables show what the connector's capability check expects, as in the connect
 | `pve_backup_create`       | VM.Audit (/vms) + VM.Backup (/vms) + Datastore.AllocateSpace (/storage)         |
 | `pve_guest_clone`         | VM.Audit (/vms) + VM.Clone (/vms) + VM.Allocate (/vms) + Datastore.AllocateSpace (/storage) + SDN.Use (/sdn/zones) |
 | `pve_guest_migrate`       | VM.Audit (/vms) + VM.Migrate (/vms)                                             |
-| `pve_guest_config_update` | VM.Audit (/vms) + VM.Config.CPU or VM.Config.Memory or VM.Config.Options (/vms); all three for every setting (partly allowed otherwise) |
+| `pve_guest_config_update` | VM.Audit (/vms) + any of VM.Config.CPU, VM.Config.Memory, VM.Config.HWType, VM.Config.Network, VM.Config.Options (/vms); per setting: CPU for cores, cpulimit, sockets, cpu, numa; Memory for memory, balloon, swap; HWType for machine, tablet, hotplug; Options for VM name, description, tags, onboot, startup, protection, agent, bios, ostype; Network for container name; VM.Allocate (/vms) for features.nesting (partly allowed if some are missing) |
 | `pve_guest_create` | VM.Allocate + VM.Config.Disk + VM.Config.CPU + VM.Config.Memory + VM.Config.Network + VM.Config.Options (/vms) + Datastore.AllocateSpace (/storage) + SDN.Use (/sdn/zones); VM.Config.HWType for VMs and VM.Config.CDROM for `iso` (partly allowed otherwise) |
 | `pve_guest_stop`          | VM.Audit (/vms) + VM.PowerMgmt (/vms)                                           |
 | `pve_snapshot_rollback`   | VM.Audit (/vms) + VM.Snapshot or VM.Snapshot.Rollback (/vms)                    |
@@ -230,11 +238,48 @@ On PVE 8, `pve_guest_agent_info` needs `VM.Monitor` instead of the two `VM.Guest
 | --- | --- | --- |
 | Disk | one VirtIO SCSI disk of `disk_gb` (default 32) on `storage` | root disk of `disk_gb` (default 8) on `storage` |
 | Network | one VirtIO device on `bridge` (default `vmbr0`), optional `vlan` | `eth0` on `bridge`, `ip` as `dhcp` (default) or address/prefix with `gateway`, optional `vlan` |
-| System | optional installation `iso` in the CD drive; `ostype`, `bios` (`ovmf` adds an EFI disk), `cpu_type`, `guest_agent` | OS `template` (required); always unprivileged; optional `nesting` |
+| System | optional installation `iso` in the CD drive; `ostype`, `bios` (`ovmf` adds an EFI disk), `cpu_type`, `guest_agent` | OS `template` (required); always unprivileged; optional `features` (`nesting` is a shorthand for `features.nesting`) |
 | Access | through the VM console in Proxmox VE | `ssh_public_keys` for root; no password is ever set |
+| Boot and protection | `onboot` (start at node boot), `startup` (`order=N,up=N,down=N`), `protection` | the same |
 | Defaults | 1 core, 2048 MiB memory | 1 core, 512 MiB memory, 512 MiB swap |
 
 Without `vmid` the next free id is used. `dry_run: true` resolves the id and shows the settings without creating anything. The guest is not started unless `start: true`. Find the inputs with `pve_node_list`, `pve_storage_list`, `pve_network_list` and `pve_storage_content` (content `iso` or `vztmpl`). Arguments of the other guest type are refused, not ignored. To copy an existing guest or template, use `pve_guest_clone`.
+
+`startup` is `order=N,up=N,down=N` (any of the three, each at most once): `order` is the position in the boot sequence (lower starts first and shuts down last), `up` and `down` are the seconds to wait after starting or before shutting down the next guest. It only takes effect together with `onboot`. `protection: true` makes Proxmox refuse to remove the guest or its disks; see [Protected guests](#protected-guests). The result of a create shows the settings used.
+
+### Changing guest settings
+
+`pve_guest_config_update` changes only the settings in its allow-list. Passing a key of the other guest type (for example `swap` for a VM or `balloon` for a container) is refused with `invalid_argument`, not ignored.
+
+| Applies to | `changes` keys |
+| --- | --- |
+| VMs and containers | `cores`, `memory` (MiB), `name` (the hostname of a container), `description`, `tags` (replaces all), `onboot`, `cpulimit`, `startup`, `protection` (can only be turned on) |
+| VMs only | `balloon` (MiB), `agent`, `sockets`, `cpu` (model; replaces any flags), `machine` (replaces the whole setting), `bios`, `ostype`, `numa`, `tablet`, `hotplug` (list; `[]` = off) |
+| Containers only | `swap` (MiB), `features` |
+
+`delete` resets `balloon`, `description`, `tags`, `onboot`, `cpulimit`, `startup`, `agent`, `sockets`, `cpu`, `machine`, `bios`, `numa`, `tablet` and `hotplug`. `protection`, `name`, `cores`, `memory`, `swap` and `ostype` cannot be deleted. The result is a diff `{key: {from, to}}`; `dry_run: true` only shows it. Setting `bios` to `ovmf` on a VM without an EFI disk returns a hint, because this tool cannot add one. Changes Proxmox cannot apply to a running guest stay pending until the next reboot.
+
+```json
+{ "vmid": 200, "changes": { "onboot": true, "startup": "order=2,up=30" } }
+```
+
+Each setting is checked against its own Proxmox privilege (see [Privileges per tool](#privileges-per-tool)). `protection` goes one way only: the tool can turn it on, but never off. The destructive tools of this gateway refuse protected guests, so a write tool that could lift the flag would undo that guard. Turn it off in Proxmox VE if you need to.
+
+### Container feature flags
+
+`features` (on `pve_guest_create` and `pve_guest_config_update`, containers only) currently supports one flag, `nesting`. On `pve_guest_create`, `nesting: true` is the same as `features: {"nesting": true}`; giving both with different values is refused.
+
+| Flag | Effect |
+| --- | --- |
+| `nesting` | Exposes procfs and sysfs as needed for nested containers (Docker, LXC in LXC) and for systemd in many current templates. Containers created by the gateway are always unprivileged, but processes inside see more of the host. |
+
+Changing `nesting` on an unprivileged container needs `VM.Allocate` on the container. Proxmox VE lets only `root@pam` itself, never an API token, change the other feature flags (`keyctl`, `fuse`, `mknod`, `mount`), so the gateway does not offer them: set them in Proxmox VE if you need them. The gateway never touches flags that are already set: on `pve_guest_config_update`, `features` is **merged** into the container's existing flags, so enabling `nesting` keeps an existing `keyctl=1`, and `features: {"nesting": false}` removes only `nesting`.
+
+```json
+{ "vmid": 200, "changes": { "features": { "nesting": true } } }
+```
+
+Whenever a call turns `nesting` on, the result carries `security_notes` that say what it allows. The same change is visible in the audit log: the gateway logs the arguments as given. Turning it off produces no note.
 
 ## Long-running tasks
 
@@ -264,7 +309,7 @@ The confirmation is a speed bump for the model, not an authorization check. A mo
 
 Proxmox has a per-guest `protection` flag. The four destructive tools (`pve_guest_stop`, `pve_snapshot_rollback`, `pve_snapshot_delete`, `pve_guest_delete`) refuse to touch a guest with protection enabled and return: "Guest N has protection enabled in Proxmox VE; destructive operations through this gateway are refused. Remove the protection flag in Proxmox VE first if this is intended."
 
-Only these four check the flag. Write tools such as `pve_guest_shutdown` or `pve_guest_migrate` do not. Setting `protection` on important guests is a cheap second line of defence.
+Only these four check the flag. Write tools such as `pve_guest_shutdown` or `pve_guest_migrate` do not. Setting `protection` on important guests is a cheap second line of defence. `pve_guest_create` and `pve_guest_config_update` can turn the flag on but never off, so a write tool cannot lift the guard; turn it off in Proxmox VE.
 
 ## What is deliberately not exposed
 
@@ -277,7 +322,7 @@ The connector can only call the endpoints it declares; there is no generic API p
 - Storage, Ceph, SDN, HA and cluster configuration.
 - Disk changes on existing guests, restoring or deleting backups, firewall changes. Firewall rules can only be listed.
 - When creating guests: privileged containers, passwords, bind mounts and extra mount points, passthrough devices, hook scripts, raw QEMU arguments, cloud-init and more than one disk or network device. `pve_guest_create` builds every Proxmox option itself from its validated inputs; nothing is passed through.
-- Configuration changes other than `cores`, `memory`, `balloon`, `name`, `description`, `tags`, `onboot` and `cpulimit`.
+- Configuration changes other than the allow-list of `pve_guest_config_update` (see [Changing guest settings](#changing-guest-settings)). Disks, network devices, mount points, devices, hook scripts and raw QEMU options are not in it, and neither is turning `protection` off. Container feature flags other than `nesting` are not in it (see [Container feature flags](#container-feature-flags)).
 
 ## Known limitations
 

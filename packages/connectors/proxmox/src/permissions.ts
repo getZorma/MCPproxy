@@ -72,17 +72,35 @@ export function toolRequirements(pveMajor: number | undefined): Record<string, N
     // source's or the chosen target storage.
     pve_guest_clone: [AUDIT, vm('VM.Clone'), vm('VM.Allocate'), ALLOCATE_SPACE, ...bridge],
     pve_guest_migrate: [AUDIT, vm('VM.Migrate')],
-    // The endpoint accepts any VM.Config.* privilege; each changed setting then needs its own.
+    // The endpoint accepts any VM.Config.* privilege; each changed (or deleted) setting then needs
+    // its own, grouped as qemu-server and pve-container (`check_ct_modify_config_perm`) do: a
+    // container's hostname counts as network configuration there. LXC `features`: an API token
+    // never counts as root@pam, so it may only change nesting (on an unprivileged container, with
+    // VM.Allocate); any other flag is a 403 whatever it holds.
     pve_guest_config_update: [
       AUDIT,
-      vm('VM.Config.CPU', 'VM.Config.Memory', 'VM.Config.Options'),
-      { ...vm('VM.Config.CPU'), onlyFor: 'cores, cpulimit' },
-      { ...vm('VM.Config.Memory'), onlyFor: 'memory, balloon' },
-      { ...vm('VM.Config.Options'), onlyFor: 'name, description, tags, onboot' },
+      vm(
+        'VM.Config.CPU',
+        'VM.Config.Memory',
+        'VM.Config.HWType',
+        'VM.Config.Network',
+        'VM.Config.Options',
+      ),
+      { ...vm('VM.Config.CPU'), onlyFor: 'cores, cpulimit, sockets, cpu, numa' },
+      { ...vm('VM.Config.Memory'), onlyFor: 'memory, balloon, swap' },
+      { ...vm('VM.Config.HWType'), onlyFor: 'machine, tablet, hotplug' },
+      {
+        ...vm('VM.Config.Options'),
+        onlyFor: 'VM name, description, tags, onboot, startup, protection, agent, bios, ostype',
+      },
+      { ...vm('VM.Config.Network'), onlyFor: 'container name' },
+      { ...vm('VM.Allocate'), onlyFor: 'features.nesting' },
     ],
     // VM.Allocate on the new id (/vms/<vmid>) or on the pool, plus the VM.Config.* privilege of
     // every option the tool sets (Proxmox checks them on create as on a config change), space on
-    // the disk storage and the bridge. The guest is not looked up first, so no VM.Audit.
+    // the disk storage and the bridge (startup, protection, onboot: VM.Config.Options; LXC
+    // features nesting: VM.Allocate; other feature flags are root@pam only, never a token). The
+    // guest is not looked up first, so no VM.Audit.
     pve_guest_create: [
       vm('VM.Allocate'),
       vm('VM.Config.Disk'),

@@ -74,6 +74,92 @@ describe('proxmox connector', () => {
     expect(Object.keys(reqs).sort()).toEqual(proxmoxConnector.tools.map((t) => t.name).sort());
   });
 
+  describe('guest create and config update schemas', () => {
+    type JsonSchema = {
+      properties?: Record<string, JsonSchema & { description?: string }>;
+      description?: string;
+    };
+    const tool = (name: string) => proxmoxConnector.tools.find((t) => t.name === name)!;
+    const schemaOf = (name: string) =>
+      z.toJSONSchema(tool(name).input, { io: 'input' }) as JsonSchema;
+    const features = (name: string): JsonSchema => {
+      const root = schemaOf(name);
+      const holder = name === 'pve_guest_config_update' ? root.properties!.changes! : root;
+      return holder.properties!.features!;
+    };
+
+    const propertyNames = (schema: JsonSchema): string[] =>
+      Object.entries(schema.properties ?? {}).flatMap(([key, def]) => [key, ...propertyNames(def)]);
+
+    it('mentions the new options in the model-facing descriptions', () => {
+      const update = tool('pve_guest_config_update').description;
+      for (const word of [
+        'features',
+        'nesting',
+        'startup',
+        'onboot',
+        'protection',
+        'swap',
+        'agent',
+        'sockets',
+        'machine',
+        'bios',
+        'ostype',
+        'numa',
+        'tablet',
+        'hotplug',
+      ]) {
+        expect(update, `pve_guest_config_update description mentions ${word}`).toContain(word);
+      }
+      const create = tool('pve_guest_create').description;
+      for (const word of ['features', 'startup', 'onboot', 'protection', 'nesting']) {
+        expect(create, `pve_guest_create description mentions ${word}`).toContain(word);
+      }
+    });
+
+    it('documents every property of changes and of the nested features objects', () => {
+      const changes = schemaOf('pve_guest_config_update').properties!.changes!;
+      const changeProps = Object.entries(changes.properties ?? {});
+      expect(changeProps.length).toBeGreaterThan(15);
+      for (const [prop, def] of changeProps) {
+        expect(def.description?.trim(), `changes.${prop}`).toBeTruthy();
+      }
+      for (const name of ['pve_guest_create', 'pve_guest_config_update']) {
+        const f = features(name);
+        expect(f.description?.trim(), `${name} features`).toBeTruthy();
+        expect(Object.keys(f.properties ?? {}).sort(), `${name} features keys`).toEqual([
+          'nesting',
+        ]);
+        for (const [prop, def] of Object.entries(f.properties!)) {
+          expect(def.description?.trim(), `${name} features.${prop}`).toBeTruthy();
+        }
+      }
+    });
+
+    it('never exposes unprivileged, and update has no creation-only keys', () => {
+      for (const name of ['pve_guest_create', 'pve_guest_config_update']) {
+        // As a property name anywhere in the schema (descriptions may explain unprivileged
+        // containers).
+        expect(propertyNames(schemaOf(name)), name).not.toContain('unprivileged');
+        expect(tool(name).risk, name).toBe('write');
+      }
+      const update = schemaOf('pve_guest_config_update');
+      const keys = [
+        ...Object.keys(update.properties ?? {}),
+        ...Object.keys(update.properties!.changes!.properties ?? {}),
+      ];
+      for (const creationOnly of [
+        'template',
+        'storage',
+        'disk_gb',
+        'ssh_public_keys',
+        'unprivileged',
+      ]) {
+        expect(keys, `update exposes ${creationOnly}`).not.toContain(creationOnly);
+      }
+    });
+  });
+
   it('never exposes forbidden capabilities', () => {
     const names = proxmoxConnector.tools.map((t) => t.name).join(' ');
     expect(names).not.toMatch(/exec|file|password|console|vnc|term|access|apt|cert|ceph|remote/);

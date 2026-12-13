@@ -432,6 +432,94 @@ function digestOf(g: FakeGuest): string {
   return createHash('sha1').update(lines.join('\n')).digest('hex');
 }
 
+/**
+ * VM.Config.* privilege of a config key, as pve-container (`check_ct_modify_config_perm`) and
+ * qemu-server (its option groups) check it on create and on a config change. `features` is
+ * handled apart (see `#checkFeatures`); unlisted keys need VM.Config.Options, as in Proxmox.
+ */
+const OPTION_PRIVS: [RegExp, string][] = [
+  [/^(scsi|virtio|sata|efidisk|rootfs|mp)\d*$/, 'VM.Config.Disk'],
+  [/^(cores|cpu|cpulimit|cpuunits|sockets|vcpus|numa|affinity)$/, 'VM.Config.CPU'],
+  [/^(memory|swap|balloon|shares)$/, 'VM.Config.Memory'],
+  // pve-container counts a container's hostname and DNS settings as network configuration.
+  [/^(net\d+|hostname|nameserver|searchdomain)$/, 'VM.Config.Network'],
+  [/^(scsihw|machine|vga|tablet|hotplug|acpi|kvm|smbios1|watchdog)$/, 'VM.Config.HWType'],
+];
+
+function optionPrivilege(key: string): string {
+  return OPTION_PRIVS.find(([re]) => re.test(key))?.[1] ?? 'VM.Config.Options';
+}
+
+/** Values that stay strings in the stored config even when they look like a number or boolean. */
+const STRING_KEYS = new Set([
+  'name',
+  'hostname',
+  'description',
+  'tags',
+  'agent',
+  'features',
+  'startup',
+  'cpu',
+  'machine',
+  'hotplug',
+]);
+
+function storedValue(key: string, value: string): string | number {
+  if (STRING_KEYS.has(key)) return value;
+  if (/^\d+$/.test(value)) return Number(value);
+  if (value === 'true' || value === 'false') return Number(value === 'true');
+  return value;
+}
+
+const FEATURE_FLAGS = ['nesting', 'keyctl', 'fuse', 'mknod', 'force_rw_sys'];
+
+/**
+ * Parses an LXC `features` string (`nesting=1,mount=nfs;cifs`) into flag → value, like
+ * pve-container's format check; unknown keys or bad values are a 400 on the `features` field.
+ */
+function parseFeatures(value: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  const text = value === undefined ? '' : String(value);
+  for (const part of text.split(',').filter(Boolean)) {
+    const [key, val, ...rest] = part.split('=');
+    const ok =
+      rest.length === 0 &&
+      val !== undefined &&
+      !(key! in out) &&
+      (FEATURE_FLAGS.includes(key!)
+        ? /^[01]$/.test(val)
+        : key === 'mount' && /^[A-Za-z0-9_]+(;[A-Za-z0-9_]+)*$/.test(val));
+    if (!ok) {
+      throw new HttpError(400, 'Parameter verification failed.', {
+        features: `invalid format - '${part}' is not a valid feature flag`,
+      });
+    }
+    out[key!] = val;
+  }
+  return out;
+}
+
+/** `[[order=]N][,up=N][,down=N]` (pve-startup-order); anything else is a 400. */
+function checkStartup(value: string): void {
+  const seen = new Set<string>();
+  const parts = value.split(',');
+  const ok = parts.every((part) => {
+    const kind = /^(order=)?\d+$/.test(part)
+      ? 'order'
+      : /^(up|down)=\d+$/.test(part)
+        ? part.split('=')[0]!
+        : undefined;
+    if (!kind || seen.has(kind)) return false;
+    seen.add(kind);
+    return true;
+  });
+  if (!ok) {
+    throw new HttpError(400, 'Parameter verification failed.', {
+      startup: `value does not match the regex pattern - '${value}'`,
+    });
+  }
+}
+
 /** Effective privilege check with inheritance through propagating ancestors. */
 /** Storages of the guest's disks (`scsi0: local-lvm:vm-100-disk-0,…`), or the clone target. */
 function guestStorages(config: Record<string, unknown>, target: unknown): string[] {
@@ -781,6 +869,48 @@ export class FakePve {
     return g;
   }
 
+  /**
+   * The `features` rule of `check_ct_modify_config_perm`: privileged containers → root only;
+   * otherwise a changed nesting flag needs VM.Allocate and any other changed flag (or mount
+   * list) is root only. `next` undefined = the key is deleted.
+   */
+  #checkFeatures(
+    current: unknown,
+    next: string | undefined,
+    unprivileged: boolean,
+    allocate: () => void,
+  ): void {
+    const old = parseFeatures(current);
+    const now = next === undefined ? {} : parseFeatures(next);
+    if (!unprivileged) {
+      throw new HttpError(
+        403,
+        'changing feature flags for privileged container is only allowed for root@pam',
+      );
+    }
+    let nesting = false;
+    let other = false;
+    if (next === undefined) {
+      // Deleting: any flag other than nesting that is present counts, even when it is 0.
+      nesting = old.nesting === '1';
+      other = Object.keys(old).some((key) => key !== 'nesting');
+    } else {
+      for (const key of [...FEATURE_FLAGS, 'mount']) {
+        const fallback = key === 'mount' ? '' : '0';
+        if ((old[key] ?? fallback) === (now[key] ?? fallback)) continue;
+        if (key === 'nesting') nesting = true;
+        else other = true;
+      }
+    }
+    if (other) {
+      throw new HttpError(
+        403,
+        'changing feature flags (except nesting) is only allowed for root@pam',
+      );
+    }
+    if (nesting) allocate();
+  }
+
   #unlocked(g: FakeGuest): void {
     if (g.lock) throw new HttpError(500, `VM ${g.vmid} is locked (${g.lock})`);
   }
@@ -863,7 +993,8 @@ export class FakePve {
   /**
    * `POST /nodes/{node}/qemu|lxc`. Checks what the endpoint documents (VM.Allocate on the new id
    * or the pool, Datastore.AllocateSpace on the disk storage, SDN.Use on the bridge, Sys.Modify
-   * on / for privileged containers) and the VM.Config.* privilege of every option set.
+   * on / for privileged containers) and the VM.Config.* privilege of every option set; LXC
+   * `features` follow `#checkFeatures`. `startup` and `features` are format-checked (400).
    */
   #create(tokenId: string, type: FakeGuestType, node: string, p: Record<string, string>): string {
     const vmid = Number(p.vmid);
@@ -876,39 +1007,25 @@ export class FakePve {
       throw new HttpError(403, `Permission check failed (${vmPath}, ${privs.join(' | ')})`);
     };
     onGuest('VM.Allocate');
-    const OPTION_PRIVS: [RegExp, string][] = [
-      [/^(scsi|virtio|sata|efidisk|rootfs)\d*$/, 'VM.Config.Disk'],
-      [/^(cores|cpu|cpulimit|sockets)$/, 'VM.Config.CPU'],
-      [/^(memory|swap|balloon)$/, 'VM.Config.Memory'],
-      [/^net\d+$/, 'VM.Config.Network'],
-      [/^(scsihw|machine|vga)$/, 'VM.Config.HWType'],
-      [
-        /^(name|hostname|ostype|bios|boot|agent|description|tags|onboot|features|ssh-public-keys)$/,
-        'VM.Config.Options',
-      ],
-    ];
+    if (p.startup !== undefined) checkStartup(p.startup);
+    const unprivileged = p.unprivileged === '1' || p.unprivileged === 'true';
     for (const [key, value] of Object.entries(p)) {
       if (/^ide\d+$/.test(key)) {
         onGuest(value.includes('media=cdrom') ? 'VM.Config.CDROM' : 'VM.Config.Disk');
-        continue;
+      } else if (key === 'features' && type === 'lxc') {
+        this.#checkFeatures(undefined, value, unprivileged, () => onGuest('VM.Allocate'));
+      } else if (!['vmid', 'start', 'pool', 'ostemplate', 'unprivileged'].includes(key)) {
+        onGuest(optionPrivilege(key));
       }
-      const priv = OPTION_PRIVS.find(([re]) => re.test(key))?.[1];
-      if (priv) onGuest(priv);
     }
-    if (type === 'lxc' && !(p.unprivileged === '1' || p.unprivileged === 'true')) {
+    if (type === 'lxc' && !unprivileged) {
       this.#check(tokenId, '/', 'Sys.Modify');
     }
     const config: Record<string, string | number> = {};
     for (const [key, value] of Object.entries(p)) {
       if (!['vmid', 'start', 'pool', 'ostemplate', 'ssh-public-keys'].includes(key)) {
-        config[key] =
-          /^(1|0|true|false)$/.test(value) && key !== 'agent'
-            ? Number(value === '1' || value === 'true')
-            : value;
+        config[key] = storedValue(key, value);
       }
-    }
-    for (const key of ['cores', 'memory', 'swap']) {
-      if (config[key] !== undefined) config[key] = Number(config[key]);
     }
     for (const storage of guestStorages(config, undefined)) {
       this.#check(tokenId, `/storage/${storage}`, 'Datastore.AllocateSpace');
@@ -1355,19 +1472,33 @@ export class FakePve {
         return { data: { ...g.config, ...(g.lock ? { lock: g.lock } : {}), digest: digestOf(g) } };
       }
       case 'PUT /nodes/{node}/{type}/{vmid}/config': {
-        const cpu = ['cores', 'cpulimit'];
-        const mem = ['memory', 'balloon'];
-        for (const k of Object.keys(p)) {
-          if (k === 'digest' || k === 'delete') continue;
-          this.#check(
-            tokenId,
-            vmPath,
-            cpu.includes(k)
-              ? 'VM.Config.CPU'
-              : mem.includes(k)
-                ? 'VM.Config.Memory'
-                : 'VM.Config.Options',
+        // Sent keys foreign to the guest type already failed the schema check; deleted keys
+        // must be options of this type too.
+        const known = SCHEMA[template]!.PUT!.parameters;
+        const deleted = (p.delete ?? '').split(',').filter(Boolean);
+        const foreign = deleted.filter(
+          (k) => !(schemaParamName(k) in known) || k === 'delete' || k === 'digest',
+        );
+        if (foreign.length) {
+          throw new HttpError(
+            400,
+            'Parameter verification failed.',
+            Object.fromEntries(foreign.map((k) => [k, `invalid configuration ID '${k}'`])),
           );
+        }
+        if (p.startup !== undefined) checkStartup(p.startup);
+        const changes: [string, string | undefined][] = [
+          ...Object.entries(p).filter(([k]) => k !== 'digest' && k !== 'delete'),
+          ...deleted.map((k): [string, undefined] => [k, undefined]),
+        ];
+        for (const [k, v] of changes) {
+          if (k === 'features' && type === 'lxc') {
+            this.#checkFeatures(g.config.features, v, g.config.unprivileged === 1, () =>
+              this.#check(tokenId, vmPath, 'VM.Allocate'),
+            );
+          } else {
+            this.#check(tokenId, vmPath, optionPrivilege(k));
+          }
         }
         this.#unlocked(g);
         if (p.digest && p.digest !== digestOf(g))
@@ -1377,12 +1508,9 @@ export class FakePve {
           );
         for (const [k, v] of Object.entries(p)) {
           if (k === 'digest' || k === 'delete') continue;
-          g.config[k] =
-            /^\d+$/.test(v) && k !== 'name' && k !== 'hostname' && k !== 'description'
-              ? Number(v)
-              : v;
+          g.config[k] = storedValue(k, v);
         }
-        for (const k of (p.delete ?? '').split(',').filter(Boolean)) delete g.config[k];
+        for (const k of deleted) delete g.config[k];
         return { data: null };
       }
       case 'POST /nodes/{node}/{type}/{vmid}/status/start':

@@ -880,6 +880,680 @@ describe('write tools', () => {
       expect(input.safeParse({ vmid: 100, changes: bad }).success, JSON.stringify(bad)).toBe(false);
     }
   });
+
+  // ---- pve_guest_config_update: startup, protection, features, VM options --------------------
+
+  const LXC_CFG = '/nodes/pve2/lxc/200/config';
+  const VM_CFG = '/nodes/pve1/qemu/100/config';
+  const puts = () => fake.requests.filter((r) => r.method === 'PUT');
+  const putTo = (path: string) =>
+    fake.requests.find((r) => r.method === 'PUT' && r.path === path)?.params;
+  const configUpdateInput = () =>
+    proxmoxConnector.tools.find((t) => t.name === 'pve_guest_config_update')!.input;
+
+  it('pve_guest_config_update merges LXC features into the existing string and notes the widening', async () => {
+    fake.guest(200)!.config.features = 'keyctl=1,mount=nfs';
+    const before = fake.digest(200);
+    const d = await ok('pve_guest_config_update', {
+      vmid: 200,
+      changes: { features: { nesting: true } },
+    });
+    expect(d).toMatchObject({
+      changed: true,
+      digest_before: before,
+      diff: { features: { from: 'keyctl=1,mount=nfs', to: 'keyctl=1,mount=nfs,nesting=1' } },
+    });
+    expect(d.security_notes).toEqual([expect.stringContaining('nesting')]);
+    expect(putTo(LXC_CFG)).toEqual({ features: 'keyctl=1,mount=nfs,nesting=1', digest: before });
+    expect(fake.guest(200)!.config.features).toBe('keyctl=1,mount=nfs,nesting=1');
+    expect(d.digest_after).not.toBe(before);
+
+    // Same again: nothing to do, nothing sent, no notes.
+    const sent = puts().length;
+    const again = await ok('pve_guest_config_update', {
+      vmid: 200,
+      changes: { features: { nesting: true } },
+    });
+    expect(again).toMatchObject({ changed: false, diff: {} });
+    expect(again).not.toHaveProperty('security_notes');
+    expect(puts()).toHaveLength(sent);
+
+    // A sub-key this tool does not offer survives too, and turning nesting off keeps the rest.
+    fake.guest(200)!.config.features = 'force_rw_sys=1,keyctl=1,nesting=1';
+    await ok('pve_guest_config_update', { vmid: 200, changes: { features: { nesting: false } } });
+    expect(fake.guest(200)!.config.features).toBe('force_rw_sys=1,keyctl=1');
+  });
+
+  it('pve_guest_config_update dry_run shows the features, onboot and startup diff without sending', async () => {
+    const before = fake.digest(200);
+    const dry = await ok('pve_guest_config_update', {
+      vmid: 200,
+      changes: { features: { nesting: true }, onboot: true, startup: 'order=2,up=15' },
+      dry_run: true,
+    });
+    expect(dry).toMatchObject({
+      dry_run: true,
+      diff: {
+        features: { from: null, to: 'nesting=1' },
+        onboot: { from: null, to: 1 },
+        startup: { from: null, to: 'order=2,up=15' },
+      },
+    });
+    expect(dry.security_notes).toEqual([expect.stringContaining('nesting')]);
+    expect(puts()).toHaveLength(0);
+    expect(fake.digest(200)).toBe(before);
+
+    const vmBefore = fake.digest(100);
+    const vmDry = await ok('pve_guest_config_update', {
+      vmid: 100,
+      changes: { onboot: false, startup: 'order=1' },
+      dry_run: true,
+    });
+    expect(vmDry.diff).toEqual({
+      onboot: { from: 1, to: 0 },
+      startup: { from: null, to: 'order=1' },
+    });
+    expect(vmDry).not.toHaveProperty('security_notes');
+    expect(puts()).toHaveLength(0);
+    expect(fake.digest(100)).toBe(vmBefore);
+  });
+
+  it('pve_guest_config_update turns nesting off; the last flag goes via delete, never as an empty string', async () => {
+    // Other flags are preserved, so the string stays and only nesting is dropped.
+    fake.guest(200)!.config.features = 'nesting=1,keyctl=1';
+    const part = await ok('pve_guest_config_update', {
+      vmid: 200,
+      changes: { features: { nesting: false } },
+    });
+    expect(part.diff).toEqual({ features: { from: 'nesting=1,keyctl=1', to: 'keyctl=1' } });
+    expect(part).not.toHaveProperty('security_notes');
+    expect(putTo(LXC_CFG)).toMatchObject({ features: 'keyctl=1' });
+    expect(fake.guest(200)!.config.features).toBe('keyctl=1');
+
+    // Nothing but nesting set: the features key is deleted, no (empty) features param.
+    fake.guest(200)!.config.features = 'nesting=1';
+    fake.requests.length = 0;
+    const last = await ok('pve_guest_config_update', {
+      vmid: 200,
+      changes: { features: { nesting: false } },
+    });
+    expect(last.diff).toEqual({ features: { from: 'nesting=1', to: null } });
+    const params = putTo(LXC_CFG)!;
+    expect(params.delete).toBe('features');
+    expect(params).not.toHaveProperty('features');
+    expect(fake.guest(200)!.config).not.toHaveProperty('features');
+
+    // Switching off something that is not on is a no-op.
+    expect(
+      await ok('pve_guest_config_update', {
+        vmid: 200,
+        changes: { features: { nesting: false } },
+      }),
+    ).toMatchObject({ changed: false });
+  });
+
+  it.each([
+    { keyctl: true },
+    { fuse: true },
+    { mknod: true },
+    { mount: ['nfs'] },
+    { nesting: true, keyctl: true },
+  ])('pve_guest_config_update rejects features other than nesting: %j', async (features) => {
+    // The strict schema refuses it before the handler runs (the gateway reports invalid_argument).
+    const parsed = configUpdateInput().safeParse({ vmid: 200, changes: { features } });
+    expect(parsed.success).toBe(false);
+    expect(puts()).toHaveLength(0);
+    expect(fake.guest(200)!.config).not.toHaveProperty('features');
+  });
+
+  it('pve_guest_config_update: nesting needs VM.Allocate and an unprivileged container', async () => {
+    // Without VM.Allocate → permission_denied.
+    fake.tokens[FAKE_TOKEN_ID]!.permissions = {
+      '/vms': { 'VM.Audit': 1, 'VM.Config.Options': 1 },
+    };
+    expect(
+      (
+        await fails('pve_guest_config_update', {
+          vmid: 200,
+          changes: { features: { nesting: true } },
+        })
+      ).code,
+    ).toBe('permission_denied');
+    fake.tokens[FAKE_TOKEN_ID]!.permissions = undefined;
+
+    // A privileged container: even nesting is root-only.
+    fake.guest(200)!.config.unprivileged = 0;
+    expect(
+      (
+        await fails('pve_guest_config_update', {
+          vmid: 200,
+          changes: { features: { nesting: true } },
+        })
+      ).code,
+    ).toBe('permission_denied');
+    fake.guest(200)!.config.unprivileged = 1;
+    expect(fake.guest(200)!.config).not.toHaveProperty('features');
+
+    // Foreign flags already present survive a nesting change (the fake would 403 otherwise).
+    fake.guest(200)!.config.features = 'keyctl=1,mount=nfs';
+    await ok('pve_guest_config_update', { vmid: 200, changes: { features: { nesting: true } } });
+    expect(fake.guest(200)!.config.features).toBe('keyctl=1,mount=nfs,nesting=1');
+  });
+
+  it('pve_guest_config_update sets onboot and startup on a VM and a container', async () => {
+    // VM 100 has onboot=1 and no startup.
+    const vm = await ok('pve_guest_config_update', {
+      vmid: 100,
+      changes: { onboot: true, startup: 'order=1,up=30,down=60' },
+    });
+    expect(vm.diff).toEqual({ startup: { from: null, to: 'order=1,up=30,down=60' } });
+    expect(putTo(VM_CFG)).toMatchObject({ startup: 'order=1,up=30,down=60' });
+    expect(fake.guest(100)!.config.startup).toBe('order=1,up=30,down=60');
+    expect(
+      await ok('pve_guest_config_update', {
+        vmid: 100,
+        changes: { startup: 'order=1,up=30,down=60' },
+      }),
+    ).toMatchObject({ changed: false });
+    // Same keys in another order is a different string; it is sent as given.
+    expect(
+      (
+        await ok('pve_guest_config_update', {
+          vmid: 100,
+          changes: { startup: 'down=60,up=30,order=1' },
+        })
+      ).diff.startup,
+    ).toEqual({ from: 'order=1,up=30,down=60', to: 'down=60,up=30,order=1' });
+
+    const gone = await ok('pve_guest_config_update', { vmid: 100, delete: ['startup', 'onboot'] });
+    expect(gone.diff).toEqual({
+      startup: { from: 'down=60,up=30,order=1', to: null },
+      onboot: { from: 1, to: null },
+    });
+    expect(fake.guest(100)!.config).not.toHaveProperty('startup');
+    expect(fake.guest(100)!.config).not.toHaveProperty('onboot');
+    expect(
+      await ok('pve_guest_config_update', { vmid: 100, delete: ['startup', 'onboot'] }),
+    ).toMatchObject({ changed: false });
+
+    // Container 200 has neither.
+    const ct = await ok('pve_guest_config_update', {
+      vmid: 200,
+      changes: { onboot: true, startup: 'up=10' },
+    });
+    expect(ct.diff).toEqual({
+      onboot: { from: null, to: 1 },
+      startup: { from: null, to: 'up=10' },
+    });
+    expect(putTo(LXC_CFG)).toMatchObject({ onboot: '1', startup: 'up=10' });
+    expect(
+      await ok('pve_guest_config_update', {
+        vmid: 200,
+        changes: { onboot: true, startup: 'up=10' },
+      }),
+    ).toMatchObject({ changed: false });
+    expect(
+      (await ok('pve_guest_config_update', { vmid: 200, changes: { onboot: false } })).diff,
+    ).toEqual({ onboot: { from: 1, to: 0 } });
+    await ok('pve_guest_config_update', { vmid: 200, delete: ['startup'] });
+    expect(fake.guest(200)!.config).not.toHaveProperty('startup');
+    await ok('pve_guest_config_update', { vmid: 200, delete: ['onboot'] });
+    expect(fake.guest(200)!.config).not.toHaveProperty('onboot');
+  });
+
+  it('pve_guest_config_update validates the startup format in the input schema', () => {
+    const input = configUpdateInput();
+    for (const good of ['order=1', 'up=30', 'order=1,up=30,down=60', 'down=0,up=1,order=5']) {
+      expect(input.safeParse({ vmid: 100, changes: { startup: good } }).success, good).toBe(true);
+    }
+    for (const bad of [
+      '',
+      '1',
+      'order=1,order=2',
+      'order=x',
+      'order=1,foo=2',
+      'order=1, up=2',
+      'order=-1',
+      'order=1,',
+      'order=1,up=2,down=3,order=4',
+      'order=1;up=2',
+      ' order=1',
+      'order=1234567',
+    ]) {
+      expect(input.safeParse({ vmid: 100, changes: { startup: bad } }).success, bad).toBe(false);
+    }
+    expect(input.safeParse({ vmid: 100, changes: { startup: 5 } }).success).toBe(false);
+  });
+
+  it('pve_guest_config_update turns protection on, once', async () => {
+    const dry = await ok('pve_guest_config_update', {
+      vmid: 100,
+      changes: { protection: true },
+      dry_run: true,
+    });
+    expect(dry.diff).toEqual({ protection: { from: null, to: 1 } });
+    expect(dry.hints).toEqual([expect.stringContaining('Protection')]);
+    expect(puts()).toHaveLength(0);
+
+    const d = await ok('pve_guest_config_update', { vmid: 100, changes: { protection: true } });
+    expect(d.diff).toEqual({ protection: { from: null, to: 1 } });
+    expect(d.hints).toEqual([expect.stringContaining('Protection')]);
+    expect(putTo(VM_CFG)).toMatchObject({ protection: '1' });
+    expect(fake.guest(100)!.config.protection).toBe(1);
+    expect(
+      await ok('pve_guest_config_update', { vmid: 100, changes: { protection: true } }),
+    ).toMatchObject({ changed: false, diff: {} });
+
+    // 101 is protected from the start.
+    const sent = puts().length;
+    const already = await ok('pve_guest_config_update', {
+      vmid: 101,
+      changes: { protection: true },
+    });
+    expect(already).toMatchObject({ changed: false, diff: {} });
+    expect(already).not.toHaveProperty('hints');
+    expect(puts()).toHaveLength(sent);
+
+    // Turning protection off is not possible through this tool.
+    const input = configUpdateInput();
+    expect(input.safeParse({ vmid: 100, changes: { protection: false } }).success).toBe(false);
+    expect(input.safeParse({ vmid: 100, changes: { protection: 0 } }).success).toBe(false);
+    expect(input.safeParse({ vmid: 100, delete: ['protection'] }).success).toBe(false);
+    expect(fake.guest(100)!.config.protection).toBe(1);
+  });
+
+  it('pve_guest_config_update keeps agent sub-options and compares booleans with 1/0', async () => {
+    fake.guest(100)!.config.agent = '1,fstrim_cloned_disks=1';
+    const off = await ok('pve_guest_config_update', { vmid: 100, changes: { agent: false } });
+    expect(off.diff).toEqual({
+      agent: { from: '1,fstrim_cloned_disks=1', to: '0,fstrim_cloned_disks=1' },
+    });
+    expect(putTo(VM_CFG)).toMatchObject({ agent: '0,fstrim_cloned_disks=1' });
+    expect(fake.guest(100)!.config.agent).toBe('0,fstrim_cloned_disks=1');
+    expect(
+      (await ok('pve_guest_config_update', { vmid: 100, changes: { agent: false } })).changed,
+    ).toBe(false);
+    const on = await ok('pve_guest_config_update', { vmid: 100, changes: { agent: true } });
+    expect(on.diff.agent.to).toBe('1,fstrim_cloned_disks=1');
+
+    // Plain '1' (the default VM) and the enabled= form.
+    fake.guest(100)!.config.agent = '1';
+    expect(
+      await ok('pve_guest_config_update', { vmid: 100, changes: { agent: true } }),
+    ).toMatchObject({ changed: false, diff: {} });
+    fake.guest(100)!.config.agent = 'enabled=1,type=isa';
+    expect(
+      await ok('pve_guest_config_update', { vmid: 100, changes: { agent: true } }),
+    ).toMatchObject({ changed: false });
+    expect(
+      (await ok('pve_guest_config_update', { vmid: 100, changes: { agent: false } })).diff.agent,
+    ).toEqual({ from: 'enabled=1,type=isa', to: 'enabled=0,type=isa' });
+    // No agent option at all: it is not assumed to be on or off.
+    delete fake.guest(100)!.config.agent;
+    expect(
+      (await ok('pve_guest_config_update', { vmid: 100, changes: { agent: false } })).diff.agent,
+    ).toEqual({ from: null, to: '0' });
+    await ok('pve_guest_config_update', { vmid: 100, delete: ['agent'] });
+    expect(fake.guest(100)!.config).not.toHaveProperty('agent');
+  });
+
+  it('pve_guest_config_update sets VM options as strings and detects no-ops', async () => {
+    const d = await ok('pve_guest_config_update', {
+      vmid: 100,
+      changes: {
+        balloon: 1024,
+        sockets: 2,
+        cpu: 'x86-64-v2-AES',
+        machine: 'pc-q35-9.2+pve1',
+        ostype: 'win11',
+        numa: true,
+        tablet: false,
+        hotplug: ['network', 'disk', 'usb'],
+      },
+    });
+    expect(d.diff).toEqual({
+      balloon: { from: null, to: 1024 },
+      sockets: { from: 1, to: 2 },
+      cpu: { from: null, to: 'x86-64-v2-AES' },
+      machine: { from: null, to: 'pc-q35-9.2+pve1' },
+      ostype: { from: 'l26', to: 'win11' },
+      numa: { from: null, to: 1 },
+      tablet: { from: null, to: 0 },
+      hotplug: { from: null, to: 'network,disk,usb' },
+    });
+    expect(putTo(VM_CFG)).toMatchObject({
+      balloon: '1024',
+      sockets: '2',
+      cpu: 'x86-64-v2-AES',
+      machine: 'pc-q35-9.2+pve1',
+      ostype: 'win11',
+      numa: '1',
+      tablet: '0',
+      hotplug: 'network,disk,usb',
+    });
+    expect(d).not.toHaveProperty('hints');
+    const config = fake.guest(100)!.config;
+    expect(config).toMatchObject({ sockets: 2, numa: 1, tablet: 0, hotplug: 'network,disk,usb' });
+
+    // Everything again (hotplug in another order) → nothing to do.
+    const sent = puts().length;
+    expect(
+      await ok('pve_guest_config_update', {
+        vmid: 100,
+        changes: {
+          balloon: 1024,
+          sockets: 2,
+          cpu: 'x86-64-v2-AES',
+          machine: 'pc-q35-9.2+pve1',
+          ostype: 'win11',
+          numa: true,
+          tablet: false,
+          hotplug: ['usb', 'network', 'disk'],
+        },
+      }),
+    ).toMatchObject({ changed: false, diff: {} });
+    expect(puts()).toHaveLength(sent);
+
+    // Opposite booleans, a different hotplug list, and the deletable options.
+    const flip = await ok('pve_guest_config_update', {
+      vmid: 100,
+      changes: { numa: false, tablet: true, hotplug: ['network', 'network'] },
+    });
+    expect(flip.diff).toEqual({
+      numa: { from: 1, to: 0 },
+      tablet: { from: 0, to: 1 },
+      hotplug: { from: 'network,disk,usb', to: 'network' },
+    });
+    const reset = await ok('pve_guest_config_update', {
+      vmid: 100,
+      delete: ['balloon', 'sockets', 'cpu', 'machine', 'numa', 'tablet', 'hotplug', 'bios'],
+    });
+    expect(Object.keys(reset.diff).sort()).toEqual(
+      ['balloon', 'cpu', 'hotplug', 'machine', 'numa', 'sockets', 'tablet'].sort(),
+    );
+    expect(fake.guest(100)!.config).not.toHaveProperty('machine');
+  });
+
+  it('pve_guest_config_update hotplug: [] means 0, "1" means network,disk,usb', async () => {
+    const off = await ok('pve_guest_config_update', { vmid: 100, changes: { hotplug: [] } });
+    expect(off.diff).toEqual({ hotplug: { from: null, to: '0' } });
+    expect(putTo(VM_CFG)).toMatchObject({ hotplug: '0' });
+    expect(
+      await ok('pve_guest_config_update', { vmid: 100, changes: { hotplug: [] } }),
+    ).toMatchObject({ changed: false });
+    fake.guest(100)!.config.hotplug = '1';
+    expect(
+      await ok('pve_guest_config_update', {
+        vmid: 100,
+        changes: { hotplug: ['usb', 'disk', 'network'] },
+      }),
+    ).toMatchObject({ changed: false });
+    expect(
+      (
+        await ok('pve_guest_config_update', {
+          vmid: 100,
+          changes: { hotplug: ['network', 'disk', 'usb', 'memory', 'cpu'] },
+        })
+      ).diff.hotplug,
+    ).toEqual({ from: '1', to: 'network,disk,usb,memory,cpu' });
+  });
+
+  it('pve_guest_config_update bios: ovmf without an EFI disk adds a hint', async () => {
+    const d = await ok('pve_guest_config_update', { vmid: 100, changes: { bios: 'ovmf' } });
+    expect(d.diff).toEqual({ bios: { from: null, to: 'ovmf' } });
+    expect(d.hints).toEqual([expect.stringContaining('efidisk0')]);
+    expect(putTo(VM_CFG)).toMatchObject({ bios: 'ovmf' });
+    expect(
+      await ok('pve_guest_config_update', { vmid: 100, changes: { bios: 'ovmf' } }),
+    ).toMatchObject({ changed: false });
+
+    // With an EFI disk there is nothing to point out; seabios never needs one.
+    fake.guest(100)!.config.efidisk0 = 'local-lvm:vm-100-disk-1,efitype=4m,size=4M';
+    const back = await ok('pve_guest_config_update', { vmid: 100, changes: { bios: 'seabios' } });
+    expect(back.diff).toEqual({ bios: { from: 'ovmf', to: 'seabios' } });
+    expect(back).not.toHaveProperty('hints');
+    delete fake.guest(100)!.config.bios;
+    expect(
+      await ok('pve_guest_config_update', { vmid: 100, changes: { bios: 'ovmf' } }),
+    ).not.toHaveProperty('hints');
+    expect((await ok('pve_guest_config_update', { vmid: 100, delete: ['bios'] })).diff).toEqual({
+      bios: { from: 'ovmf', to: null },
+    });
+  });
+
+  it('pve_guest_config_update refuses keys of the other guest type and sends nothing', async () => {
+    const sentBefore = puts().length;
+    const configBefore = { ...fake.guest(200)!.config };
+
+    const ct = await fails('pve_guest_config_update', {
+      vmid: 200,
+      changes: { cores: 4, balloon: 512, agent: true, hotplug: ['usb'] },
+    });
+    expect(ct.code).toBe('invalid_argument');
+    expect(ct.message).toMatch(/^[a-z, ]+: only supported for QEMU VMs\.$/);
+    for (const k of ['balloon', 'agent', 'hotplug']) expect(ct.message).toContain(k);
+    expect(ct.message).not.toContain('cores');
+    expect(ct.details.fields).toEqual({
+      balloon: 'QEMU only',
+      agent: 'QEMU only',
+      hotplug: 'QEMU only',
+    });
+
+    // From `delete`, and from both at once (each key named once).
+    const del = await fails('pve_guest_config_update', {
+      vmid: 200,
+      changes: { sockets: 2 },
+      delete: ['cpu', 'machine', 'sockets'],
+    });
+    expect(del.code).toBe('invalid_argument');
+    expect(del.details.fields).toEqual({
+      sockets: 'QEMU only',
+      cpu: 'QEMU only',
+      machine: 'QEMU only',
+    });
+    expect(del.message).toMatch(/: only supported for QEMU VMs\.$/);
+    for (const k of ['sockets', 'cpu', 'machine']) expect(del.message).toContain(k);
+    const delOnly = await fails('pve_guest_config_update', {
+      vmid: 200,
+      delete: ['bios', 'numa', 'tablet', 'balloon', 'agent'],
+    });
+    expect(delOnly.details.fields).toEqual({
+      bios: 'QEMU only',
+      numa: 'QEMU only',
+      tablet: 'QEMU only',
+      balloon: 'QEMU only',
+      agent: 'QEMU only',
+    });
+    expect(
+      (
+        await fails('pve_guest_config_update', {
+          vmid: 200,
+          changes: { ostype: 'l26' },
+          dry_run: true,
+        })
+      ).details.fields,
+    ).toEqual({ ostype: 'QEMU only' });
+
+    // The other way round.
+    const vm = await fails('pve_guest_config_update', {
+      vmid: 100,
+      changes: { cores: 4, swap: 256, features: { nesting: true } },
+    });
+    expect(vm.code).toBe('invalid_argument');
+    expect(vm.message).toMatch(/^[a-z, ]+: only supported for LXC containers\.$/);
+    expect(vm.message).toContain('swap');
+    expect(vm.message).toContain('features');
+    expect(vm.details.fields).toEqual({ swap: 'LXC only', features: 'LXC only' });
+    const vmBoth = await fails('pve_guest_config_update', {
+      vmid: 100,
+      changes: { swap: 0 },
+      delete: ['agent'],
+    });
+    expect(vmBoth.details.fields).toEqual({ swap: 'LXC only' });
+
+    expect(puts()).toHaveLength(sentBefore);
+    expect(fake.guest(200)!.config).toEqual(configBefore);
+    expect(fake.guest(100)!.config.cores).toBe(2);
+  });
+
+  it('pve_guest_config_update container swap and shared keys', async () => {
+    const d = await ok('pve_guest_config_update', {
+      vmid: 200,
+      changes: { swap: 1024, cores: 2, description: 'cache' },
+    });
+    expect(d.diff).toEqual({
+      cores: { from: 1, to: 2 },
+      description: { from: null, to: 'cache' },
+      swap: { from: 512, to: 1024 },
+    });
+    expect(putTo(LXC_CFG)).toMatchObject({ swap: '1024', cores: '2', description: 'cache' });
+    expect(
+      await ok('pve_guest_config_update', { vmid: 200, changes: { swap: 1024 } }),
+    ).toMatchObject({ changed: false });
+  });
+
+  it('pve_guest_config_update: digest conflict and changes/delete overlap with the new keys', async () => {
+    const stale = 'a'.repeat(40);
+    for (const args of [
+      { changes: { features: { nesting: true } } },
+      { changes: { startup: 'order=1' } },
+      { delete: ['onboot'] },
+    ]) {
+      fake.guest(200)!.config.features = 'nesting=0';
+      const before = { ...fake.guest(200)!.config };
+      const r = await fails('pve_guest_config_update', { vmid: 200, digest: stale, ...args });
+      expect(r).toMatchObject({ code: 'conflict', retryable: true });
+      expect(r.details.current_digest).toBe(fake.digest(200));
+      expect(fake.guest(200)!.config).toEqual(before);
+    }
+    expect(
+      await fails('pve_guest_config_update', {
+        vmid: 100,
+        digest: stale,
+        changes: { sockets: 2, protection: true },
+      }),
+    ).toMatchObject({ code: 'conflict' });
+    expect(puts()).toHaveLength(0);
+
+    // A matching digest is sent along.
+    const digest = fake.digest(200);
+    await ok('pve_guest_config_update', {
+      vmid: 200,
+      digest,
+      changes: { features: { nesting: true } },
+    });
+    expect(putTo(LXC_CFG)).toMatchObject({ digest });
+
+    // Overlap.
+    for (const [vmid, changes, del] of [
+      [100, { startup: 'order=1' }, ['startup']],
+      [200, { startup: 'order=1' }, ['startup']],
+      [200, { onboot: true }, ['onboot']],
+      [100, { bios: 'ovmf' }, ['bios']],
+      [100, { hotplug: [] }, ['hotplug']],
+    ] as const) {
+      const sent = puts().length;
+      const r = await fails('pve_guest_config_update', { vmid, changes, delete: del });
+      expect(r.code, JSON.stringify(changes)).toBe('invalid_argument');
+      expect(r.message).toContain(del[0]);
+      expect(puts()).toHaveLength(sent);
+    }
+  });
+
+  it('pve_guest_config_update keeps `changes` strict and values narrow', () => {
+    const input = configUpdateInput();
+    const bad: Record<string, unknown>[] = [
+      { unprivileged: true },
+      { features: { force_rw_sys: true } },
+      { features: 'nesting=1' },
+      { features: { nesting: 1 } },
+      { features: { keyctl: true } },
+      { features: { nesting: true, mount: ['nfs'] } },
+      { cpu: 'host,flags=+aes' },
+      { cpu: '' },
+      { machine: 'q35,viommu=intel' },
+      { machine: 'q35;x' },
+      { machine: 'i440fx' },
+      { hotplug: ['pci'] },
+      { hotplug: 'network' },
+      { sockets: 0 },
+      { sockets: 5 },
+      { sockets: 1.5 },
+      { swap: -1 },
+      { bios: 'uefi' },
+      { ostype: 'debian' },
+      { agent: '1,fstrim_cloned_disks=1' },
+      { agent: 1 },
+      { numa: 'yes' },
+      { tablet: 0 },
+      { onboot: 1 },
+      { balloon: -1 },
+      // The previous list.
+      { args: '-x' },
+      { hookscript: 'local:snippets/x' },
+      { hostpci0: '01:00' },
+      { 'lxc.mount': 'x' },
+      { cipassword: 'x' },
+      { protection: 0 },
+      { protection: false },
+      { efidisk0: 'local-lvm:1' },
+      { hostname: 'x' },
+    ];
+    for (const changes of bad) {
+      expect(input.safeParse({ vmid: 100, changes }).success, JSON.stringify(changes)).toBe(false);
+    }
+    for (const d of [
+      ['protection'],
+      ['name'],
+      ['cores'],
+      ['memory'],
+      ['swap'],
+      ['ostype'],
+      ['unprivileged'],
+    ]) {
+      expect(input.safeParse({ vmid: 100, delete: d }).success, d[0]).toBe(false);
+    }
+
+    for (const changes of [
+      { machine: 'q35' },
+      { machine: 'pc' },
+      { machine: 'pc-i440fx-9.0' },
+      { machine: 'pc-q35-9.2+pve1' },
+      { machine: 'virt-9.0' },
+      { cpu: 'host' },
+      { cpu: 'x86-64-v2-AES' },
+      { features: {} },
+      { features: { nesting: false } },
+      { hotplug: [] },
+      { hotplug: ['network', 'disk', 'usb', 'memory', 'cpu', 'cloudinit'] },
+      { sockets: 4 },
+      { ostype: 'win11' },
+      { protection: true },
+    ]) {
+      expect(input.safeParse({ vmid: 100, changes }).success, JSON.stringify(changes)).toBe(true);
+    }
+    expect(
+      input.safeParse({
+        vmid: 100,
+        delete: [
+          'balloon',
+          'description',
+          'tags',
+          'onboot',
+          'cpulimit',
+          'startup',
+          'agent',
+          'sockets',
+          'cpu',
+          'machine',
+          'bios',
+          'numa',
+          'tablet',
+          'hotplug',
+        ],
+      }).success,
+    ).toBe(true);
+  });
 });
 
 describe('destructive tools: two-step confirmation', () => {
