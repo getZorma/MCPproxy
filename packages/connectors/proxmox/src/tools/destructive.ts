@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { PveError } from '../errors.ts';
-import { snapnameSchema } from '../ids.ts';
+import { backupVolidSchema, BACKUP_VOLID_RE, nodeSchema, snapnameSchema } from '../ids.ts';
 import {
   confirmationArg,
   confirmStep,
@@ -14,7 +14,7 @@ import {
   refuseProtected,
   resolveGuest,
 } from '../kit.ts';
-import type { Ctx, GuestConfig, GuestRef } from '../kit.ts';
+import type { ClusterResource, Ctx, GuestConfig, GuestRef } from '../kit.ts';
 import { bool, compact, iso } from '../shape.ts';
 import { waitArg } from '../tasks.ts';
 
@@ -278,5 +278,126 @@ export const guestDelete = pveTool({
       params: { purge: args.purge },
     });
     return finishTask(ctx, upid, args.wait_seconds, { ...ident(g), name, action: 'delete' });
+  },
+});
+
+interface BackupVolume {
+  volid: string;
+  content?: string;
+  format?: string;
+  size?: number;
+  vmid?: number;
+  ctime?: number;
+  notes?: string;
+  protected?: number | boolean;
+  verification?: { state?: string };
+}
+
+/**
+ * Node to read a storage from: the given one, or the only node that has it (a shared storage is
+ * read from its first available node). A storage that exists per node needs the node named.
+ */
+async function backupNode(ctx: Ctx, storage: string, wanted: string | undefined): Promise<string> {
+  if (wanted) return wanted;
+  const resources = await ctx.client.call<ClusterResource[]>('clusterResources', {
+    params: { type: 'storage' },
+    signal: ctx.signal,
+  });
+  const hits = resources.filter(
+    (r) => r.type === 'storage' && r.storage === storage && r.node && r.status === 'available',
+  );
+  const nodes = [...new Set(hits.map((r) => r.node!))];
+  const shared = hits.some((r) => bool(r.shared));
+  if (nodes.length === 0) {
+    throw new PveError('not_found', `No active storage named ${storage} was found.`);
+  }
+  if (nodes.length > 1 && !shared) {
+    throw new PveError(
+      'invalid_argument',
+      `Storage ${storage} exists on several nodes (${nodes.join(', ')}) and is not shared; set node to the one that holds the backup.`,
+      { details: { fields: { node: 'required: the storage is local to several nodes' }, nodes } },
+    );
+  }
+  return nodes[0]!;
+}
+
+export const backupDelete = pveTool({
+  name: 'pve_backup_delete',
+  title: 'Delete backup',
+  description:
+    'Permanently deletes one backup (a vzdump archive, or a Proxmox Backup Server snapshot) by its volume id. Only backup volumes are accepted: never ISO images, templates or disks. The guest and its other backups are not touched. Find the volid with pve_backup_list. Two-step: the first call returns a preview (guest id, size, creation time, notes, how many other backups of that guest exist on the storage) and a confirmation_token; call again with the same arguments and the token after the user agrees. Refused for protected backups (remove the protection in Proxmox VE first). Needs Datastore.Allocate on the storage, or Datastore.AllocateSpace plus VM.Backup on the guest.',
+  risk: 'destructive',
+  input: z.object({
+    volid: backupVolidSchema.describe(
+      'Volume id of the backup, as shown by pve_backup_list, e.g. backup-nfs:backup/vzdump-qemu-100-2026_12_10-02_00_00.vma.zst.',
+    ),
+    node: nodeSchema
+      .optional()
+      .describe(
+        'Node to read the storage from. Normally omitted: it is looked up. Required for a non-shared storage that exists on several nodes.',
+      ),
+    confirmation_token: confirmationArg,
+    wait_seconds: waitArg,
+  }),
+  async run(args, ctx) {
+    const storage = BACKUP_VOLID_RE.exec(args.volid)![1]!;
+    const node = await backupNode(ctx, storage, args.node);
+    const volumes = await ctx.client.call<BackupVolume[]>('storageContent', {
+      path: { node, storage },
+      params: { content: 'backup' },
+      signal: ctx.signal,
+    });
+    const volume = volumes.find((v) => v.volid === args.volid);
+    if (!volume) {
+      throw new PveError('not_found', `No backup ${args.volid} exists on storage ${storage}.`, {
+        details: { volid: args.volid, storage, node },
+      });
+    }
+    if (bool(volume.protected)) {
+      throw new PveError(
+        'failed_precondition',
+        `Backup ${args.volid} is protected in Proxmox VE; deleting it through this gateway is refused. Remove the protection in Proxmox VE first if this is intended.`,
+        { details: { volid: args.volid, storage, node } },
+      );
+    }
+    const others =
+      volume.vmid === undefined
+        ? undefined
+        : volumes.filter((v) => v.vmid === volume.vmid && v.volid !== volume.volid).length;
+    const step = confirmStep(
+      ctx,
+      'pve_backup_delete',
+      args,
+      `${volume.volid}|${volume.ctime ?? ''}|${volume.size ?? ''}`,
+      compact({
+        action: `Delete backup ${args.volid} permanently`,
+        volid: args.volid,
+        storage,
+        node,
+        vmid: volume.vmid,
+        format: volume.format,
+        size_bytes: volume.size,
+        created_at: iso(volume.ctime),
+        notes: volume.notes,
+        verification: volume.verification?.state,
+        other_backups_of_guest_on_storage: others,
+        effect:
+          others === 0
+            ? 'This is the only backup of this guest on the storage. It is removed and cannot be restored afterwards.'
+            : 'The backup is removed and cannot be restored afterwards. The guest and its other backups are kept.',
+      }),
+    );
+    if (!step.proceed) return raw(step.result);
+    const upid = await ctx.client.call<string>('backupDelete', {
+      path: { node, storage, volume: args.volid },
+      signal: ctx.signal,
+      log: ctx.log,
+    });
+    return finishTask(
+      ctx,
+      upid,
+      args.wait_seconds,
+      compact({ volid: args.volid, storage, node, vmid: volume.vmid, action: 'delete_backup' }),
+    );
   },
 });

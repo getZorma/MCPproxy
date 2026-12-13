@@ -2507,6 +2507,36 @@
         }
       }
     },
+    "/nodes/{node}/storage/{storage}/content/{volume}": {
+      "DELETE": {
+        "permissions": {
+          "description": "You need 'Datastore.Allocate' privilege on the storage (or 'Datastore.AllocateSpace' for backup volumes if you have VM.Backup privilege on the VM).",
+          "user": "all"
+        },
+        "allowtoken": 1,
+        "protected": 1,
+        "parameters": {
+          "delay": {
+            "maximum": 30,
+            "minimum": 1,
+            "optional": 1,
+            "type": "integer"
+          },
+          "node": {
+            "format": "pve-node",
+            "type": "string"
+          },
+          "storage": {
+            "format": "pve-storage-id",
+            "optional": 1,
+            "type": "string"
+          },
+          "volume": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "/nodes/{node}/tasks": {
       "GET": {
         "permissions": {

@@ -43,6 +43,12 @@ export const API = {
     path: '/nodes/{node}/storage/{storage}/content',
     params: ['content', 'vmid'],
   },
+  // Only ever called with a volume id that matches BACKUP_VOLID_RE (see ids.ts).
+  backupDelete: {
+    method: 'DELETE',
+    path: '/nodes/{node}/storage/{storage}/content/{volume}',
+    params: [],
+  },
   nodeTasks: {
     method: 'GET',
     path: '/nodes/{node}/tasks',

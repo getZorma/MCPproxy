@@ -62,7 +62,7 @@ describe('testConnection', () => {
     expect(r.capabilities!.every((c) => c.status === 'allowed')).toBe(true);
     expect(r.warnings).toEqual([]);
     expect(r.certificate?.fingerprintSha256).toBe(fake.fingerprintSha256);
-    expect(r.message).toMatch(/2 node\(s\).*32 of 32 tools/);
+    expect(r.message).toMatch(/2 node\(s\).*33 of 33 tools/);
   });
 
   it('marks tools the token cannot run and partial grants', async () => {
@@ -214,6 +214,18 @@ describe('capability evaluation', () => {
         missing: ['VM.Audit on /vms', 'VM.Backup on /vms', 'Datastore.AllocateSpace on /storage'],
       },
     ]);
+  });
+
+  it('maps pve_backup_delete to Datastore.Allocate or AllocateSpace plus VM.Backup', () => {
+    const status = (perms: Record<string, Record<string, number>>) =>
+      capabilityMatrix(perms, ['pve_backup_delete'], 9)[0];
+    expect(status({ '/storage': { 'Datastore.Allocate': 1 } })).toMatchObject({
+      status: 'partial',
+    });
+    expect(
+      status({ '/storage': { 'Datastore.AllocateSpace': 1 }, '/vms': { 'VM.Backup': 1 } }),
+    ).toEqual({ tool: 'pve_backup_delete', status: 'allowed' });
+    expect(status({ '/vms': { 'VM.Backup': 1 } })).toMatchObject({ status: 'denied' });
   });
 
   it('reports a clone as denied without storage and bridge privileges, partial with some', () => {

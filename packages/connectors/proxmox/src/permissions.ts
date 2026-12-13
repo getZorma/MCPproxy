@@ -116,6 +116,12 @@ export function toolRequirements(pveMajor: number | undefined): Record<string, N
     pve_guest_stop: [AUDIT, vm('VM.PowerMgmt')],
     pve_snapshot_rollback: [AUDIT, vm('VM.Snapshot', 'VM.Snapshot.Rollback')],
     pve_snapshot_delete: [AUDIT, vm('VM.Snapshot')],
+    // DELETE on a storage volume: Datastore.Allocate, or for backups Datastore.AllocateSpace plus
+    // VM.Backup on the guest the backup belongs to. No guest lookup, so no VM.Audit.
+    pve_backup_delete: [
+      { scope: 'storage', anyOf: ['Datastore.Allocate', 'Datastore.AllocateSpace'] },
+      { ...vm('VM.Backup'), onlyFor: 'a token without Datastore.Allocate on the storage' },
+    ],
     pve_guest_delete: [AUDIT, vm('VM.Allocate')],
   };
 }

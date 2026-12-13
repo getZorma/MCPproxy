@@ -59,7 +59,7 @@ Store the recovery codes offline, and make a second administrator account soon. 
 
 ### 1. Connector
 
-Choose a connector. There are three: **Proxmox VE** (32 tools), **E-mail (IMAP/SMTP)** (15 tools) and **Paperless-ngx** (13 tools). Before you continue, prepare what the connector signs in with: an API token in Proxmox (see [Proxmox connector](proxmox.md#prepare-proxmox)), a mailbox with an app password (see [E-mail connector](email.md#prepare-a-mailbox)), or an API token of a dedicated Paperless-ngx user (see [Paperless-ngx connector](paperless.md#prepare-paperless-ngx)).
+Choose a connector. There are three: **Proxmox VE** (33 tools), **E-mail (IMAP/SMTP)** (15 tools) and **Paperless-ngx** (13 tools). Before you continue, prepare what the connector signs in with: an API token in Proxmox (see [Proxmox connector](proxmox.md#prepare-proxmox)), a mailbox with an app password (see [E-mail connector](email.md#prepare-a-mailbox)), or an API token of a dedicated Paperless-ngx user (see [Paperless-ngx connector](paperless.md#prepare-paperless-ngx)).
 
 ### 2. Configure
 
@@ -282,7 +282,7 @@ Goal: the team "ops" may look at everything and run routine operations on `proxm
 2. `proxmox-lab` → **Access → Add grant**: user or group `ops`, scope **Up to risk level**, **Write**. Confirm your identity.
 3. Optional belt and braces: `proxmox-lab` → **Tools** → set the risk cap to **Up to write**.
 
-Result: the members can use the 19 read tools and the 9 write tools (start, shutdown, reboot, snapshot, backup, clone, migrate, config update, create). The 4 destructive tools (`pve_guest_stop`, `pve_snapshot_rollback`, `pve_snapshot_delete`, `pve_guest_delete`) are not in their tool list. With the risk cap at **Up to write**, nobody can use them even if someone adds a destructive grant by mistake.
+Result: the members can use the 19 read tools and the 9 write tools (start, shutdown, reboot, snapshot, backup, clone, migrate, config update, create). The 5 destructive tools (`pve_guest_stop`, `pve_snapshot_rollback`, `pve_snapshot_delete`, `pve_backup_delete`, `pve_guest_delete`) are not in their tool list. With the risk cap at **Up to write**, nobody can use them even if someone adds a destructive grant by mistake.
 
 ### Example 2: one engineer may also stop and delete
 

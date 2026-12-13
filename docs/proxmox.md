@@ -8,7 +8,7 @@ Related: [Administrator guide](admin-guide.md) · [Security](security.md) · [Us
 
 The gateway talks to the Proxmox VE API with one API token. Every user who connects to the server shares that token upstream. The gateway decides who may call which tool; Proxmox only sees the token. Give the token no more than the gateway needs (see [Security](security.md#the-upstream-credential-is-shared)).
 
-- 32 tools: 19 read, 9 write, 4 destructive.
+- 33 tools: 19 read, 9 write, 5 destructive.
 - Targets Proxmox VE 9.x. 8.x is best effort. The connection test warns for anything older than 8.
 - Virtual machines (KVM/QEMU) and LXC containers are both supported by every guest tool, including creating them. They are merged into `guest` tools. Callers give a `vmid`; the connector looks up node and type from `/cluster/resources`.
 - The gateway talks to the `/api2/json` API over HTTPS only. Plain `http://` is refused.
@@ -71,7 +71,7 @@ pveum acl modify / --tokens 'mcp-gateway@pve!gateway' --roles GatewayAudit,Gatew
 | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `VM.PowerMgmt`                                                  | `pve_guest_start`, `pve_guest_shutdown`, `pve_guest_reboot` (and `pve_guest_stop`)                                                                                                  |
 | `VM.Snapshot`                                                   | `pve_snapshot_create` (and `pve_snapshot_rollback`, `pve_snapshot_delete`)                                                                                                          |
-| `VM.Backup` and `Datastore.AllocateSpace` on the backup storage | `pve_backup_create`                                                                                                                                                                 |
+| `VM.Backup` and `Datastore.AllocateSpace` on the backup storage | `pve_backup_create`, `pve_backup_delete` (a token with `Datastore.Allocate` on the storage does not need `VM.Backup` for the delete)                                                                                           |
 | `VM.Migrate`                                                    | `pve_guest_migrate`, `pve_guest_migrate_check`                                                                                                                                      |
 | `VM.Config.CPU`, `VM.Config.Memory`, `VM.Config.Options`        | `pve_guest_config_update` (each changed setting needs its own privilege: CPU for cores, cpulimit, sockets, cpu and numa; Memory for memory, balloon and swap; Options for the name of a VM, description, tags, onboot, startup, protection, agent, bios and ostype; with only some of them the connection test shows the tool as partly allowed) |
 
@@ -108,7 +108,7 @@ pveum role modify GatewayOps --privs "VM.PowerMgmt,VM.Snapshot,VM.Backup,Datasto
 
 `VM.Config.HWType` is only needed for VMs and `VM.Config.CDROM` only for an installation `iso`; without them the connection test shows the tool as partly allowed. The ISO or container template must be readable by the token (`Datastore.Audit` on its storage, part of `GatewayAudit`). A token with these privileges can fill your storage with new guests; Proxmox has no quota for that, so grant the tool deliberately.
 
-**Proxmox privileges cannot separate "write" from "destructive".** `pve_guest_stop` needs the same `VM.PowerMgmt` as `pve_guest_start`. `pve_snapshot_rollback` and `pve_snapshot_delete` need the same `VM.Snapshot` as `pve_snapshot_create`. `pve_guest_delete` needs the same `VM.Allocate` as `pve_guest_clone`. Once the token holds these privileges, the gateway is the only thing standing between a caller and the destructive tools. Use the server's **risk cap** ("Up to write") and grants to keep destructive tools off unless you need them. See [Security](security.md).
+**Proxmox privileges cannot separate "write" from "destructive".** `pve_guest_stop` needs the same `VM.PowerMgmt` as `pve_guest_start`. `pve_snapshot_rollback` and `pve_snapshot_delete` need the same `VM.Snapshot` as `pve_snapshot_create`. `pve_backup_delete` needs the same `VM.Backup` and `Datastore.AllocateSpace` as `pve_backup_create`. `pve_guest_delete` needs the same `VM.Allocate` as `pve_guest_clone`. Once the token holds these privileges, the gateway is the only thing standing between a caller and the destructive tools. Use the server's **risk cap** ("Up to write") and grants to keep destructive tools off unless you need them. See [Security](security.md).
 
 ### Narrower scope
 
@@ -187,6 +187,7 @@ Names are a permission contract: grants refer to them, so they are never renamed
 | `pve_guest_stop`          | destructive | Immediately powers off a VM or kills a container, like pulling the power plug; unsaved data inside the guest can be lost.                                                                                                                 | `vmid`*                                                                                                  |
 | `pve_snapshot_rollback`   | destructive | Resets a VM or container to a snapshot: all changes to disks (and RAM, if the snapshot has it) since then are lost; the guest is stopped during the rollback.                                                                             | `vmid`_, `snapname`_, `start_after`                                                                      |
 | `pve_snapshot_delete`     | destructive | Permanently deletes one snapshot of a VM or container (its disk snapshot data is removed; the running state is not affected).                                                                                                             | `vmid`_, `snapname`_                                                                                     |
+| `pve_backup_delete`       | destructive | Permanently deletes one backup (a vzdump archive or a Proxmox Backup Server snapshot) by its volume id. Only backup volumes are accepted, never ISO images, templates or disks. Refused for protected backups. The guest and its other backups are not touched. | `volid`*, `node`                                                                                         |
 | `pve_guest_delete`        | destructive | Permanently destroys a stopped VM or container together with all its disks and snapshots.                                                                                                                                                 | `vmid`_, `expected_name`_, `purge`                                                                       |
 
 ### Privileges per tool
@@ -226,6 +227,7 @@ The tables show what the connector's capability check expects, as in the connect
 | `pve_guest_stop`          | VM.Audit (/vms) + VM.PowerMgmt (/vms)                                           |
 | `pve_snapshot_rollback`   | VM.Audit (/vms) + VM.Snapshot or VM.Snapshot.Rollback (/vms)                    |
 | `pve_snapshot_delete`     | VM.Audit (/vms) + VM.Snapshot (/vms)                                            |
+| `pve_backup_delete`       | Datastore.Allocate or Datastore.AllocateSpace (/storage), and VM.Backup (/vms) unless Datastore.Allocate is held |
 | `pve_guest_delete`        | VM.Audit (/vms) + VM.Allocate (/vms)                                            |
 
 On PVE 8, `pve_guest_agent_info` needs `VM.Monitor` instead of the two `VM.GuestAgent.*` privileges. Before PVE 8, `pve_guest_clone` and `pve_guest_create` do not need `SDN.Use`.
@@ -294,7 +296,7 @@ The gateway ends any tool call after 60 seconds. This does not cancel the Proxmo
 
 ## Destructive tools: two-step confirmation
 
-The four destructive tools never act on the first call.
+The five destructive tools never act on the first call.
 
 1. The caller invokes the tool without `confirmation_token`. Nothing changes. The tool returns `confirmation_required: true`, a `preview` (guest, status, what will be lost, such as disks and snapshots) and a `confirmation_token`.
 2. The model shows the preview to the user. If the user agrees, it calls the tool again with exactly the same arguments plus the token.
@@ -303,13 +305,15 @@ The token is valid for 120 seconds and works once. It is bound to the caller, th
 
 `pve_guest_delete` adds more checks: `expected_name` must equal the guest's current name, and the guest must be stopped.
 
+`pve_backup_delete` takes the `volid` of a backup from `pve_backup_list`. It accepts nothing else: the id must have the form of a vzdump archive or a Proxmox Backup Server snapshot on a `backup/` path, so ISO images, templates and disks cannot be named. The preview shows the guest id, size, creation time, notes and how many other backups of that guest the storage holds. A backup with the protected flag is refused; lift the flag in Proxmox VE first.
+
 The confirmation is a speed bump for the model, not an authorization check. A model that is told to confirm can pass the token on in the same turn. Use grants, risk caps and read-only tokens for unattended agents.
 
 ## Protected guests
 
 Proxmox has a per-guest `protection` flag. The four destructive tools (`pve_guest_stop`, `pve_snapshot_rollback`, `pve_snapshot_delete`, `pve_guest_delete`) refuse to touch a guest with protection enabled and return: "Guest N has protection enabled in Proxmox VE; destructive operations through this gateway are refused. Remove the protection flag in Proxmox VE first if this is intended."
 
-Only these four check the flag. Write tools such as `pve_guest_shutdown` or `pve_guest_migrate` do not. Setting `protection` on important guests is a cheap second line of defence. `pve_guest_create` and `pve_guest_config_update` can turn the flag on but never off, so a write tool cannot lift the guard; turn it off in Proxmox VE.
+Only these four check the guest flag (`pve_backup_delete` checks the protected flag of the backup itself). Write tools such as `pve_guest_shutdown` or `pve_guest_migrate` do not. Setting `protection` on important guests is a cheap second line of defence. `pve_guest_create` and `pve_guest_config_update` can turn the flag on but never off, so a write tool cannot lift the guard; turn it off in Proxmox VE.
 
 ## What is deliberately not exposed
 
