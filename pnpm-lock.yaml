@@ -217,6 +217,9 @@ importers:
       '@zorma/connector-email':
         specifier: workspace:*
         version: link:../../packages/connectors/email
+      '@zorma/connector-paperless':
+        specifier: workspace:*
+        version: link:../../packages/connectors/paperless
       '@zorma/connector-proxmox':
         specifier: workspace:*
         version: link:../../packages/connectors/proxmox
@@ -355,6 +358,21 @@ importers:
         specifier: 3.21.11
         version: 3.21.11
 
+  packages/connectors/paperless:
+    dependencies:
+      '@zorma/connector-sdk':
+        specifier: workspace:*
+        version: link:../../connector-sdk
+      '@zorma/shared':
+        specifier: workspace:*
+        version: link:../../shared
+      undici:
+        specifier: 8.14.1
+        version: 8.14.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
   packages/connectors/proxmox:
     dependencies:
       '@zorma/connector-sdk':
@@ -378,6 +396,9 @@ importers:
       '@zorma/connector-email':
         specifier: workspace:*
         version: link:../connectors/email
+      '@zorma/connector-paperless':
+        specifier: workspace:*
+        version: link:../connectors/paperless
       '@zorma/connector-proxmox':
         specifier: workspace:*
         version: link:../connectors/proxmox

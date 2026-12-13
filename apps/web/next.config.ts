@@ -22,6 +22,7 @@ const nextConfig: NextConfig = {
   transpilePackages: [
     '@zorma/auth',
     '@zorma/connector-email',
+    '@zorma/connector-paperless',
     '@zorma/connector-proxmox',
     '@zorma/connector-sdk',
     '@zorma/core',

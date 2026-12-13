@@ -4,7 +4,7 @@ This document is the shared contract for everyone working on this repository. If
 
 ## What this is
 
-A self-hosted MCP gateway with a web dashboard. An admin creates MCP server *instances* from *connector types* (Proxmox VE and E-mail) by entering the upstream address and a credential: a base URL and an API token, or for e-mail the IMAP and SMTP servers and a password. Every instance gets its own endpoint `/mcp/<slug>`. Users and groups receive grants per instance; the gateway filters `tools/list` and re-authorizes every `tools/call`. In addition, every user can create instances of their own (*user-owned instances*), which only that user can see, manage and call.
+A self-hosted MCP gateway with a web dashboard. An admin creates MCP server *instances* from *connector types* (Proxmox VE, E-mail and Paperless-ngx) by entering the upstream address and a credential: a base URL and an API token, or for e-mail the IMAP and SMTP servers and a password. Every instance gets its own endpoint `/mcp/<slug>`. Users and groups receive grants per instance; the gateway filters `tools/list` and re-authorizes every `tools/call`. In addition, every user can create instances of their own (*user-owned instances*), which only that user can see, manage and call.
 
 ## Decisions (do not reopen without the owner)
 
@@ -56,6 +56,7 @@ packages/
   connector-sdk/     defineConnector, tool and context types, test helpers
   connectors/proxmox/
   connectors/email/  e-mail connector: IMAP and SMTP clients, tools, in-process fake servers for tests
+  connectors/paperless/  Paperless-ngx connector: REST client, tools, permission mapping, in-process fake server for tests
   db/                Drizzle schema (mysql-core), migrations, migrate script, pool
   auth/              password hashing, TOTP, sessions, token format, SecretBox, policy resolver
   core/              services (instances, user-owned instances, users, groups, grants, tokens, audit, settings) and their interfaces;
@@ -132,6 +133,10 @@ Authentication header `Authorization: PVEAPIToken=<user@realm!name>=<secret>`. T
 Authentication is a username and a password (one login for both servers): IMAP uses SASL PLAIN (or LOGIN), else the IMAP `LOGIN` command; SMTP uses PLAIN, LOGIN or CRAM-MD5. There is no OAuth2. Tool names follow `email_<noun>_<verb>`; messages are addressed by folder path and IMAP UID, and results carry `uid_validity` so a recreated folder is detected. Connections are always encrypted (`tls` or `starttls`, no plaintext mode). The connector applies the instance's `UpstreamTls` policy itself and judges the certificate before it sends any credential (`tls.ts`): it can then show the certificate that was presented and enforce a pin or a custom CA for both connections. IMAP uses one lazily opened connection per client, serialized and closed after 30 seconds without use; SMTP opens a fresh connection per send and per connection test. Recipients and attachments are validated and the message is built by the connector (callers cannot set From or headers); the SMTP envelope never derives from header text.
 
 Sending, replying, forwarding and both delete tools are `destructive` and use the same two-step confirmation as Proxmox (`confirmStep` in `kit.ts`: the SDK's confirmation token bound to principal, instance, tool, arguments and a digest of the upstream state, here the final recipient list and the original message). Everything that comes out of a message passes `content.ts`: invisible and bidirectional characters are removed, HTML is reduced to the text a reader sees, and results that carry message data start with a `notice` that marks them as untrusted. Not exposed: raw IMAP or SMTP commands, arbitrary headers and From, HTML sending, rules and filters, account settings, remote content. Details for operators: [E-mail connector](email.md).
+
+## Paperless-ngx connector
+
+Authentication header `Authorization: Token <token>`; every request pins the REST API version with `Accept: application/json; version=9`, so response shapes do not change when the server moves to a newer default. Tool names follow `paperless_<object>_<verb>`. Only resources and actions listed in `client.ts` can be called and every id in a path is a validated positive integer. Lists use the server's own pagination (`page`, `page_size`, `next_page`); names of tags, correspondents and so on are looked up with `id__in` so results carry names next to ids. `PATCH` rewrites list-valued fields completely, so tag and custom field changes read the document first and send the merged value. Uploads are `multipart/form-data` built in the connector and sent through `upstreamFetch`, whose body may be binary. Permissions of the token's user come from `GET /api/ui_settings/` (global model permissions) and drive the capability matrix of the connection test; object ownership and sharing are not visible there. The connector has its own small copies of the result-shaping and confirmation helpers of the Proxmox connector (`shape.ts`, `kit.ts`) rather than a shared one, so the connectors stay independent.
 
 ## Database
 

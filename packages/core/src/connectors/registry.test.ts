@@ -48,4 +48,13 @@ describe('connector registry', () => {
       ]),
     );
   });
+
+  it('includes Paperless-ngx with a write-only API token', () => {
+    expect(getConnector('paperless')?.displayName).toBe('Paperless-ngx');
+    expect(listConnectors().map((c) => c.type)).toContain('paperless');
+    expect(listConnectorDescriptions().find((d) => d.type === 'paperless')?.fields).toEqual([
+      expect.objectContaining({ name: 'baseUrl', kind: 'url', secret: false }),
+      expect.objectContaining({ name: 'apiToken', secret: true }),
+    ]);
+  });
 });
