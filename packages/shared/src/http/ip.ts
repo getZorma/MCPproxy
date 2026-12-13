@@ -227,3 +227,60 @@ export function rateLimitKey(ip: string | null | undefined): string {
   prefix.set(parsed.bytes.subarray(0, 8));
   return `${formatIp({ family: 6, bytes: prefix })}/64`;
 }
+
+/**
+ * Address ranges a connection to "the public internet" must never end up in: this host, the
+ * local link, private and carrier networks, transition prefixes that embed an IPv4 address,
+ * documentation, benchmarking, multicast and reserved space.
+ */
+const NON_PUBLIC_V4: readonly string[] = [
+  '0.0.0.0/8', // "this network", unspecified
+  '10.0.0.0/8', // RFC 1918
+  '100.64.0.0/10', // CGNAT (RFC 6598)
+  '127.0.0.0/8', // loopback
+  '169.254.0.0/16', // link-local, cloud metadata (169.254.169.254)
+  '172.16.0.0/12', // RFC 1918
+  '192.0.0.0/24', // IETF protocol assignments
+  '192.0.2.0/24', // documentation
+  '192.88.99.0/24', // 6to4 relay anycast (deprecated)
+  '192.168.0.0/16', // RFC 1918
+  '198.18.0.0/15', // benchmarking
+  '198.51.100.0/24', // documentation
+  '203.0.113.0/24', // documentation
+  '224.0.0.0/4', // multicast
+  '240.0.0.0/4', // reserved, limited broadcast
+];
+
+/**
+ * IPv6 is checked the other way round: only global unicast (`2000::/3`) can be public, minus the
+ * special prefixes inside it. Everything outside (`::`, `::1`, `::/96`, NAT64 `64:ff9b::/96`,
+ * unique-local `fc00::/7`, link-local `fe80::/10`, site-local, multicast `ff00::/8`) is refused
+ * without being listed. IPv4-mapped addresses are folded to IPv4 by `parseIp` first.
+ */
+const GLOBAL_UNICAST_V6 = '2000::/3';
+const NON_PUBLIC_V6: readonly string[] = [
+  '2001::/23', // IETF protocol assignments, Teredo (2001::/32), ORCHID
+  '2001:db8::/32', // documentation
+  '2002::/16', // 6to4: embeds an IPv4 address
+  '3fff::/20', // documentation (RFC 9637)
+];
+
+const PARSED_NON_PUBLIC_V4 = NON_PUBLIC_V4.map((c) => parseCidr(c)!);
+const PARSED_GLOBAL_UNICAST_V6 = parseCidr(GLOBAL_UNICAST_V6)!;
+const PARSED_NON_PUBLIC_V6 = NON_PUBLIC_V6.map((c) => parseCidr(c)!);
+
+/**
+ * True only for an address on the public internet. Loopback, link-local (including the cloud
+ * metadata address), RFC 1918, CGNAT, unique-local, unspecified, multicast, documentation and
+ * reserved addresses are not public; neither is anything that does not parse as a bare IP address
+ * (zone ids, brackets, host names), so the check fails closed. Used to keep user-supplied upstream
+ * URLs away from the gateway's own network.
+ */
+export function isPublicIp(ip: string | null | undefined): boolean {
+  if (!ip) return false;
+  const parsed = parseIp(ip.trim());
+  if (!parsed) return false;
+  if (parsed.family === 4) return !PARSED_NON_PUBLIC_V4.some((cidr) => matches(parsed, cidr));
+  if (!matches(parsed, PARSED_GLOBAL_UNICAST_V6)) return false;
+  return !PARSED_NON_PUBLIC_V6.some((cidr) => matches(parsed, cidr));
+}

@@ -21,6 +21,7 @@ const nextConfig: NextConfig = {
   // Workspace packages ship TypeScript sources.
   transpilePackages: [
     '@zorma/auth',
+    '@zorma/connector-email',
     '@zorma/connector-proxmox',
     '@zorma/connector-sdk',
     '@zorma/core',

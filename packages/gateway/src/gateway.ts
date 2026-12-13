@@ -15,6 +15,7 @@ import {
   noopLogger,
   type ToolProgress,
   type ToolResult,
+  withUpstreamTargets,
 } from '@zorma/connector-sdk';
 import type { ToolCallEvent } from '@zorma/core';
 import {
@@ -26,7 +27,7 @@ import {
   type ToolCallOutcome,
 } from '@zorma/shared';
 import { isJsonContentType, readBodyCapped } from './body.ts';
-import { type ClientCache, errorName, sharedClientCache } from './client-cache.ts';
+import { type ClientCache, errorName, sharedClientCache, targetsOf } from './client-cache.ts';
 import { canonicalJson, redactArgs, sha256 } from './redact.ts';
 import {
   forbiddenResponse,
@@ -165,7 +166,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     ip: string | null,
     denyReason: DenyReason,
     principal: Principal | null,
-    instance: { id: GatewayInstance['id']; slug: string } | null,
+    instance: Pick<GatewayInstance, 'id' | 'slug' | 'ownerUserId'> | null,
     requestedSlug: string | null,
   ): Promise<void> {
     await record({
@@ -177,6 +178,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       clientName: null,
       instanceId: instance?.id ?? null,
       instanceSlug: instance?.slug ?? requestedSlug,
+      instanceOwnerId: instance?.ownerUserId ?? null,
       toolName: call.name,
       risk: null,
       decision: 'deny',
@@ -240,6 +242,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       clientName: typeof clientInfo?.name === 'string' ? clientInfo.name.slice(0, 255) : null,
       instanceId: rc.instance.id,
       instanceSlug: rc.instance.slug,
+      instanceOwnerId: rc.instance.ownerUserId,
       toolName: name.slice(0, MAX_TOOL_NAME_LENGTH),
       ...auditArgs(args),
       upstreamStatus: null,
@@ -352,14 +355,18 @@ export function createGateway(deps: GatewayDeps): Gateway {
       else signal.addEventListener('abort', aborted, { once: true });
     });
     try {
-      const pending = tool.handler(parsed.data, {
-        client: lease.client,
-        instance: { id: rc.instance.id, slug: rc.instance.slug },
-        principal: { id: rc.principal.userId, label: rc.principal.username },
-        signal,
-        progress,
-        log: log.child({ requestId: rc.requestId, instanceId: rc.instance.id, tool: tool.name }),
-      });
+      // The handler runs under the instance's target-address policy: the client's dispatcher
+      // enforces it already, this covers anything a connector opens next to it.
+      const pending = withUpstreamTargets(targetsOf(rc.instance), () =>
+        tool.handler(parsed.data, {
+          client: lease.client,
+          instance: { id: rc.instance.id, slug: rc.instance.slug },
+          principal: { id: rc.principal.userId, label: rc.principal.username },
+          signal,
+          progress,
+          log: log.child({ requestId: rc.requestId, instanceId: rc.instance.id, tool: tool.name }),
+        }),
+      );
       pending.catch(() => {}); // the abort race may settle first
       const result = await Promise.race([pending, abortPromise]);
       if (!isToolResult(result)) {
@@ -478,14 +485,20 @@ export function createGateway(deps: GatewayDeps): Gateway {
     if (Array.isArray(message)) return invalidRequestResponse('Batch requests are not supported');
     if (message === null || typeof message !== 'object') return invalidRequestResponse();
 
-    // 3. Unknown, disabled, deleted, not allowed for this token, or no grant: the same 404.
+    // 3. Unknown, somebody else's, disabled, deleted, not allowed for this token, or no grant:
+    // the same 404.
     const denyEarly = async (reason: DenyReason, instance: GatewayInstance | null) => {
       if (call)
         await recordEarlyDenial(call, requestId, ip, reason, principal, instance, requestedSlug);
       return notFoundResponse();
     };
     if (requestedSlug === null) return denyEarly('instance_unavailable', null);
-    const instance = await deps.instances.getBySlug(requestedSlug);
+    const found = await deps.instances.getBySlug(requestedSlug);
+    // A user-owned instance exists for its owner only. For anybody else (administrators
+    // included, whatever their token or grants) it is dropped here, before any other check, so
+    // the response and the audit row are those of a slug that was never issued.
+    const instance =
+      found && found.ownerUserId !== null && found.ownerUserId !== principal.userId ? null : found;
     if (!instance || !instance.enabled || instance.deleted) {
       return denyEarly('instance_unavailable', instance);
     }

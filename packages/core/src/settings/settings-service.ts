@@ -86,7 +86,9 @@ export class SettingsService {
 
   /**
    * Validates and stores one setting. Admin (or system) only; recorded as `settings.update` in the
-   * same transaction. Lowering `audit.retention_days` needs `reauthenticated`.
+   * same transaction. Changes that weaken a protection need `reauthenticated` (see
+   * `changeNeedsReauth`): lowering `audit.retention_days`, allowing service-account tokens
+   * without expiry, allowing private targets for user-owned instances.
    */
   async set<K extends SettingKey>(
     actor: Actor,
@@ -121,7 +123,7 @@ export class SettingsService {
       if (changeNeedsReauth(key, before, next) && !options.reauthenticated) {
         return Result.err({
           code: 'reauth_required',
-          message: `Re-authentication required to lower ${key}`,
+          message: `Re-authentication required to change ${key}`,
         } as const);
       }
 

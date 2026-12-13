@@ -1,5 +1,11 @@
 import type { SecretBox } from '@zorma/auth';
-import { type AnyConnectorDefinition, type Logger, noopLogger } from '@zorma/connector-sdk';
+import {
+  type AnyConnectorDefinition,
+  type Logger,
+  noopLogger,
+  type UpstreamTargets,
+  withUpstreamTargets,
+} from '@zorma/connector-sdk';
 import { instanceSecretAad } from '@zorma/core';
 import { getRuntime } from '@zorma/shared';
 import type { GatewayInstance } from './types.ts';
@@ -19,6 +25,8 @@ export interface ClientLease {
 interface Entry {
   instanceId: string;
   revision: number;
+  /** Target-address policy the client was built under. */
+  targets: UpstreamTargets;
   connector: AnyConnectorDefinition;
   client: Promise<unknown>;
   inflight: number;
@@ -40,6 +48,9 @@ export interface ClientCacheOptions {
  * Connector clients keyed by instance id + revision. A client is built once per revision (secrets
  * decrypted with `instanceSecretAad(id)` from `@zorma/core`). A newer revision swaps the client; the old one is disposed
  * after a drain period and once its in-flight calls have finished. Idle clients are disposed.
+ *
+ * The target-address policy (`instance.tls.targets`) is part of the key: a client's connections
+ * are bound to the policy it was built under, so a changed policy always gets a new client.
  */
 export class ClientCache {
   private readonly entries = new Map<string, Entry>();
@@ -74,8 +85,14 @@ export class ClientCache {
     secretBox: SecretBox,
   ): Promise<ClientLease> {
     this.ensureSweeper();
+    const targets = targetsOf(instance);
     let entry = this.entries.get(instance.id);
-    if (entry && (instance.revision > entry.revision || entry.connector !== connector)) {
+    if (
+      entry &&
+      (instance.revision > entry.revision ||
+        entry.connector !== connector ||
+        entry.targets !== targets)
+    ) {
       this.retire(entry);
       entry = undefined;
     }
@@ -83,6 +100,7 @@ export class ClientCache {
       entry = {
         instanceId: instance.id,
         revision: instance.revision,
+        targets,
         connector,
         client: buildClient(instance, connector, secretBox),
         inflight: 0,
@@ -192,7 +210,16 @@ async function buildClient(
   }
   const config = connector.configSchema.parse(instance.config);
   const secrets = connector.secretSchema.parse(secretsJson);
-  return connector.createClient(config, secrets, instance.tls);
+  // The policy travels in `instance.tls`; the ambient context covers a connector that builds its
+  // dispatcher without passing the TLS object through unchanged.
+  return withUpstreamTargets(targetsOf(instance), () =>
+    connector.createClient(config, secrets, instance.tls),
+  );
+}
+
+/** The target-address policy of an instance's connections; absent means unrestricted. */
+export function targetsOf(instance: Pick<GatewayInstance, 'tls'>): UpstreamTargets {
+  return instance.tls.targets === 'public' ? 'public' : 'any';
 }
 
 /** Error class name only; messages may contain upstream details or secrets. */

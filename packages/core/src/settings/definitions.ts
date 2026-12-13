@@ -48,6 +48,30 @@ export const SETTING_DEFINITIONS = {
     schema: days(MIN_AUDIT_RETENTION_DAYS, 3650),
     default: 90,
   },
+  /**
+   * Whether users may create their own MCP servers (user-owned instances). Switching it off only
+   * blocks creating: existing user-owned instances keep serving and stay manageable by their
+   * owner.
+   */
+  'user_instances.enabled': {
+    schema: z.boolean(),
+    default: true,
+  },
+  /** How many live (not deleted) instances one user may own. */
+  'user_instances.max_per_user': {
+    schema: z.number().int().min(1).max(100),
+    default: 10,
+  },
+  /**
+   * Whether user-owned instances may point at non-public addresses (loopback, link-local, RFC
+   * 1918, CGNAT, unique-local, …). Off by default: a user-supplied base URL is untrusted and must
+   * not turn the gateway into a way into its own network. Turning it on needs a recent
+   * re-authentication. Applies to new connections at once, in both directions.
+   */
+  'user_instances.allow_private_targets': {
+    schema: z.boolean(),
+    default: false,
+  },
 } as const satisfies Record<string, { schema: z.ZodType; default: unknown }>;
 
 export type SettingKey = keyof typeof SETTING_DEFINITIONS;
@@ -76,6 +100,7 @@ export function changeNeedsReauth<K extends SettingKey>(
 ): boolean {
   if (key === 'audit.retention_days') return (after as number) < (before as number);
   if (key === 'token.service_account_no_expiry') return after === true && before !== true;
+  if (key === 'user_instances.allow_private_targets') return after === true && before !== true;
   return false;
 }
 

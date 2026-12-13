@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { defineConnector, defineTool, ok, toolError } from './index.ts';
+import { connectorEndpointKeys, defineConnector, defineTool, ok, toolError } from './index.ts';
 import { createTestToolContext } from './testing.ts';
 
 const echo = defineTool<{ prefix: string }, z.ZodObject<{ text: z.ZodString }>>({
@@ -12,8 +12,9 @@ const echo = defineTool<{ prefix: string }, z.ZodObject<{ text: z.ZodString }>>(
   handler: async (args, ctx) => ok(`${ctx.client.prefix}${args.text}`),
 });
 
-function connector(tools = [echo]) {
+function connector(tools = [echo], endpointKeys?: readonly string[]) {
   return defineConnector({
+    ...(endpointKeys ? { endpointKeys } : {}),
     type: 'echo',
     displayName: 'Echo',
     version: '1.0.0',
@@ -36,6 +37,30 @@ describe('defineConnector', () => {
   it('rejects duplicate and malformed tool names', () => {
     expect(() => connector([echo, echo])).toThrow(/Duplicate tool/);
     expect(() => connector([{ ...echo, name: 'Bad-Name' }])).toThrow(/Invalid tool name/);
+  });
+});
+
+describe('endpoint keys', () => {
+  it('defaults to baseUrl', () => {
+    expect(connectorEndpointKeys(connector())).toEqual(['baseUrl']);
+  });
+
+  it('returns the declared keys', () => {
+    expect(connectorEndpointKeys(connector([echo], ['prefix']))).toEqual(['prefix']);
+  });
+
+  it('rejects a key that is not in the config schema', () => {
+    expect(() => connector([echo], ['host'])).toThrow(/Endpoint key "host"/);
+    expect(() => connector([echo], ['prefix', 'port'])).toThrow(/Endpoint key "port"/);
+  });
+});
+
+describe('config loosening hook', () => {
+  it('is optional and passed through as declared', () => {
+    expect(connector().configLoosening).toBeUndefined();
+    const hook = () => 'loosen it';
+    const def = defineConnector({ ...connector(), configLoosening: hook });
+    expect(def.configLoosening).toBe(hook);
   });
 });
 

@@ -1,0 +1,1 @@
+ALTER TABLE `audit_tool_calls` ADD `instance_owner_id` binary(16);

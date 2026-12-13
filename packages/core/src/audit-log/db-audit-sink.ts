@@ -80,6 +80,8 @@ export class DbAuditSink implements AuditSink {
         clientName: fitOrNull(event.clientName, 255),
         instanceId: event.instanceId,
         instanceSlug: fitOrNull(event.instanceSlug, 48),
+        // Only together with the instance it describes.
+        instanceOwnerId: event.instanceId === null ? null : (event.instanceOwnerId ?? null),
         toolName: fitOrNull(event.toolName, 128),
         risk: event.risk,
         decision: event.decision,

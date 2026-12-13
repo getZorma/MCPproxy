@@ -98,11 +98,19 @@ export async function createUser(
 let instanceSeq = 0;
 export async function createInstance(
   db: Database,
-  options: { enabled?: boolean; maxRisk?: Risk; deleted?: boolean; slug?: string } = {},
+  options: {
+    enabled?: boolean;
+    maxRisk?: Risk;
+    deleted?: boolean;
+    slug?: string;
+    /** Makes it a user-owned instance. */
+    ownerUserId?: UserId;
+  } = {},
 ): Promise<InstanceId> {
   const id = newId<InstanceId>();
   await db.insert(instances).values({
     id,
+    ownerUserId: options.ownerUserId ?? null,
     slug: options.slug ?? `inst-${++instanceSeq}-${id.slice(-6)}`,
     connectorTypeId: CONNECTOR,
     displayName: 'Instance',

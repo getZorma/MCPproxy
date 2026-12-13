@@ -3,7 +3,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { getServices } from '@/lib/server/container';
 import { requireAdmin } from '@/lib/server/session';
 import { splitFields } from '@/lib/ui/connector-form';
-import { NewServerWizard, type WizardConnector } from './wizard';
+import { NewServerWizard, type WizardConnector } from '@/components/servers/new-server-wizard';
 
 export const metadata = { title: 'New MCP server' };
 
@@ -22,6 +22,7 @@ export default async function NewServerPage() {
       version: def.version,
       toolCount: def.tools.length,
       suggestedSlug: slug.ok ? slug.value : def.type,
+      endpointKeys: description.endpointKeys,
       ...splitFields(description.fields),
     });
   }

@@ -140,6 +140,7 @@ async function loadContext(
         enabled: instances.enabled,
         deletedAt: instances.deletedAt,
         maxRisk: instances.maxRisk,
+        ownerUserId: instances.ownerUserId,
       })
       .from(instances)
       .where(eq(instances.id, instanceId))
@@ -158,10 +159,12 @@ async function loadContext(
           enabled: row.enabled,
           deleted: row.deletedAt !== null,
           maxRisk: normalizeRisk(row.maxRisk),
+          ownerUserId: row.ownerUserId,
         }
       : null,
     toolOverrides: new Map(overrideRows.map((o) => [o.toolName, o.enabled])),
-    grants: grantRows,
+    // A user-owned instance takes no grants; rows that reference one anyway are never used.
+    grants: row && row.ownerUserId !== null ? [] : grantRows,
   };
 }
 
@@ -208,6 +211,7 @@ export function createDbPolicyEngine(
       const cached = await getContext(principal, instanceId);
       if (!cached.instance) return null;
       const context: PolicyContext = {
+        userId: principal.userId,
         instance: cached.instance,
         token: { maxRisk: principal.tokenMaxRisk, instanceIds: principal.tokenInstanceIds },
         toolOverrides: cached.toolOverrides,
@@ -257,19 +261,35 @@ export interface InstanceAccessExplanation {
   displayName: string;
   enabled: boolean;
   maxRisk: Risk;
+  /**
+   * True for an instance the user owns (a user-owned instance): access is implicit, `grants` is
+   * empty and allowed tools list no grant ids.
+   */
+  owned: boolean;
   grants: ExplainedGrant[];
   tools: ExplainedTool[];
 }
 
+export interface ExplainAccessOptions {
+  now?: Clock;
+  /**
+   * Also list the instances the user owns. Off by default, and to be switched on only when the
+   * explanation is shown to that very user: nobody else, administrators included, may learn that
+   * these instances exist.
+   */
+  includeOwned?: boolean;
+}
+
 /**
- * For the dashboard: per instance the user has any unexpired grant on (deleted instances
- * excluded), every current tool of the connector, whether the user may use it, and which grants
- * (direct or via which group) give that access. Token caps are not applied.
+ * For the dashboard: per admin-managed instance the user has any unexpired grant on (deleted
+ * instances excluded), every current tool of the connector, whether the user may use it, and
+ * which grants (direct or via which group) give that access. With `includeOwned`, the user's own
+ * instances as well. Token caps are not applied.
  */
 export async function explainAccess(
   db: Database,
   userId: UserId,
-  options: { now?: Clock } = {},
+  options: ExplainAccessOptions = {},
 ): Promise<InstanceAccessExplanation[]> {
   const now = (options.now ?? systemClock)();
   const columns = {
@@ -293,9 +313,16 @@ export async function explainAccess(
     .leftJoin(userGroups, eq(userGroups.id, grants.groupId))
     .where(and(eq(groupMembers.userId, userId), unexpired(grants.expiresAt, now)));
   const grantRows = await unionAll(direct, viaGroups);
-  if (grantRows.length === 0) return [];
+  if (grantRows.length === 0 && !options.includeOwned) return [];
 
   const instanceIds = [...new Set(grantRows.map((g) => g.instanceId))];
+  // Granted instances count only while admin-managed: a grant row on a user-owned instance gives
+  // nothing and must not make that instance show up here.
+  const granted =
+    instanceIds.length > 0
+      ? and(inArray(instances.id, instanceIds), isNull(instances.ownerUserId))
+      : undefined;
+  const owned = options.includeOwned ? eq(instances.ownerUserId, userId) : undefined;
   const instanceRows = await db
     .select({
       id: instances.id,
@@ -304,9 +331,10 @@ export async function explainAccess(
       connectorTypeId: instances.connectorTypeId,
       enabled: instances.enabled,
       maxRisk: instances.maxRisk,
+      ownerUserId: instances.ownerUserId,
     })
     .from(instances)
-    .where(and(inArray(instances.id, instanceIds), isNull(instances.deletedAt)))
+    .where(and(or(granted, owned), isNull(instances.deletedAt)))
     .orderBy(asc(instances.slug));
   if (instanceRows.length === 0) return [];
 
@@ -344,7 +372,8 @@ export async function explainAccess(
   ]);
 
   return instanceRows.map((inst) => {
-    const instGrants = grantRows.filter((g) => g.instanceId === inst.id);
+    const instGrants =
+      inst.ownerUserId === null ? grantRows.filter((g) => g.instanceId === inst.id) : [];
     const policyGrants: PolicyGrant[] = instGrants.map((g) => ({
       id: g.id,
       via: g.groupId ? { kind: 'group', groupId: g.groupId } : { kind: 'direct' },
@@ -353,11 +382,13 @@ export async function explainAccess(
       expiresAt: g.expiresAt,
     }));
     const context: PolicyContext = {
+      userId,
       instance: {
         id: inst.id,
         enabled: inst.enabled,
         deleted: false,
         maxRisk: normalizeRisk(inst.maxRisk),
+        ownerUserId: inst.ownerUserId,
       },
       token: { maxRisk: null, instanceIds: null },
       toolOverrides: new Map(
@@ -394,6 +425,7 @@ export async function explainAccess(
       displayName: inst.displayName,
       enabled: inst.enabled,
       maxRisk: normalizeRisk(inst.maxRisk),
+      owned: inst.ownerUserId !== null,
       grants: explained,
       tools,
     };

@@ -1,4 +1,6 @@
+import { randomBytes } from 'node:crypto';
 import { RESERVED_SLUGS, Result, SLUG_PATTERN } from '@zorma/shared';
+import { USER_SLUG_PREFIX_MAX, USER_SLUG_SUFFIX_LENGTH } from '../user-instances/types.ts';
 
 export const SLUG_MIN = 3;
 export const SLUG_MAX = 48;
@@ -37,4 +39,39 @@ export function nextFreeSlug(connectorType: string, taken: ReadonlySet<string>):
     const candidate = `${base}-${n}`;
     if (!taken.has(candidate)) return candidate;
   }
+}
+
+/** 32 symbols without the look-alikes `0`, `1`, `l` and `o`; 5 bits per character. */
+const SUFFIX_ALPHABET = 'abcdefghijkmnpqrstuvwxyz23456789';
+
+/**
+ * The readable part of a user-owned slug: what the user typed (1 to 39 characters, the slug
+ * alphabet), or a name derived from the connector type when nothing was given.
+ */
+export function validateSlugPrefix(
+  prefix: string | undefined,
+  connectorType: string,
+): Result<string, string> {
+  if (prefix === undefined || prefix === '') {
+    return Result.ok(slugBase(connectorType).slice(0, USER_SLUG_PREFIX_MAX));
+  }
+  if (prefix.length > USER_SLUG_PREFIX_MAX) {
+    return Result.err(`The name must be at most ${USER_SLUG_PREFIX_MAX} characters`);
+  }
+  if (!SLUG_PATTERN.test(prefix)) {
+    return Result.err('Use lowercase letters, digits and single hyphens between them');
+  }
+  return Result.ok(prefix);
+}
+
+/**
+ * `<prefix>-<random suffix>`: the slug of a user-owned instance. The suffix (40 random bits) is
+ * always appended, so a user can neither take a slug somebody else wants nor find out through a
+ * "taken" answer which slugs exist.
+ */
+export function userSlug(prefix: string): string {
+  const bytes = randomBytes(USER_SLUG_SUFFIX_LENGTH);
+  let suffix = '';
+  for (const byte of bytes) suffix += SUFFIX_ALPHABET[byte & 31];
+  return `${prefix}-${suffix}`;
 }

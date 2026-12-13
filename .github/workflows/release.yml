@@ -1,6 +1,7 @@
-# Release: a tag like v1.2.0 builds the application image and pushes it to the GitHub Container
-# Registry, then publishes the installer (setup.sh) and an offline package of the images as
-# release assets. A server only needs setup.sh:
+# Release: a tag like v1.2.0 builds the application image and the image of the updater service
+# (deploy/updater, tag <version>-updater, for updates from the dashboard) and pushes them to the
+# GitHub Container Registry, then publishes the installer (setup.sh) and an offline package of the
+# images as release assets. A server only needs setup.sh:
 #   curl -fsSLO https://github.com/getZorma/MCPproxy/releases/latest/download/setup.sh
 #   bash setup.sh --url https://mcp.example.com
 name: Release
@@ -43,6 +44,18 @@ jobs:
           docker push "$IMAGE:$VERSION"
           docker push "$IMAGE:latest"
 
+      # Updater image: updates from the dashboard (tag with the suffix -updater)
+      - name: Build and push the updater image
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          docker build \
+            --label org.opencontainers.image.source="https://github.com/${GITHUB_REPOSITORY}" \
+            --tag "$IMAGE:$VERSION-updater" --tag "$IMAGE:latest-updater" deploy/updater
+          docker push "$IMAGE:$VERSION-updater"
+          docker push "$IMAGE:latest-updater"
+
       - name: Build the installer
         run: |
           scripts/build-installer.sh \
@@ -59,7 +72,7 @@ jobs:
           mysql=$(sed -n 's/^ *image: *\(mysql:[^ ]*\) *$/\1/p' compose.release.yaml | head -1)
           [[ -n $mysql ]]
           docker pull "$mysql"
-          docker save "$IMAGE:$VERSION" "$mysql" | gzip > "dist/zorma-mcptools-images-$VERSION.tar.gz"
+          docker save "$IMAGE:$VERSION" "$IMAGE:$VERSION-updater" "$mysql" | gzip > "dist/zorma-mcptools-images-$VERSION.tar.gz"
 
       - name: Publish the release
         env:

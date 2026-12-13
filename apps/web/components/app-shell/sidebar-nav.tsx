@@ -39,6 +39,12 @@ export function SidebarNav({ sections, onNavigate }: SidebarNavProps) {
                   >
                     <NavIconView name={item.icon} className="size-4 shrink-0" />
                     {item.label}
+                    {item.attention ? (
+                      <>
+                        <span aria-hidden className="ml-auto size-2 rounded-full bg-warning" />
+                        <span className="sr-only">({item.attention})</span>
+                      </>
+                    ) : null}
                   </Link>
                 </li>
               );

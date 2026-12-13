@@ -1,13 +1,21 @@
 import { bumpPolicyEpoch, connectorTools, instanceToolOverrides, type Database } from '@zorma/db';
-import { ErrorCode, Result, riskSchema, type InstanceId, type Risk } from '@zorma/shared';
+import {
+  ErrorCode,
+  Result,
+  riskSchema,
+  type InstanceId,
+  type Risk,
+  type UserId,
+} from '@zorma/shared';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { Actor } from '../actor.ts';
 import { abort, fail, invalid, reauthRequired } from './errors.ts';
 import {
-  guardInstance,
   inTransaction,
+  locate,
   lockLive,
   recordInstanceEvent,
+  type AccessMode,
   type InstanceServiceDeps,
 } from './internal.ts';
 import type { InstanceError } from './types.ts';
@@ -16,7 +24,7 @@ export type ToolSwitchResult = { changed: string[] };
 
 type LiveTool = { name: string; risk: Risk };
 
-export function createToolMutations(deps: InstanceServiceDeps) {
+export function createToolMutations(deps: InstanceServiceDeps, mode: AccessMode = 'admin') {
   const { db } = deps;
 
   async function disabledNames(tx: Database, id: InstanceId): Promise<Set<string>> {
@@ -38,7 +46,7 @@ export function createToolMutations(deps: InstanceServiceDeps) {
   async function apply(
     tx: Database,
     actor: Actor,
-    row: { id: InstanceId; slug: string },
+    row: { id: InstanceId; slug: string; ownerUserId: UserId | null },
     tools: LiveTool[],
     enabled: boolean,
     scope: Record<string, unknown>,
@@ -69,17 +77,10 @@ export function createToolMutations(deps: InstanceServiceDeps) {
         .onDuplicateKeyUpdate({ set: { enabled: false } });
     }
     await bumpPolicyEpoch(tx);
-    await recordInstanceEvent(
-      deps,
-      tx,
-      actor,
-      enabled ? 'instance.tools_enable' : 'instance.tools_disable',
-      row,
-      {
-        tools: changed,
-        ...scope,
-      },
-    );
+    await recordInstanceEvent(deps, tx, actor, enabled ? 'tools_enable' : 'tools_disable', row, {
+      tools: changed,
+      ...scope,
+    });
     return { changed };
   }
 
@@ -111,12 +112,12 @@ export function createToolMutations(deps: InstanceServiceDeps) {
     enabled: boolean,
     reauthenticated = false,
   ): Promise<Result<ToolSwitchResult, InstanceError>> {
-    const guarded = guardInstance(actor, instanceId);
+    const guarded = await locate(db, mode, actor, instanceId);
     if (!guarded.ok) return guarded;
     const names = [...new Set(toolNames)];
     if (names.length === 0) return Result.ok({ changed: [] });
     return inTransaction(db, async (tx) => {
-      const row = await lockLive(tx, guarded.value);
+      const row = await lockLive(tx, guarded.value.id, guarded.value.access);
       const tools = await liveTools(tx, row.connectorTypeId, { names });
       const known = new Set(tools.map((t) => t.name));
       const unknown = names.filter((n) => !known.has(n));
@@ -152,12 +153,12 @@ export function createToolMutations(deps: InstanceServiceDeps) {
     enabled: boolean,
     reauthenticated = false,
   ): Promise<Result<ToolSwitchResult, InstanceError>> {
-    const guarded = guardInstance(actor, instanceId);
+    const guarded = await locate(db, mode, actor, instanceId);
     if (!guarded.ok) return guarded;
     const parsed = riskSchema.array().min(1).safeParse(risks);
     if (!parsed.success) return invalid('risks', 'Choose at least one valid risk level');
     return inTransaction(db, async (tx) => {
-      const row = await lockLive(tx, guarded.value);
+      const row = await lockLive(tx, guarded.value.id, guarded.value.access);
       const tools = await liveTools(tx, row.connectorTypeId, { risks: parsed.data });
       return apply(tx, actor, row, tools, enabled, { risks: parsed.data }, reauthenticated);
     });

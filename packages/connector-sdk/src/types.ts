@@ -4,6 +4,14 @@ import type { Logger } from './logger.ts';
 import type { ToolResult } from './tool-result.ts';
 
 /**
+ * Which addresses an upstream connection may reach. `'any'` (default): no restriction, for
+ * instances an administrator set up. `'public'`: only addresses on the public internet; loopback,
+ * link-local, private, CGNAT, unique-local and similar targets are refused, for base URLs that
+ * come from an ordinary user (see `address-guard.ts`).
+ */
+export type UpstreamTargets = 'any' | 'public';
+
+/**
  * Gateway-level TLS settings for gateway → upstream connections. Not part of a connector's
  * own config schema. Plain `http://` upstreams are refused by the gateway.
  */
@@ -13,6 +21,12 @@ export interface UpstreamTls {
   caPem?: string;
   /** Lowercase hex SHA-256 of the leaf certificate (no colons), set when `mode === 'pinned'`. */
   fingerprintSha256?: string;
+  /**
+   * Target-address policy, set by the gateway (never by a connector's own config). A connector
+   * only has to hand this object to `createUpstreamDispatcher` unchanged, which enforces it on
+   * every connection. Absent = `'any'`.
+   */
+  targets?: UpstreamTargets;
 }
 
 export type ProbeFailureKind = 'network' | 'tls' | 'auth' | 'timeout' | 'unexpected';
@@ -108,6 +122,28 @@ export interface ConnectorDefinition<Cfg extends z.ZodObject, Sec extends z.ZodO
   configSchema: Cfg;
   /** Encrypted; write-only in the dashboard. */
   secretSchema: Sec;
+  /**
+   * Config keys that determine where the stored secrets are sent. Changing any of them requires
+   * re-authentication and re-entering the secrets, so a config edit can never redirect a stored
+   * credential to another server. Each must be a key of `configSchema`. Default `['baseUrl']`.
+   */
+  endpointKeys?: readonly string[];
+  /**
+   * Called with the stored config and the config an admin wants to save. Returns a short phrase
+   * (for example "loosen the allowed recipients") when the change widens what the connector may
+   * do with the stored credentials, and `undefined` otherwise. The gateway then requires
+   * re-authentication for the change, as it does for an endpoint key. It must not throw; the
+   * gateway treats a throw as "loosened". Both configs may be hand-edited, so it must tolerate
+   * values that do not parse.
+   */
+  configLoosening?(before: Record<string, unknown>, after: z.infer<Cfg>): string | undefined;
+  /**
+   * Shortest pause between two automatic health checks of one instance, in milliseconds. Set it
+   * when every connection test is a login the upstream may throttle (a mail server, for example);
+   * unset, an instance is tested on every run of the health-check job. Tests an admin starts and
+   * the test on saving are not affected.
+   */
+  healthCheckIntervalMs?: number;
   createClient(cfg: z.infer<Cfg>, secrets: z.infer<Sec>, tls: UpstreamTls): Promise<C>;
   disposeClient?(c: C): Promise<void>;
   testConnection(c: C, signal: AbortSignal): Promise<ProbeResult>;

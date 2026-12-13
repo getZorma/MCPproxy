@@ -131,12 +131,17 @@ function scopeCondition(scope: GrantScope): SQL | undefined {
   }
 }
 
+/**
+ * The instance a grant may refer to: live and admin-managed. A user-owned instance
+ * (`owner_user_id` set) takes no grants of any kind, for users or groups, whole, by risk or by
+ * tool; it is reported like an instance that does not exist, so its id leaks nothing either.
+ */
 async function loadInstanceContext(
   q: Queryable,
   instanceId: InstanceId,
 ): Promise<InstanceContext | undefined> {
   const [instance] = await q.select().from(instances).where(eq(instances.id, instanceId));
-  if (!instance || instance.deletedAt !== null) return undefined;
+  if (!instance || instance.deletedAt !== null || instance.ownerUserId !== null) return undefined;
   const [tools, overrides] = await Promise.all([
     q
       .select({ name: connectorTools.name, risk: connectorTools.risk })
@@ -177,7 +182,9 @@ async function loadGrantDtos(q: Queryable, where: SQL | undefined, now: Date): P
       createdAt: grants.createdAt,
     })
     .from(grants)
-    .innerJoin(instances, eq(instances.id, grants.instanceId))
+    // Grants exist on admin-managed instances only; a row that references a user-owned instance
+    // anyway (written past the service) must not put that instance's slug and name in a list.
+    .innerJoin(instances, and(eq(instances.id, grants.instanceId), isNull(instances.ownerUserId)))
     .leftJoin(users, eq(users.id, grants.userId))
     .leftJoin(userGroups, eq(userGroups.id, grants.groupId))
     .where(where);
@@ -492,7 +499,7 @@ export function createGrantService(deps: GrantServiceDeps) {
       const [instance] = await db
         .select({ id: instances.id })
         .from(instances)
-        .where(eq(instances.id, id));
+        .where(and(eq(instances.id, id), isNull(instances.ownerUserId)));
       if (!instance) return notFound('Instance');
       return Result.ok(await loadGrantDtos(db, eq(grants.instanceId, id), now()));
     },

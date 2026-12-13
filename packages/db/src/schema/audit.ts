@@ -26,6 +26,13 @@ export const auditToolCalls = mysqlTable(
     clientName: varchar('client_name', { length: 255 }),
     instanceId: uuid('instance_id').$type<InstanceId>(),
     instanceSlug: asciiVarchar('instance_slug', { length: 48 }),
+    /**
+     * Snapshot of `instances.owner_user_id` at the time of the call: NULL for an admin-managed
+     * instance (and when no instance is recorded). Rows with an owner are the owner's alone:
+     * administrators never see them, and the snapshot keeps that true after the instance and its
+     * owner are gone.
+     */
+    instanceOwnerId: uuid('instance_owner_id').$type<UserId>(),
     toolName: asciiVarchar('tool_name', { length: 128 }),
     risk: riskEnum('risk'),
     decision: mysqlEnum('decision', ['allow', 'deny']).notNull(),

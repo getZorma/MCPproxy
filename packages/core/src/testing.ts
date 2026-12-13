@@ -175,12 +175,13 @@ export async function seedCatalogue(db: Database) {
 export async function seedInstance(
   db: Database,
   slug: string,
-  options: { connector?: string; deleted?: boolean } = {},
+  options: { connector?: string; deleted?: boolean; ownerUserId?: UserId } = {},
 ) {
   const id = newId<InstanceId>();
   await db.insert(instances).values({
     id,
     slug,
+    ownerUserId: options.ownerUserId ?? null,
     connectorTypeId: options.connector ?? 'proxmox',
     displayName: slug,
     config: { baseUrl: 'https://pve.example.com:8006' },
