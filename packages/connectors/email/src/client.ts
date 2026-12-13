@@ -970,18 +970,30 @@ export class EmailClient {
   /**
    * Permanently removes messages: `\Deleted` + UID EXPUNGE. Without UIDPLUS it refuses
    * (`failed_precondition`) when other messages in the folder are already flagged `\Deleted`.
+   * With `uidValidity`, refuses (`conflict`) when the folder selected for the deletion has another
+   * UIDVALIDITY: the folder was recreated and the UIDs now name other messages.
    */
   async deleteMessages(
     path: string,
     uids: number[],
-    options: CallOptions = {},
+    options: CallOptions & { uidValidity?: string } = {},
   ): Promise<{ deleted: number; missing: number[] }> {
     const folder = validateFolderPath(path);
     const list = normalizeUids(uids);
     return this.#run(
       'delete_messages',
       (op) =>
-        this.#inFolder(op, folder, true, async (client) => {
+        this.#inFolder(op, folder, true, async (client, uidValidity) => {
+          if (options.uidValidity !== undefined && options.uidValidity !== uidValidity) {
+            throw new EmailError(
+              'conflict',
+              `The folder "${folder}" was recreated since the messages were listed; nothing was deleted.`,
+              {
+                protocol: 'imap',
+                details: { folder, expected: options.uidValidity, actual: uidValidity },
+              },
+            );
+          }
           const existing = await this.#existing(op, client, list);
           const missing = list.filter((u) => !existing.includes(u));
           if (existing.length === 0) return { deleted: 0, missing };

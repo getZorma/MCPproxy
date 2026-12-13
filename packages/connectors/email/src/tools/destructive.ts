@@ -124,7 +124,10 @@ export const messageDelete = emailTool({
       notice: UNTRUSTED_NOTICE,
     });
     if (!step.proceed) return raw(step.result);
-    const result = await ctx.client.deleteMessages(folder, uids, opts(ctx));
+    const result = await ctx.client.deleteMessages(folder, uids, {
+      ...opts(ctx),
+      uidValidity: fetched.uid_validity,
+    });
     return {
       deleted: result.deleted,
       folder,
