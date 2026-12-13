@@ -7,7 +7,7 @@ import { classifySmtpError } from './classify.ts';
 import type { Secrets } from './classify.ts';
 import type { SecurityMode } from './config.ts';
 import { EmailError } from './errors.ts';
-import { connectTls } from './tls.ts';
+import { connectPlain, connectTls } from './tls.ts';
 import type { TlsPolicy } from './tls.ts';
 
 /**
@@ -186,6 +186,17 @@ class SmtpSession {
       o.onCertificate(certificate);
       conn = new SMTPConnection({ ...base, secure: true, secured: true, connection: socket });
     } else {
+      // A guarded instance connects through the address guard (nodemailer would resolve the name
+      // itself); everything after the greeting is nodemailer's STARTTLS as before.
+      const plain = o.policy.guarded
+        ? await connectPlain(o.policy, {
+            host,
+            port,
+            protocol: 'smtp',
+            timeoutMs: o.connectTimeoutMs,
+            signal: o.signal,
+          })
+        : undefined;
       conn = new SMTPConnection({
         ...base,
         secure: false,
@@ -193,6 +204,7 @@ class SmtpSession {
         ignoreTLS: false,
         opportunisticTLS: false,
         tls: o.policy.connectOptions(host),
+        ...(plain ? { connection: plain.socket } : {}),
       });
     }
     this.#conn = conn;

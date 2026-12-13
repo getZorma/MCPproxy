@@ -27,8 +27,11 @@ describe('setting definitions', () => {
       'token.max_lifetime_days': 365,
       'token.service_account_no_expiry': false,
       'audit.retention_days': 90,
+      'user_instances.enabled': true,
+      'user_instances.max_per_user': 10,
+      'user_instances.allow_private_targets': false,
     });
-    expect(SETTING_KEYS).toHaveLength(6);
+    expect(SETTING_KEYS).toHaveLength(9);
     // TOTP is mandatory by design, not a setting.
     expect(isSettingKey('auth.require_totp_for_all')).toBe(false);
   });
@@ -111,6 +114,48 @@ describe.skipIf(!hasTestDatabase())('SettingsService (MySQL)', () => {
     expect(await service.get(key)).toBe(true);
     expect((await service.set(admin, key, false)).ok).toBe(true);
     expect(await service.get(key)).toBe(false);
+  });
+
+  it('needs re-authentication to allow private targets for user-owned servers, not to forbid them', async () => {
+    const key = 'user_instances.allow_private_targets';
+    expect(await service.get(key)).toBe(false);
+    for (const actor of [admin, systemActor('req')]) {
+      expect(await service.set(actor, key, true)).toMatchObject({
+        ok: false,
+        error: { code: 'reauth_required' },
+      });
+    }
+    expect(await service.get(key)).toBe(false);
+    expect(await service.set(admin, key, 'yes')).toMatchObject({ ok: false });
+    expect((await service.set(admin, key, true, { reauthenticated: true })).ok).toBe(true);
+    expect(await service.get(key)).toBe(true);
+    expect(sink.adminEvents.at(-1)).toMatchObject({
+      action: 'settings.update',
+      targetId: key,
+      diff: { before: false, after: true },
+    });
+    // Closing the hole again is the emergency path.
+    expect((await service.set(admin, key, false)).ok).toBe(true);
+    expect(await service.get(key)).toBe(false);
+  });
+
+  it('validates the user-owned server settings and needs no confirmation for the rest', async () => {
+    expect(await service.get('user_instances.enabled')).toBe(true);
+    expect(await service.get('user_instances.max_per_user')).toBe(10);
+    expect((await service.set(admin, 'user_instances.enabled', false)).ok).toBe(true);
+    expect((await service.set(admin, 'user_instances.enabled', true)).ok).toBe(true);
+    for (const value of [0, 101, 2.5, '5', null]) {
+      expect(await service.set(admin, 'user_instances.max_per_user', value)).toMatchObject({
+        ok: false,
+        error: { code: 'validation_failed' },
+      });
+    }
+    for (const value of [1, 100, 3]) {
+      expect((await service.set(admin, 'user_instances.max_per_user', value)).ok).toBe(true);
+    }
+    expect(await service.get('user_instances.max_per_user')).toBe(3);
+    const refused = await service.set(userActor('user'), 'user_instances.enabled', false);
+    expect(refused).toMatchObject({ ok: false, error: { code: 'forbidden' } });
   });
 
   it('keeps at least 30 days of audit retention and needs re-authentication to lower it', async () => {

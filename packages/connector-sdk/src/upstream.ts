@@ -3,7 +3,18 @@ import { isIP } from 'node:net';
 import { connect as tlsConnect, TLSSocket } from 'node:tls';
 import { Agent, buildConnector } from 'undici';
 import type { Dispatcher } from 'undici';
-import type { UpstreamTls } from './types.ts';
+import {
+  ADDRESS_NOT_ALLOWED_CODE,
+  ADDRESS_NOT_ALLOWED_MESSAGE,
+  assertPublicLiteral,
+  bareHost,
+  effectiveTargets,
+  isAddressNotAllowed,
+  publicOnlyLookup,
+  socketIsPublic,
+  type HostResolver,
+} from './address-guard.ts';
+import type { UpstreamTargets, UpstreamTls } from './types.ts';
 
 /**
  * Generic gateway → upstream HTTP plumbing for connectors: an undici dispatcher that implements
@@ -102,10 +113,13 @@ export function formatFingerprint(hex: string): string {
 
 /** Validates and normalises an `UpstreamTls` value. Throws `UpstreamError('tls_config')`. */
 export function validateUpstreamTls(tls: UpstreamTls): UpstreamTls {
+  // The target policy is not a TLS setting, but it travels with them; never drop a restriction.
+  const targets: { targets?: UpstreamTargets } =
+    tls.targets === 'public' ? { targets: 'public' } : {};
   switch (tls.mode) {
     case 'system':
     case 'insecure':
-      return { mode: tls.mode };
+      return { mode: tls.mode, ...targets };
     case 'custom_ca': {
       const blocks = tls.caPem?.match(
         /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g,
@@ -120,13 +134,17 @@ export function validateUpstreamTls(tls: UpstreamTls): UpstreamTls {
           throw new UpstreamError('tls_config', 'custom_ca contains an unparseable certificate');
         }
       }
-      return { mode: 'custom_ca', caPem: blocks.join('\n') };
+      return { mode: 'custom_ca', caPem: blocks.join('\n'), ...targets };
     }
     case 'pinned': {
       if (!tls.fingerprintSha256) {
         throw new UpstreamError('tls_config', 'pinned mode needs a SHA-256 fingerprint');
       }
-      return { mode: 'pinned', fingerprintSha256: normalizeFingerprint(tls.fingerprintSha256) };
+      return {
+        mode: 'pinned',
+        fingerprintSha256: normalizeFingerprint(tls.fingerprintSha256),
+        ...targets,
+      };
     }
     default:
       throw new UpstreamError('tls_config', 'Unknown TLS mode');
@@ -165,6 +183,14 @@ export function isTlsErrorCode(code: string | undefined): boolean {
 export interface InspectOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
+  /**
+   * Target-address policy. The ambient policy of the call chain (`withUpstreamTargets`) applies
+   * as well, and the stricter one wins, so a connector calling this from its connection test
+   * needs to pass nothing.
+   */
+  targets?: UpstreamTargets;
+  /** Replaces the system resolver of the guarded lookup; for tests. */
+  resolveHost?: HostResolver;
 }
 
 export interface InspectedPeer {
@@ -182,15 +208,25 @@ export function inspectPeerCertificate(
   options: InspectOptions = {},
 ): Promise<InspectedPeer> {
   const url = assertHttpsUrl(input);
-  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const host = bareHost(url.hostname);
   const port = Number(url.port || 443);
+  const guarded = effectiveTargets(options.targets) === 'public';
   return new Promise((resolve, reject) => {
+    if (guarded) {
+      try {
+        assertPublicLiteral(host);
+      } catch {
+        reject(addressNotAllowed());
+        return;
+      }
+    }
     const socket = tlsConnect({
       host,
       port,
       servername: isIP(host) ? undefined : host,
       rejectUnauthorized: false,
       ALPNProtocols: ['http/1.1'],
+      ...(guarded && { lookup: publicOnlyLookup(options.resolveHost) }),
     });
     const fail = (err: unknown) => {
       cleanup();
@@ -198,10 +234,12 @@ export function inspectPeerCertificate(
       reject(
         isUpstreamError(err)
           ? err
-          : new UpstreamError('network', 'Could not read the upstream certificate', {
-              code: errorCode(err),
-              cause: err,
-            }),
+          : isAddressNotAllowed(err)
+            ? addressNotAllowed()
+            : new UpstreamError('network', 'Could not read the upstream certificate', {
+                code: errorCode(err),
+                cause: err,
+              }),
       );
     };
     const timer = setTimeout(
@@ -216,6 +254,10 @@ export function inspectPeerCertificate(
     };
     socket.once('error', fail);
     socket.once('secureConnect', () => {
+      if (guarded && !socketIsPublic(socket)) {
+        fail(addressNotAllowed());
+        return;
+      }
       cleanup();
       const cert = socket.getPeerX509Certificate();
       const authError = socket.authorizationError;
@@ -245,6 +287,8 @@ export interface UpstreamDispatcherOptions {
   keepAliveTimeoutMs?: number;
   /** Maximum connections per origin (default 8). */
   connections?: number;
+  /** Replaces the system resolver of the guarded lookup (`targets = 'public'`); for tests. */
+  resolveHost?: HostResolver;
 }
 
 /** An undici dispatcher bound to one upstream TLS policy. */
@@ -256,6 +300,13 @@ export interface UpstreamDispatcher {
   close(): Promise<void>;
 }
 
+/** The uniform failure for a refused or unresolvable target address. */
+function addressNotAllowed(): UpstreamError {
+  return new UpstreamError('network', ADDRESS_NOT_ALLOWED_MESSAGE, {
+    code: ADDRESS_NOT_ALLOWED_CODE,
+  });
+}
+
 /**
  * Builds an undici dispatcher for one `UpstreamTls` setting:
  * - `system`: default trust store, hostname checked.
@@ -264,15 +315,22 @@ export interface UpstreamDispatcher {
  *   hostname and expiry are not checked.
  * - `insecure`: TLS without any verification.
  * The settings apply to this dispatcher only; the process-wide default is never changed.
+ *
+ * With `targets = 'public'` (in `input`, or ambient through `withUpstreamTargets` when the
+ * dispatcher is built) every connection of this dispatcher goes through the target-address guard
+ * of `address-guard.ts`; the policy is fixed for the dispatcher's lifetime.
  */
 export function createUpstreamDispatcher(
   input: UpstreamTls,
   options: UpstreamDispatcherOptions = {},
 ): UpstreamDispatcher {
-  const tls = validateUpstreamTls(input);
+  const guarded = effectiveTargets(input.targets) === 'public';
+  const tls = validateUpstreamTls(guarded ? { ...input, targets: 'public' } : input);
   const timeout = options.connectTimeoutMs ?? 10_000;
   const base = buildConnector({
     timeout,
+    // The socket connects to the addresses this lookup returns and resolves nothing itself.
+    ...(guarded ? { lookup: publicOnlyLookup(options.resolveHost) } : {}),
     ...(tls.mode === 'custom_ca' ? { ca: tls.caPem } : {}),
     ...(tls.mode === 'pinned' || tls.mode === 'insecure' ? { rejectUnauthorized: false } : {}),
     // A resumed session must not skip the pin check.
@@ -281,16 +339,34 @@ export function createUpstreamDispatcher(
   let observed: ObservedCertificate | undefined;
 
   const connect: buildConnector.connector = (opts, callback) => {
+    if (guarded) {
+      // An IP literal never reaches the lookup, so it is checked here.
+      try {
+        assertPublicLiteral(opts.hostname);
+      } catch {
+        callback(addressNotAllowed(), null);
+        return;
+      }
+    }
     base(opts, (err, socket) => {
       if (err || !socket) {
+        if (isAddressNotAllowed(err)) {
+          callback(addressNotAllowed(), null);
+          return;
+        }
         const code = errorCode(err);
         if (!isTlsErrorCode(code)) {
           callback(err ?? new Error('connect failed'), null);
           return;
         }
         // Verification failed: read the presented certificate so callers can show it.
-        const target = `https://${opts.hostname.includes(':') ? `[${opts.hostname}]` : opts.hostname}:${opts.port || 443}/`;
-        inspectPeerCertificate(target, { timeoutMs: timeout })
+        const host = bareHost(opts.hostname);
+        const target = `https://${host.includes(':') ? `[${host}]` : host}:${opts.port || 443}/`;
+        inspectPeerCertificate(target, {
+          timeoutMs: timeout,
+          ...(guarded && { targets: 'public' as const }),
+          ...(options.resolveHost && { resolveHost: options.resolveHost }),
+        })
           .then(
             (peer) => peer.certificate,
             () => undefined,
@@ -308,6 +384,11 @@ export function createUpstreamDispatcher(
             },
             () => undefined,
           );
+        return;
+      }
+      if (guarded && !socketIsPublic(socket)) {
+        socket.destroy();
+        callback(addressNotAllowed(), null);
         return;
       }
       if (socket instanceof TLSSocket) {
@@ -381,6 +462,7 @@ function classify(err: unknown, timedOut: boolean, aborted: boolean): UpstreamEr
   if (aborted) return new UpstreamError('aborted', 'Request was aborted');
   const known = findCause(err, (e) => (isUpstreamError(e) ? e : undefined));
   if (known) return known;
+  if (findCause(err, (e) => (isAddressNotAllowed(e) ? e : undefined))) return addressNotAllowed();
   const code = findCause(err, errorCode);
   if (isTlsErrorCode(code)) {
     return new UpstreamError('tls', `TLS verification failed (${code})`, { code });

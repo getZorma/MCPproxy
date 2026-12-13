@@ -20,6 +20,12 @@ export interface ToolCallEvent {
   clientName: string | null;
   instanceId: InstanceId | null;
   instanceSlug: string | null;
+  /**
+   * Owner of the instance when it is user-owned (`instances.owner_user_id`), otherwise `null`;
+   * `null` as well when no instance is recorded. Required on purpose: a call on a user-owned
+   * instance recorded without it would show up in the administrators' audit log.
+   */
+  instanceOwnerId: UserId | null;
   toolName: string | null;
   risk: Risk | null;
   decision: 'allow' | 'deny';

@@ -10,6 +10,7 @@ Related: [Deployment](deployment.md) (proxy requirements, master key, backups, g
 - All users of one server share **one upstream credential**. The gateway is the only thing that keeps them apart. Give that credential the least privilege that works.
 - A model can be talked into doing things (**prompt injection**). The gateway can limit the damage with risk caps, read-only tokens and two-step confirmation. It cannot prevent it.
 - Tokens are bearer tokens. Whoever holds one can use it until it expires or is revoked.
+- Users can add **servers of their own**. Such a server belongs to one user and to nobody else, administrators included, and by default it may only point at addresses on the public internet.
 
 ## What the gateway protects
 
@@ -24,7 +25,8 @@ Related: [Deployment](deployment.md) (proxy requirements, master key, backups, g
 | Dashboard requests     | `Host` must be the public host. Non-`GET` requests need a same-origin `Origin` and a CSRF token. Optional IP allow-list (`ADMIN_ALLOWED_CIDRS`) for every dashboard path, including `/login`, `/setup` and `/invite/…`. Content Security Policy with a nonce on every page. |
 | Sensitive actions      | Need a fresh password and authenticator code (valid five minutes): widening access (grants at write level and above, raising a server's risk cap, switching write or destructive tools back on, enabling a server again), minting tokens that can use destructive tools and every service-account token, changing the credential or the TLS trust of a server, deleting things. Taking access away never needs it. See [Re-authentication](admin-guide.md#re-authentication). |
 | Accountability         | Every tool call and every dashboard change is written to the audit log, with the user, token and source address.                                                                                                                                                                    |
-| Abuse limits           | 60 tool calls per minute per token, 10 of them write or destructive. A budget of failed token attempts per address. Request bodies up to 1 MiB. A 60-second limit per tool call.                                                                                                    |
+| Users' own servers     | A server a user creates is theirs alone. The owner needs no grant; every limit still applies (enabled, risk cap, tool switches, the token's limits). Nobody else can see, change or call it: not administrators, not through grants or groups. To everybody else it answers like a server that does not exist. Its upstream address (the base URL, or the IMAP and SMTP servers of the e-mail connector) is treated as untrusted: unless private targets are allowed in **Settings**, the gateway refuses to connect it to loopback, link-local (including the cloud metadata address), private, carrier-grade NAT, unique-local and other non-public addresses, when the address is entered and on every connection (the e-mail connector opens its own IMAP and SMTP sockets and applies the same guard to them). |
+| Abuse limits           | 60 tool calls per minute per token, 10 of them write or destructive. A budget of failed token attempts per address. Request bodies up to 1 MiB. A 60-second limit per tool call. For users' own servers: a limit of servers per user (10 by default), 20 connection tests per minute and 30 new servers per hour per user.                                                                                                    |
 
 ## What the gateway cannot protect
 
@@ -56,11 +58,47 @@ Consequences:
 - Several servers on the same cluster with different tokens give you real separation (for example one read-only server for monitoring, one operations server for the team). Proxmox's own privileges cannot separate "write" from "destructive" for most tools, so the gateway's risk cap and grants are what keep them apart.
 - Rotate the token when someone who could read it leaves, and on a schedule. Rotation tests the new secret before it replaces the old one.
 
+### Users' own servers
+
+Every user can create MCP servers of their own (switch it off in **Settings** if you do not want that). Three settings govern the feature: whether users may create servers at all (`user_instances.enabled`), the maximum number per user (`user_instances.max_per_user`) and whether private target addresses are allowed (`user_instances.allow_private_targets`); the [administrator guide](admin-guide.md) names the fields. This section says what the feature means for you as the operator.
+
+**Who can do what**
+
+- Only the owner can see, change, test and call such a server. The administrator role gives nothing here, and there is no way to grant access to another user or a group. Requests from anybody else get the same `404` as for a name that was never used.
+- The owner's access is still limited by the server's own risk cap and tool switches (which the owner sets) and by the limits of the token in use (risk limit, list of servers).
+- A token can only ever reach servers its user owns or has been granted. A token cannot be limited to somebody else's own server; trying to is answered like an unknown server.
+- Disabling a user makes their servers unreachable at once (their tokens stop working) and stops the health checks for them. Deleting a user removes their servers and the stored credentials for good.
+- Changing the credential, the base URL or the TLS trust, raising the risk cap, switching write or destructive tools back on and enabling a server again need a fresh confirmation by the owner, exactly as for administrators.
+
+**The gateway as a way into your network (SSRF)**
+
+A user who can make the gateway connect to an address of their choosing could try to reach things only the gateway host can reach: its own loopback services, the cloud provider's metadata service, the database, other hosts of the internal network. The gateway prevents that for users' own servers:
+
+- By default they may only connect to addresses on the **public internet**. Refused are loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16` with `169.254.169.254`, `fe80::/10`), private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), carrier-grade NAT (`100.64.0.0/10`), unique-local IPv6 (`fc00::/7`), the unspecified address, multicast, documentation and reserved ranges, and IPv6 forms that embed an IPv4 address (IPv4-mapped, NAT64, 6to4, Teredo).
+- The check happens when the URL is entered **and on every connection**. For a host name, the gateway resolves it, refuses it if any of its addresses is not public, and connects to exactly the address it checked. A name that resolves to a public address when the server is created and to an internal one later (DNS rebinding) is refused when it is used. Redirects are never followed.
+- A refused address and a name that does not exist produce the same message, so the feature cannot be used to find out which names exist in your internal DNS.
+- Servers that administrators create are not restricted: an administrator is trusted to point the gateway at internal systems.
+
+Allowing private targets (`user_instances.allow_private_targets`) lifts the restriction for all users' own servers. Turn it on only if every user of this installation is trusted with network access equal to the gateway host's: with it, any user can make the gateway talk HTTPS to any address the host can reach. Turning it on needs a fresh confirmation and is audited; turning it off takes effect on the next connection, also for servers that already exist.
+
+What remains even with the default:
+
+- A user can make the gateway open HTTPS connections to arbitrary **public** hosts and ports. The connector only speaks its own API and shows generic errors, so little can be learned from that, and connection tests are rate limited per user; still, such traffic comes from your gateway's address. Restrict outbound traffic of the gateway host at your firewall if that matters to you.
+- If your internal systems use public addresses, the address check cannot tell them from the internet. Use the firewall, or keep the feature off.
+- The check knows the addresses the gateway host itself sees. If an outbound proxy or NAT in front of the gateway rewrites destinations, it is out of the picture.
+- **TLS verification off** is available to users for their own servers, with a fresh confirmation, flagged and audited like for administrators. It weakens only that user's own connection (their credential could be read by someone in the path); it does not widen what the gateway can reach, because the address rule applies whatever the TLS mode.
+
+**What administrators can and cannot see**
+
+- Not visible: the server itself (name, address, settings, health), its tool calls, and what was changed. The audit log an administrator sees does not contain tool calls on users' own servers at all.
+- Visible in **Admin events**: that a user created, changed or deleted one of their servers (who, when, which kind of change, and an opaque id), and, in a user's token list, how many of a token's servers are private. The number of servers per user is limited by the setting above.
+- The separation is enforced by the application. It is not encryption against the operator: whoever has the database and the master key can read everything, as with every other credential the gateway stores (see below). Tell your users so.
+
 ### Other limits
 
 - **Tokens are bearer tokens.** There is no OAuth in this version. A leaked token works from anywhere until it expires or is revoked. There is no binding to a device or address.
 - **The gateway host is trusted.** If it is compromised, the attacker can read the master key and the database and impersonate everything. Protect the host, the compose file, `secrets/master.key` and the database like you would the credentials themselves.
-- **Administrators are powerful.** An administrator can grant access (including to themselves, which is audited), change the risk cap, rotate a server's credential and, after confirming, turn off TLS verification. The administrator role gives no MCP access by itself, but it can give it to itself. Keep the number of administrators small and review **Admin events**.
+- **Administrators are powerful.** An administrator can grant access (including to themselves, which is audited), change the risk cap, rotate a server's credential and, after confirming, turn off TLS verification. The administrator role gives no MCP access by itself, but it can give it to itself. That applies to the servers administrators manage; on a user's own server the role gives nothing, and it cannot be granted. Keep the number of administrators small and review **Admin events**.
 - **Tool results are not inspected.** The gateway passes results to the client unchanged (shortened to fit a size budget). It does not scan them for secrets or injected instructions.
 - **One replica.** Rate limits, confirmation tokens and caches live in the process. Do not run several replicas.
 - **The reverse proxy is part of the security boundary.** The gateway trusts the client address and host name that your proxy sets. A proxy that appends instead of overwrites `X-Forwarded-For` lets clients forge their address. See [Deployment](deployment.md#forwarded-headers-overwrite-never-append) and **Settings → Proxy diagnostics**.
@@ -104,6 +142,7 @@ For operators:
 
 - Every `tools/call`: time, user and username, token id, source address, client name, server, tool, risk, allowed or denied and why, the matched grants, **redacted arguments** (values under secret-looking keys and credential-like values are replaced; capped at 4 KB), a SHA-256 of the arguments, outcome, upstream status, duration and result size.
 - Every dashboard change: actor, action, target, and the before and after of changed fields. Secrets are never part of it. The audit entry is part of the same database transaction as the change.
+- Tool calls on a user's own server and the changes to it are recorded the same way, but they are shown to the owner only (on the server's activity page). Administrators see of the changes that they happened, without name and details, and nothing of the calls. A call by somebody else to such a server is recorded like a call to a server that does not exist.
 - Exports of the audit log and the retention purge.
 
 **Not in the audit log:** tool results (only their size), `tools/list` requests, sign-ins and failed sign-ins, and anything that is not a `tools/call`. A `tools/call` with an invalid token is recorded as denied, but a flood of invalid tokens from one address is rate limited and not recorded.
@@ -122,6 +161,7 @@ The full list is in the [go-live checklist](deployment.md#go-live-checklist). Th
 - The first administrator was created before the dashboard was exposed; recovery codes are stored offline; a second administrator exists.
 - E-mail servers use a dedicated mailbox with an app password, **Allowed recipients** is set where sending is on, and nobody who reads untrusted mail unattended holds a grant that can send.
 - Every server uses a least-privilege Proxmox token, certificate verification is on (custom CA or pinned fingerprint at worst), and the risk cap is as low as the use case allows.
+- Users' own servers are switched off if you do not need them; private targets for them are not allowed unless every user is trusted with the gateway host's network access; outbound traffic of the gateway host is limited at the firewall where that matters.
 - Unattended agents use **Read only** tokens limited to one server.
 
 ## Reporting a vulnerability

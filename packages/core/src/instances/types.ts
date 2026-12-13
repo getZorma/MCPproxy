@@ -1,5 +1,5 @@
-import type { ErrorCode, InstanceId, Risk, TlsMode } from '@zorma/shared';
-import type { ProbeResult } from '@zorma/connector-sdk';
+import type { ErrorCode, InstanceId, Risk, TlsMode, UserId } from '@zorma/shared';
+import type { ProbeResult, UpstreamTargets } from '@zorma/connector-sdk';
 import type { SealedSecret } from '@zorma/auth';
 
 /** Expected failure of an instance operation (returned in a `Result`, never thrown). */
@@ -37,6 +37,12 @@ export interface InstanceTlsDto {
 export interface InstanceDto {
   id: InstanceId;
   slug: string;
+  /**
+   * `null` for an admin-managed instance (always, in everything the admin instance service
+   * returns); the owner's id for a user-owned one (only ever returned to that owner by
+   * `UserInstanceService`).
+   */
+  ownerUserId: UserId | null;
   connectorType: string;
   connectorDisplayName: string;
   displayName: string;
@@ -81,6 +87,11 @@ export interface InstanceToolDto {
 export interface GatewayInstanceView {
   id: InstanceId;
   slug: string;
+  /**
+   * `null`: admin-managed. Set: user-owned; the gateway must answer everybody but this user as
+   * if the slug did not exist, before it looks at anything else.
+   */
+  ownerUserId: UserId | null;
   connectorType: string;
   enabled: boolean;
   deleted: boolean;
@@ -89,5 +100,9 @@ export interface GatewayInstanceView {
   config: Record<string, unknown>;
   /** Open with `SecretBox.open(sealed, instanceSecretAad(id))`; null after soft delete. */
   sealedSecrets: SealedSecret | null;
-  tls: { mode: TlsMode; caPem?: string; fingerprintSha256?: string };
+  /**
+   * `targets: 'public'` for a user-owned instance unless `user_instances.allow_private_targets`
+   * is on; the connector client must be built with exactly this object.
+   */
+  tls: { mode: TlsMode; caPem?: string; fingerprintSha256?: string; targets?: UpstreamTargets };
 }

@@ -1,14 +1,18 @@
 import { isIP, connect as netConnect } from 'node:net';
-import type { Socket } from 'node:net';
+import type { LookupFunction, Socket } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
 import type { ConnectionOptions, TLSSocket } from 'node:tls';
 import {
   describeCertificate,
+  effectiveTargets,
   formatFingerprint,
   isUpstreamError,
+  publicOnlyLookup,
+  socketIsPublic,
   validateUpstreamTls,
 } from '@zorma/connector-sdk';
 import type { ObservedCertificate, UpstreamTls } from '@zorma/connector-sdk';
+import { isPublicIp } from '@zorma/shared';
 import type { ImapTransport, ImapTransportSocket } from 'imapflow';
 import { EmailError } from './errors.ts';
 import type { EmailProtocol } from './errors.ts';
@@ -39,6 +43,20 @@ import type { EmailProtocol } from './errors.ts';
 export interface TlsPolicy {
   /** The validated, normalised setting. */
   readonly tls: UpstreamTls;
+  /**
+   * True when the instance may only reach public addresses (a user-owned instance while private
+   * targets are not allowed; see `address-guard.ts` in the SDK). Admin instances are never guarded.
+   */
+  readonly guarded: boolean;
+  /**
+   * `host` and `lookup` for `net.connect` / `tls.connect` of a connection to `host`. Unguarded:
+   * `host` as is. Guarded: a name is resolved by a lookup that only yields public addresses and
+   * pins the socket to them (no second resolution, so no DNS rebinding); an IP literal that is
+   * not public is replaced by a name that never resolves.
+   */
+  socketTarget(host: string): { host: string; lookup?: LookupFunction };
+  /** Guarded policies refuse a socket whose peer is not a public address; others accept all. */
+  checkPeer(socket: { remoteAddress?: string | undefined }, protocol: EmailProtocol): void;
   /** `tls.connect` options for a connection to `host` (also used for STARTTLS upgrades). */
   connectOptions(host: string): ConnectionOptions;
   /**
@@ -78,6 +96,28 @@ function tlsFailure(
   });
 }
 
+/** A name no resolver answers (RFC 6761): stands in for a blocked IP literal. */
+const BLOCKED_HOST = 'address-not-allowed.invalid';
+
+/**
+ * Looks like any unresolvable name to the classifier (`ENOTFOUND`), so a refused address cannot be
+ * told apart from a missing one: no probing of the internal network by error message.
+ */
+function unreachable(): Error {
+  return Object.assign(new Error('The host could not be resolved'), { code: 'ENOTFOUND' });
+}
+
+function guardedLookup(): LookupFunction {
+  const inner = publicOnlyLookup();
+  return ((hostname: string, options: unknown, callback: (...args: unknown[]) => void) =>
+    inner(
+      hostname,
+      options as never,
+      ((err: unknown, ...rest: unknown[]) =>
+        err ? callback(unreachable(), ...rest) : callback(null, ...rest)) as never,
+    )) as LookupFunction;
+}
+
 /** Validates the setting (SDK `validateUpstreamTls`) and builds the policy for both servers. */
 export function createTlsPolicy(input: UpstreamTls): TlsPolicy {
   let tls: UpstreamTls;
@@ -92,12 +132,41 @@ export function createTlsPolicy(input: UpstreamTls): TlsPolicy {
   const mode = tls.mode;
   const pin = tls.fingerprintSha256;
   const ca = tls.caPem;
+  const guarded = effectiveTargets(tls.targets) === 'public';
+
+  const socketTarget = (host: string): { host: string; lookup?: LookupFunction } => {
+    if (!guarded) return { host };
+    if (isIP(host) !== 0) {
+      // `lookup` is not consulted for an IP literal, so a blocked one is swapped for a name.
+      return isPublicIp(host)
+        ? { host }
+        : {
+            host: BLOCKED_HOST,
+            lookup: ((_h: string, _o: unknown, cb: (...a: unknown[]) => void) =>
+              cb(unreachable(), '', 0)) as LookupFunction,
+          };
+    }
+    return { host, lookup: guardedLookup() };
+  };
 
   return {
     tls,
+    guarded,
+    socketTarget,
+    checkPeer(socket, protocol) {
+      if (guarded && !socketIsPublic(socket)) {
+        throw new EmailError(
+          'unavailable',
+          `The ${PROTOCOL_NAME[protocol]} server is unreachable.`,
+          {
+            protocol,
+          },
+        );
+      }
+    },
     connectOptions(host) {
       return {
-        host,
+        ...socketTarget(host),
         // SNI only for DNS names; for an IP literal Node checks the certificate against `host`.
         ...(isIP(host) ? {} : { servername: host }),
         ...(mode === 'custom_ca' ? { ca } : {}),
@@ -105,6 +174,7 @@ export function createTlsPolicy(input: UpstreamTls): TlsPolicy {
       };
     },
     verify(socket, protocol) {
+      this.checkPeer(socket, protocol);
       const name = PROTOCOL_NAME[protocol];
       const x509 = socket.getPeerX509Certificate();
       const cert = x509 ? describeCertificate(x509) : undefined;
@@ -234,6 +304,68 @@ export function connectTls(
 }
 
 /**
+ * Opens a plain TCP connection through the guarded lookup and resolves once it is connected to a
+ * public address. Only for guarded policies: nodemailer resolves host names itself (and cannot be
+ * given a lookup), so the SMTP STARTTLS connection of a guarded instance is opened here and handed
+ * to it. Rejects with the raw node error (for `classify.ts`), `timeout` or `cancelled`.
+ */
+export function connectPlain(
+  policy: TlsPolicy,
+  options: ConnectTlsOptions,
+): Promise<{ socket: Socket }> {
+  return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) {
+      reject(
+        new EmailError('cancelled', 'The request was cancelled.', { protocol: options.protocol }),
+      );
+      return;
+    }
+    const socket = netConnect({ ...policy.socketTarget(options.host), port: options.port });
+    let done = false;
+    const finish = (err: unknown) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
+      socket.removeListener('error', onError);
+      if (err !== undefined) {
+        socket.on('error', () => undefined);
+        socket.destroy();
+        reject(err);
+      } else {
+        resolve({ socket });
+      }
+    };
+    const onError = (err: Error) => finish(err);
+    const onAbort = () =>
+      finish(
+        new EmailError('cancelled', 'The request was cancelled.', { protocol: options.protocol }),
+      );
+    const timer = setTimeout(
+      () =>
+        finish(
+          new EmailError(
+            'timeout',
+            `The ${PROTOCOL_NAME[options.protocol]} server did not complete the connection in time.`,
+            { retryable: true, protocol: options.protocol },
+          ),
+        ),
+      options.timeoutMs,
+    );
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    socket.on('error', onError);
+    socket.once('connect', () => {
+      try {
+        policy.checkPeer(socket, options.protocol);
+        finish(undefined);
+      } catch (err) {
+        finish(err);
+      }
+    });
+  });
+}
+
+/**
  * An imapflow transport that performs the TLS handshake itself and calls imapflow's `onConnect`
  * (implicit TLS) or `onSecure` (after STARTTLS) only after the policy accepted the certificate.
  * imapflow writes nothing before `onConnect` and sends LOGIN/AUTHENTICATE only after `onSecure`
@@ -262,7 +394,19 @@ export function createImapTransport(
   return {
     connect(options, onConnect): ImapTransportSocket {
       if (!options.secure) {
-        return netConnect({ host: options.host, port: options.port }, onConnect);
+        const plain = netConnect(
+          { ...policy.socketTarget(options.host), port: options.port },
+          () => {
+            try {
+              policy.checkPeer(plain, 'imap');
+            } catch (err) {
+              plain.destroy(err as Error);
+              return;
+            }
+            onConnect();
+          },
+        );
+        return plain;
       }
       return secure(
         tlsConnect({ ...policy.connectOptions(options.host), port: options.port }),

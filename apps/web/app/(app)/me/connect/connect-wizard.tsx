@@ -26,6 +26,8 @@ export interface ConnectServer {
   slug: string;
   name: string;
   endpoint: string;
+  /** The user's own server rather than one a grant gives access to. */
+  owned?: boolean;
 }
 
 export interface ConnectWizardProps {
@@ -117,6 +119,11 @@ export function ConnectWizard({
                   <Radio.Indicator />
                 </Radio.Control>
                 <span className="font-medium">{s.name}</span>
+                {s.owned ? (
+                  <span className="rounded-full bg-default px-2 py-0.5 text-xs text-muted">
+                    Yours
+                  </span>
+                ) : null}
               </Radio.Content>
               <Description className="ml-6 font-mono break-all">{s.endpoint}</Description>
             </Radio>

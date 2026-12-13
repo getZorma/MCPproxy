@@ -1,6 +1,6 @@
 # User guide
 
-This guide is for people who use MCP servers through the gateway: you get an invite from an administrator, set up your account, create a personal access token and connect your MCP client (Claude Code, Cursor, VS Code, Claude Desktop or your own agent).
+This guide is for people who use MCP servers through the gateway: you get an invite from an administrator, set up your account, create a personal access token and connect your MCP client (Claude Code, Cursor, VS Code, Claude Desktop or your own agent). You can also add MCP servers of your own that only you can use.
 
 Related: [Administrator guide](admin-guide.md) · [Proxmox connector](proxmox.md) · [E-mail connector](email.md) · [Security](security.md)
 
@@ -9,7 +9,7 @@ Examples use `gateway.example.com` as the gateway's address and `proxmox-lab` as
 ## The short version
 
 1. Open the invite link, choose a password, set up an authenticator app, save your recovery codes.
-2. Check **My servers** to see what you may use. If it is empty, ask an administrator for access.
+2. Check **My servers** to see what you may use. If it is empty, ask an administrator for access, or [create a server of your own](#your-own-servers).
 3. Open **Connect**, pick a server, create a token, copy the configuration for your client.
 
 ## Accept your invite
@@ -40,7 +40,7 @@ The sidebar has these pages under **Me**:
 
 | Page            | What it is for                                    |
 | --------------- | ------------------------------------------------- |
-| **My servers**  | Servers you may use and the tools you may call    |
+| **My servers**  | Your own servers, and servers shared with you     |
 | **My tokens**   | Create, rotate and revoke personal access tokens  |
 | **Connect**     | Copy-paste configuration for your client          |
 | **Security**    | Authenticator, recovery codes, password, sessions |
@@ -51,14 +51,14 @@ Administrators also see an **Administration** section. The administrator role on
 
 ## My servers
 
-**My servers** lists every server you can use. For each one you see:
+**My servers** has two parts: the servers you created yourself (see [Your own servers](#your-own-servers)) and the servers an administrator shared with you. For each shared server you see:
 
 - the endpoint (for example `https://gateway.example.com/mcp/proxmox-lab`),
 - how many tools of each risk level you may call (for example "19 read · 0 write · 1 destructive"),
 - where the access comes from ("Direct grant" or the name of a group),
 - the tools you may call, with their risk level.
 
-A server only appears when you may call at least one of its tools. The list reflects your grants and the limits the administrator set on the server (risk cap, switched-off tools). It does not include limits of your tokens.
+A shared server only appears when you may call at least one of its tools. The list reflects your grants and the limits the administrator set on the server (risk cap, switched-off tools). It does not include limits of your tokens.
 
 The three risk levels are:
 
@@ -68,9 +68,43 @@ The three risk levels are:
 | **Write**       | Changes state in a way that can usually be undone (start a guest, take a snapshot). |
 | **Destructive** | Can lose data or cannot be undone (hard stop, roll back, delete).                   |
 
+## Your own servers
+
+If your administrators allow it, you can connect the gateway to systems of your own, for example your own Proxmox VE lab, without asking anyone. Such a server is **yours alone**: nobody else can see it, use it or change it, administrators included. Its pages and its endpoint answer `404` to everyone else, exactly as if it did not exist, and nobody can give anyone else access to it.
+
+### Create one
+
+Open **My servers** and press **Create my own server**. The wizard is the same as the one administrators use:
+
+1. **Connector.** Choose the kind of system, for example Proxmox VE.
+2. **Configure.** A display name, an optional **endpoint prefix**, the base URL (`https://…`; plain `http://` is refused) and the API credential. The [Proxmox guide](proxmox.md) explains how to create a Proxmox API token with only the rights you need. Under **Connection security** you can trust your own CA or pin a certificate; **insecure** mode (no certificate checks at all) asks you to confirm your password and code.
+3. **Test.** The gateway connects with the credential and shows what it found. Fix any problem before you save.
+4. **Done.** The page shows your endpoint, for example `https://gateway.example.com/mcp/proxmox-k3x9q2ab`.
+
+The endpoint is your prefix (or the connector's name) followed by eight random characters. It never changes. Use **Connect a client** to set up your client for it.
+
+### Limits
+
+- **How many.** Each person may own a limited number of servers (10 unless your administrators changed it). **My servers** shows how many you use. Deleted servers do not count.
+- **Switched off.** Administrators can stop people from creating new servers. Servers you already have keep working, and you can still change or delete them.
+- **Private addresses.** Unless your administrators allowed it, your server must point at a **public** address. Addresses inside a private network (for example `192.168.x.x`, `10.x.x.x`, `172.16.x.x` to `172.31.x.x`), `localhost` and link-local addresses are refused with a message on the address field (the base URL, or the IMAP and SMTP server of an e-mail server), and also when the name of your host resolves to such an address. Ask an administrator if you need to reach a system on an internal network.
+
+### Manage it
+
+Your server has the tabs **Overview**, **Tools**, **Activity** and **Settings**, like the ones administrators have, without an **Access** tab:
+
+- **Tools.** Switch single tools off, or all destructive tools at once. A switched-off tool is hidden from your clients.
+- **Risk cap.** The highest risk level that can run on the server, for example **read** to keep an AI client read-only. It wins over everything else.
+- **Enable / disable.** A disabled server answers `404`, also to your own tokens.
+- **Settings.** Rename it, change the base URL or credential, or change the connection security. Changing the base URL, the credential or the security, enabling the server again, raising the risk cap and switching a write or destructive tool back on ask you to confirm your password and code.
+- **Activity.** Every tool call made on the server and every change to it. Only you see these; administrators see that a change happened, not what it was.
+- **Delete.** Wipes the stored credential; the endpoint stops answering and is never reused.
+
+You need no grant on your own server, but a token still only reaches it when the token is not limited to other servers, and a token's risk limit still applies. If your account is deleted, your servers are deleted with it.
+
 ## Tokens
 
-A personal access token is how your MCP client proves it acts as you. A token never gives more than your grants allow, and it stops working as soon as an administrator disables your account.
+A personal access token is how your MCP client proves it acts as you. A token never gives more than your grants allow (on your own servers, more than the server's own limits allow), and it stops working as soon as an administrator disables your account.
 
 ### Create a token
 
@@ -80,7 +114,7 @@ Open **My tokens** and press **Create token**.
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Name**                      | A label for you, for example "Claude Code on my laptop". Up to 128 characters.                                                                   |
 | **Expires**                   | The last day the token works, in UTC. The default is set by the administrators (90 days unless changed); the maximum is 365 days unless changed. |
-| **Only for selected servers** | Limits the token to some servers. Without a selection, the token works on every server you can use.                                              |
+| **Only for selected servers** | Limits the token to some servers. Your own servers are listed first, marked "(yours)". Without a selection, the token works on every server you can use, your own included. |
 | **Risk limit**                | **No limit** (everything your grants allow), **Up to write** (never destructive tools) or **Read only**.                                         |
 
 Use the narrowest token that does the job: one token per client, limited to the servers it needs, with **Read only** for agents that only need to look.
@@ -103,7 +137,7 @@ The table also shows when each token was last used and from which address. Check
 
 Open **Connect**:
 
-1. Choose a server.
+1. Choose a server. Your own servers are marked **Yours**; a disabled one is not listed until you enable it.
 2. Press **Create a token for this server** (or use a token you already have).
 3. Pick your client's tab and copy the configuration. The token you just created is already filled in. It is shown only on this page, so copy it now and press **I have copied it** when you are done.
 
@@ -215,7 +249,7 @@ This lists the tools your token may use.
 | You see                              | Meaning                                                                                                                                                                                        |
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `401` and `WWW-Authenticate: Bearer` | The token is missing, mistyped, expired, revoked, or your account is disabled. The gateway does not say which. Create a new token.                                                             |
-| `404`                                | The server name in the URL is wrong, the server is disabled, your token is limited to other servers, or you have no grant on it. The gateway does not say which. Check **My servers**.         |
+| `404`                                | The server name in the URL is wrong, the server is disabled, your token is limited to other servers, or you have no grant on it (or it is someone else's own server). The gateway does not say which. Check **My servers**. |
 | `405`                                | You sent `GET` or `DELETE`. Use `POST`.                                                                                                                                                        |
 | `415`                                | The `Content-Type` is not `application/json`.                                                                                                                                                  |
 | `429`                                | Too many requests with invalid tokens from your address. Wait a minute, then fix the token.                                                                                                    |
@@ -227,8 +261,8 @@ Your client asks the server for its tools. The gateway answers with **only the t
 
 A tool can be missing from the list for any of these reasons:
 
-- you have no grant for it,
-- the administrator switched it off on the server,
+- you have no grant for it (does not apply to your own servers),
+- it is switched off on the server (by the administrator, or by you on your own server),
 - the server's risk cap is below the tool's risk level,
 - your token's risk limit is below the tool's risk level,
 - your token is limited to other servers.
@@ -258,7 +292,7 @@ The text of an e-mail was written by whoever sent it, and anyone can send a mess
 
 A denied call shows only "Denied". It does not say why. If a call you expected to work is denied, check **My servers**, your token's limits, and ask an administrator, who sees the reason in the audit log.
 
-Administrators can see all calls, including yours, in the audit log.
+Administrators can see all calls on shared servers, including yours, in the audit log. Calls on your own servers are listed here and on the server's **Activity** tab, and administrators do not see them.
 
 ## Security page
 

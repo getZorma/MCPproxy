@@ -110,6 +110,11 @@ export class FakePolicyEngine implements PolicyEngine {
   readonly grants: (FakeGrant & { id: GrantId })[] = [];
   readonly instanceMaxRisk = new Map<InstanceId, Risk>();
   readonly disabledTools = new Map<InstanceId, Set<string>>();
+  /**
+   * User-owned instances and their owners. The owner needs no grant; nobody else gets a policy,
+   * whatever grants were registered.
+   */
+  readonly owners = new Map<InstanceId, UserId>();
   readonly calls: { userId: UserId; instanceId: InstanceId }[] = [];
   now: () => number = Date.now;
 
@@ -131,13 +136,18 @@ export class FakePolicyEngine implements PolicyEngine {
       return null;
     }
     const now = this.now();
-    const grants = this.grants.filter(
-      (g) =>
-        g.userId === principal.userId &&
-        g.instanceId === instanceId &&
-        (g.expiresAt === undefined || g.expiresAt > now),
-    );
-    if (grants.length === 0) return null;
+    const owner = this.owners.get(instanceId);
+    if (owner !== undefined && owner !== principal.userId) return null;
+    const owned = owner !== undefined;
+    const grants = owned
+      ? []
+      : this.grants.filter(
+          (g) =>
+            g.userId === principal.userId &&
+            g.instanceId === instanceId &&
+            (g.expiresAt === undefined || g.expiresAt > now),
+        );
+    if (!owned && grants.length === 0) return null;
     const instanceCap = this.instanceMaxRisk.get(instanceId);
     const disabled = this.disabledTools.get(instanceId) ?? new Set<string>();
     const decide = (tool: ToolRef): PolicyDecision => {
@@ -149,6 +159,7 @@ export class FakePolicyEngine implements PolicyEngine {
       if (disabled.has(tool.name)) return deny('tool_disabled');
       if (!riskWithin(tool.risk, instanceCap)) return deny('instance_max_risk');
       if (!riskWithin(tool.risk, principal.tokenMaxRisk)) return deny('token_max_risk');
+      if (owned) return { allowed: true, matchedGrantIds: [] };
       const matched = grants.filter(
         (g) =>
           g.scope.kind === 'instance' ||
@@ -454,6 +465,7 @@ export async function createTestGateway(options: TestGatewayOptions = {}) {
   const instance: GatewayInstance = {
     id: instanceId,
     slug: 'demo-main',
+    ownerUserId: null,
     connectorType: 'demo',
     enabled: true,
     deleted: false,

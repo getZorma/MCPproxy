@@ -5,8 +5,8 @@ import { RiskBadge } from '@/components/ui/risk-badge';
 import { getServices } from '@/lib/server/container';
 import { requireUser } from '@/lib/server/session';
 import { formatUtc } from '@/lib/ui/access';
-import { toMyServers } from '@/lib/ui/my-servers';
 import { describeAgo, describeExpiry, expiryChoice } from '@/lib/ui/token-time';
+import { loadTokenServers } from './load-token-servers';
 import { CreateTokenButton, TokenRowActions, TokensManager } from './tokens-manager';
 
 export const metadata = { title: 'My tokens' };
@@ -14,22 +14,26 @@ export const metadata = { title: 'My tokens' };
 const CHIP = 'inline-flex rounded-full px-2 py-0.5 text-xs font-medium';
 
 export default async function TokensPage() {
-  const { user, actor } = await requireUser();
+  const { actor } = await requireUser();
   const services = await getServices();
   const now = new Date();
 
-  const [listed, settings, explained] = await Promise.all([
+  // Granted servers and the user's own ones: both can be on a token's allow-list.
+  const [listed, settings, servers] = await Promise.all([
     services.tokens.list(actor),
     services.tokens.expirySettings(),
-    services.explainAccess(user.id),
+    loadTokenServers(services, actor),
   ]);
   const tokens = listed.ok ? listed.value : [];
-  const servers = toMyServers(explained, services.config.publicBaseUrl);
-  const serverName = new Map(servers.map((s) => [s.instanceId, s.name]));
+  const serverName = new Map(servers.map((s) => [s.id, s.name]));
 
   return (
     <TokensManager
-      servers={servers.map((s) => ({ id: s.instanceId, name: s.name, slug: s.slug }))}
+      servers={servers.map((s) => ({
+        id: s.id,
+        name: s.owned ? `${s.name} (yours)` : s.name,
+        slug: s.slug,
+      }))}
       expiry={expiryChoice(settings, now)}
       maxLifetimeDays={settings.maxLifetimeDays}
     >

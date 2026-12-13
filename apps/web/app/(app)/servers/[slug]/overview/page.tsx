@@ -85,7 +85,7 @@ export default async function OverviewPage({ params }: { params: Promise<{ slug:
                 </p>
               ) : null}
             </div>
-            <TestNow serverId={server.id} />
+            <TestNow server={{ id: server.id, slug: server.slug }} />
           </div>
         </Section>
       </div>

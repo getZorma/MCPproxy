@@ -165,6 +165,16 @@ export const createServiceTokenAction = action(
   { role: 'admin' },
   async (input, ctx) => {
     const services = await getServices();
+    if (input.instanceIds && input.instanceIds.length > 0) {
+      // Only servers in the admin list: a user-owned server is unknown here, like any other id.
+      const listed = unwrap(await services.instances.listInstances(ctx.actor));
+      const visible = new Set(listed.map((i) => i.id as string));
+      if (!input.instanceIds.every((i) => visible.has(i))) {
+        throw new AppError(ErrorCode.ValidationFailed, 'Choose servers from the list.', {
+          details: { fieldErrors: { instanceIds: 'Choose servers from the list.' } },
+        });
+      }
+    }
     const settings = await services.tokens.expirySettings();
     let expiresAt: Date | null | undefined;
     if (input.neverExpires) {

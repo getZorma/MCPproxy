@@ -11,6 +11,8 @@ import { peekUpdateOverview } from '@/lib/server/updates';
 import { diagnoseProxy, type CheckStatus } from '@/lib/ui/proxy-diagnostics';
 import { settingsToForm } from '@/lib/ui/settings-fields';
 import { SettingsForm } from './settings-form';
+import { UserInstancesForm } from './user-instances-form';
+import { perUserRange, userInstancesToForm } from './user-instances-parse';
 import { UpdatesSection } from './updates-section';
 
 export const metadata: Metadata = { title: 'Settings' };
@@ -53,6 +55,13 @@ export default async function SettingsPage() {
       </Section>
 
       <UpdatesSection initial={updates} />
+
+      <Section
+        title="User-owned servers"
+        description="Whether people may add MCP servers of their own. Those servers belong to their owner alone: they never show up here or anywhere else in the administration."
+      >
+        <UserInstancesForm initial={userInstancesToForm(settings)} range={perUserRange()} />
+      </Section>
 
       <Section
         title="Deployment"

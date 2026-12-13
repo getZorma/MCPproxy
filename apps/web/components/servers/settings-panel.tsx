@@ -4,15 +4,6 @@ import { Alert, Button, FieldError, Input, Label, TextField } from '@heroui/reac
 import { Check, KeyRound } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
-import {
-  deleteServer,
-  renameServer,
-  rotateServerSecrets,
-  setServerEnabled,
-  setServerTls,
-  updateServerConfig,
-} from '@/app/(app)/servers/actions';
-import { useWithCsrf } from '@/components/csrf';
 import { ConfirmDialog } from '@/components/dialogs/confirm-dialog';
 import {
   ConnectionSecurityFieldset,
@@ -23,6 +14,7 @@ import { useReauthRetry } from '@/components/dialogs/use-reauth-retry';
 import { Section } from '@/components/ui/section';
 import type { ActionResult } from '@/lib/actions/action';
 import type { FieldSpec, FormPayload } from '@/lib/ui/schema-form';
+import { scopeView, type ServerScope } from '@/lib/ui/server-scope';
 import {
   formatFingerprint,
   shouldOfferObservedFingerprint,
@@ -31,6 +23,7 @@ import {
 } from '@/lib/ui/tls';
 import { stripFieldPrefixes, toTlsInput } from '@/lib/ui/tls-input';
 import { endpointChanged, endpointNoun, upstreamHost } from '@/lib/ui/upstream';
+import { useServerActions, type ServerActions } from './server-actions';
 
 export interface SettingsPanelProps {
   server: {
@@ -53,6 +46,15 @@ export interface SettingsPanelProps {
   secretFields: FieldSpec[];
   /** Config keys that decide where the credentials are sent. */
   endpointKeys: string[];
+  /** Admin servers (default) or the signed-in user's own. */
+  scope?: ServerScope;
+  /** Shown under the connection form, e.g. which target addresses are allowed. */
+  connectionHint?: string | null;
+}
+
+interface SectionProps {
+  server: SettingsPanelProps['server'];
+  actions: ServerActions;
 }
 
 /** Maps a failed action to the result shape forms expect, with plain field names. */
@@ -72,26 +74,30 @@ export function SettingsPanel({
   configFields,
   secretFields,
   endpointKeys,
+  scope = 'admin',
+  connectionHint = null,
 }: SettingsPanelProps) {
+  const actions = useServerActions(scope, server);
   return (
     <div className="space-y-5">
-      <RenameSection server={server} />
+      <RenameSection server={server} actions={actions} />
       <ConfigSection
         server={server}
+        actions={actions}
         configFields={configFields}
         secretFields={secretFields}
         endpointKeys={endpointKeys}
+        hint={connectionHint}
       />
-      <CredentialsSection server={server} secretFields={secretFields} />
-      <SecuritySection server={server} endpointKeys={endpointKeys} />
-      <AvailabilitySection server={server} />
-      <DeleteSection server={server} />
+      <CredentialsSection server={server} actions={actions} secretFields={secretFields} />
+      <SecuritySection server={server} actions={actions} endpointKeys={endpointKeys} />
+      <AvailabilitySection server={server} actions={actions} scope={scope} />
+      <DeleteSection server={server} actions={actions} scope={scope} />
     </div>
   );
 }
 
-function RenameSection({ server }: Pick<SettingsPanelProps, 'server'>) {
-  const withCsrf = useWithCsrf();
+function RenameSection({ server, actions }: SectionProps) {
   const [name, setName] = useState(server.displayName);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -106,7 +112,7 @@ function RenameSection({ server }: Pick<SettingsPanelProps, 'server'>) {
     setError(null);
     setSaved(false);
     try {
-      const result = await renameServer(withCsrf({ id: server.id, displayName: name }));
+      const result = await actions.rename(name);
       if (result.ok) setSaved(true);
       else setError(result.fieldErrors?.displayName ?? result.message);
     } catch {
@@ -150,11 +156,15 @@ function RenameSection({ server }: Pick<SettingsPanelProps, 'server'>) {
 
 function ConfigSection({
   server,
+  actions,
   configFields,
   secretFields,
   endpointKeys,
-}: Pick<SettingsPanelProps, 'server' | 'configFields' | 'secretFields' | 'endpointKeys'>) {
-  const withCsrf = useWithCsrf();
+  hint,
+}: SectionProps &
+  Pick<SettingsPanelProps, 'configFields' | 'secretFields' | 'endpointKeys'> & {
+    hint: string | null;
+  }) {
   const noun = endpointNoun(endpointKeys);
   const gate = useReauthRetry(`Changing the ${noun} needs a fresh confirmation.`);
 
@@ -185,13 +195,10 @@ function ConfigSection({
       }
     }
     const result = await gate.run(() =>
-      updateServerConfig(
-        withCsrf({
-          id: server.id,
-          config: payload.config,
-          ...(urlChanged ? { secrets: payload.secrets } : {}),
-        }),
-      ),
+      actions.updateConfig({
+        config: payload.config,
+        ...(urlChanged ? { secrets: payload.secrets } : {}),
+      }),
     );
     return toNull(result);
   }
@@ -209,6 +216,7 @@ function ConfigSection({
         submitLabel="Save connection"
         onSubmit={onSubmit}
       />
+      {hint ? <p className="mt-3 max-w-xl text-sm text-muted">{hint}</p> : null}
       {gate.dialog}
     </Section>
   );
@@ -216,16 +224,14 @@ function ConfigSection({
 
 function CredentialsSection({
   server,
+  actions,
   secretFields,
-}: Pick<SettingsPanelProps, 'server' | 'secretFields'>) {
-  const withCsrf = useWithCsrf();
+}: SectionProps & Pick<SettingsPanelProps, 'secretFields'>) {
   const gate = useReauthRetry('Rotating credentials needs a fresh confirmation.');
   const [open, setOpen] = useState(false);
 
   async function onSubmit(payload: FormPayload): Promise<ActionResult<null>> {
-    const result = await gate.run(() =>
-      rotateServerSecrets(withCsrf({ id: server.id, secrets: payload.secrets })),
-    );
+    const result = await gate.run(() => actions.rotateSecrets(payload.secrets));
     return toNull(result);
   }
 
@@ -276,9 +282,9 @@ function CredentialsSection({
 
 function SecuritySection({
   server,
+  actions,
   endpointKeys,
-}: Pick<SettingsPanelProps, 'server' | 'endpointKeys'>) {
-  const withCsrf = useWithCsrf();
+}: SectionProps & Pick<SettingsPanelProps, 'endpointKeys'>) {
   const gate = useReauthRetry(
     'Changing which certificates are trusted needs a fresh confirmation.',
   );
@@ -303,9 +309,7 @@ function SecuritySection({
     if (Object.keys(found).length > 0) return;
     setPending(true);
     try {
-      const result = await gate.run(() =>
-        setServerTls(withCsrf({ id: server.id, tls: toTlsInput(tls) })),
-      );
+      const result = await gate.run(() => actions.setTls(toTlsInput(tls)));
       if (result.ok) {
         setMessage({
           ok: true,
@@ -375,10 +379,10 @@ function SecuritySection({
   );
 }
 
-function AvailabilitySection({ server }: Pick<SettingsPanelProps, 'server'>) {
-  const withCsrf = useWithCsrf();
+function AvailabilitySection({ server, actions, scope }: SectionProps & { scope: ServerScope }) {
+  const { copy } = scopeView(scope);
   // Enabling brings every grant back at once and needs a fresh confirmation; disabling never does.
-  const gate = useReauthRetry('Enabling the server again needs a fresh confirmation.');
+  const gate = useReauthRetry(copy.enableReauth);
   const [enabled, setEnabled] = useState(server.enabled);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -387,9 +391,7 @@ function AvailabilitySection({ server }: Pick<SettingsPanelProps, 'server'>) {
     setPending(true);
     setError(null);
     try {
-      const result = await gate.run(() =>
-        setServerEnabled(withCsrf({ id: server.id, enabled: next })),
-      );
+      const result = await gate.run(() => actions.setEnabled(next));
       if (result.ok) setEnabled(next);
       else setError(result.message);
     } catch {
@@ -410,12 +412,7 @@ function AvailabilitySection({ server }: Pick<SettingsPanelProps, 'server'>) {
           <strong className={enabled ? 'font-semibold text-success' : 'font-semibold text-warning'}>
             {enabled ? 'enabled' : 'disabled'}
           </strong>
-          .{' '}
-          <span className="text-muted">
-            {enabled
-              ? 'Disabling it makes the endpoint answer 404 to everyone, including holders of valid grants.'
-              : 'The endpoint answers 404 to everyone. Grants and tokens are kept.'}
-          </span>
+          . <span className="text-muted">{enabled ? copy.enabledHint : copy.disabledHint}</span>
         </p>
         {error ? (
           <p role="alert" className="text-sm text-danger">
@@ -437,9 +434,9 @@ function AvailabilitySection({ server }: Pick<SettingsPanelProps, 'server'>) {
   );
 }
 
-function DeleteSection({ server }: Pick<SettingsPanelProps, 'server'>) {
+function DeleteSection({ server, actions, scope }: SectionProps & { scope: ServerScope }) {
   const router = useRouter();
-  const withCsrf = useWithCsrf();
+  const { copy, listPath } = scopeView(scope);
   const gate = useReauthRetry('Deleting a server needs a fresh confirmation.');
 
   return (
@@ -450,13 +447,13 @@ function DeleteSection({ server }: Pick<SettingsPanelProps, 'server'>) {
     >
       <div className="space-y-3 text-sm">
         <ul className="list-disc space-y-1 pl-5 text-muted">
-          <li>The stored credentials are wiped and the endpoint stops answering.</li>
+          <li>{copy.deleteBullets[0]}</li>
           <li>
             The slug <code className="font-mono">{server.slug}</code> stays reserved: it can never
             be used for another server, so no client can end up talking to something different under
             the same address.
           </li>
-          <li>The audit history is kept.</li>
+          <li>{copy.deleteBullets[1]}</li>
         </ul>
         <ConfirmDialog
           trigger={<Button variant="danger">Delete server…</Button>}
@@ -466,8 +463,8 @@ function DeleteSection({ server }: Pick<SettingsPanelProps, 'server'>) {
           variant="danger"
           confirmText={server.slug}
           onConfirm={async () => {
-            const result = await gate.run(() => deleteServer(withCsrf({ id: server.id })));
-            if (result.ok) router.push('/servers');
+            const result = await gate.run(() => actions.remove());
+            if (result.ok) router.push(listPath);
             return result;
           }}
         />

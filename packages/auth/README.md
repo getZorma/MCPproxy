@@ -33,6 +33,14 @@ already a transaction. Every time-dependent function accepts a `now` clock for t
   call, and grant expiry is evaluated at decision time, so a cached grant never outlives
   `expires_at`. Grants are loaded with `UNION ALL` over `ix_gm_user` → `ix_grants_group` and
   `ix_grants_user` (both covering; asserted with `EXPLAIN` in the tests).
+- **Instance ownership.** `resolvePolicy` / `resolveInstanceAccess` start with
+  `instanceOwnership`: an instance without owner is `managed` (access through grants), a
+  user-owned one is `owner` for exactly that user (allowed without a grant, after every cap) and
+  `foreign` for everybody else (`instance_unavailable`, the same as a missing instance; the admin
+  role changes nothing). Grant rows on a user-owned instance are never loaded into a decision.
+  `explainAccess` lists a user's own instances only with `includeOwned`, which is for that user's
+  own view. A token's instance allow-list accepts admin-managed instances and the token owner's
+  own; `listTokens(..., { hideOwnedInstances })` is for viewers other than the owner.
 - **Setup code.** Stored in `settings` under `bootstrap.setup_code` as
   `{ "sha256": "<hex>", "expiresAt": "<ISO-8601>", "failures": n }` (26 Crockford base32
   characters = 130 bits, valid 30 minutes). The row is deleted on success, on expiry and after the

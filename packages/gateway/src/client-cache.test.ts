@@ -11,6 +11,7 @@ async function fixture() {
   const instance: GatewayInstance = {
     id,
     slug: 'demo-one',
+    ownerUserId: null,
     connectorType: 'demo',
     enabled: true,
     deleted: false,

@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { action, unwrap } from '@/lib/actions/action';
 import { getServices } from '@/lib/server/container';
 import { expiryFromDate } from '@/lib/ui/token-time';
+import { reachableInstanceIds } from './load-token-servers';
 
 const dayOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Choose a date.');
 
@@ -21,7 +22,10 @@ export const createTokenAction = action(
     name: z.string().trim().min(1, 'Enter a name.').max(128, 'Use at most 128 characters.'),
     /** Last day (UTC); empty = the default lifetime from the settings. */
     expiresOn: dayOnly.nullish(),
-    /** Servers the token may be used on; empty or missing = every server the user can use. */
+    /**
+     * Servers the token may be used on (granted or own); empty or missing = every server the user
+     * can use.
+     */
     instanceIds: z.array(uuidSchema).max(100).nullish(),
     /** Highest risk the token may use; empty = no cap beyond the user's grants. */
     maxRisk: riskSchema.nullish(),
@@ -32,9 +36,8 @@ export const createTokenAction = action(
 
     let instanceIds: string[] | undefined;
     if (input.instanceIds && input.instanceIds.length > 0) {
-      const reachable = new Set(
-        (await services.explainAccess(ctx.actor.userId)).map((i) => i.instanceId as string),
-      );
+      // Servers a grant reaches, and the user's own servers (no grant involved).
+      const reachable = await reachableInstanceIds(services, ctx.actor);
       if (!input.instanceIds.every((id) => reachable.has(id))) {
         throw new AppError(ErrorCode.ValidationFailed, 'Choose servers you have access to.', {
           details: { fieldErrors: { instanceIds: 'Choose servers you have access to.' } },

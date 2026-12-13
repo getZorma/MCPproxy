@@ -1,7 +1,7 @@
 import type { Authenticator, PolicyEngine, SealedSecret, SecretBox } from '@zorma/auth';
 import type { AnyConnectorDefinition, Logger, UpstreamTls } from '@zorma/connector-sdk';
 import type { AuditSink } from '@zorma/core';
-import type { ApiTokenId, InstanceId, Risk } from '@zorma/shared';
+import type { ApiTokenId, InstanceId, Risk, UserId } from '@zorma/shared';
 import type { ClientCache } from './client-cache.ts';
 
 /**
@@ -12,6 +12,13 @@ import type { ClientCache } from './client-cache.ts';
 export interface GatewayInstance {
   id: InstanceId;
   slug: string;
+  /**
+   * `instances.owner_user_id`. `null`: admin-managed, reached through grants. Set: user-owned.
+   * For every caller but this user the gateway behaves exactly as if the slug did not exist
+   * (same 404, same audit row), whatever the caller's role, token or grants; the owner needs no
+   * grant, and every cap still applies.
+   */
+  ownerUserId: UserId | null;
   connectorType: string;
   enabled: boolean;
   deleted: boolean;
@@ -25,11 +32,19 @@ export interface GatewayInstance {
    * instances.
    */
   sealedSecrets: SealedSecret | null;
+  /**
+   * `tls.targets = 'public'` restricts the instance's connections to public addresses (set by
+   * the instance source for user-owned instances). The connector client is built with exactly
+   * this object and a client built under another policy is never reused.
+   */
   tls: UpstreamTls;
 }
 
 export interface InstanceSource {
-  /** Instance by slug, or `null` if no such slug exists. Disabled and deleted rows are returned. */
+  /**
+   * Instance by slug, or `null` if no such slug exists. Disabled and deleted rows are returned,
+   * and so are user-owned ones: the gateway applies the ownership rule.
+   */
   getBySlug(slug: string): Promise<GatewayInstance | null>;
 }
 

@@ -2,22 +2,24 @@
 
 import { Alert, Button } from '@heroui/react';
 import { useState } from 'react';
-import { useWithCsrf } from '@/components/csrf';
-import { probeServer } from '@/app/(app)/servers/actions';
 import type { ProbeView } from '@/lib/ui/probe';
+import type { ServerScope } from '@/lib/ui/server-scope';
 import { ProbeChecklist } from '@/components/probe-checklist';
 import { ProbeResult } from './probe-result';
+import { useServerActions, type ServerRef } from './server-actions';
 
 export interface TestNowProps {
-  serverId: string;
+  server: ServerRef;
+  /** Admin servers (default) or the signed-in user's own. */
+  scope?: ServerScope;
   /** Called with every finished test, e.g. to show capability details elsewhere. */
   onResult?: (view: ProbeView) => void;
   label?: string;
 }
 
 /** Runs the connection test of a stored server and shows the outcome below the button. */
-export function TestNow({ serverId, onResult, label = 'Test now' }: TestNowProps) {
-  const withCsrf = useWithCsrf();
+export function TestNow({ server, scope = 'admin', onResult, label = 'Test now' }: TestNowProps) {
+  const actions = useServerActions(scope, server);
   const [pending, setPending] = useState(false);
   const [view, setView] = useState<ProbeView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -26,7 +28,7 @@ export function TestNow({ serverId, onResult, label = 'Test now' }: TestNowProps
     setPending(true);
     setError(null);
     try {
-      const result = await probeServer(withCsrf({ id: serverId }));
+      const result = await actions.probe();
       if (result.ok) {
         setView(result.data);
         onResult?.(result.data);

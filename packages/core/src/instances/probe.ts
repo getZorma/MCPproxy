@@ -1,4 +1,9 @@
-import type { AnyConnectorDefinition, ProbeResult, UpstreamTls } from '@zorma/connector-sdk';
+import {
+  withUpstreamTargets,
+  type AnyConnectorDefinition,
+  type ProbeResult,
+  type UpstreamTls,
+} from '@zorma/connector-sdk';
 
 export const DEFAULT_PROBE_TIMEOUT_MS = 10_000;
 /** How long to wait for a timed-out connector to stop (so its client gets disposed). */
@@ -28,7 +33,8 @@ function redactResult(result: ProbeResult, secrets: Record<string, unknown>): Pr
 
 /**
  * Builds a client, tests the connection and always disposes the client. Never throws: every
- * failure, including a thrown error or a timeout, becomes a failed `ProbeResult`.
+ * failure, including a thrown error or a timeout, becomes a failed `ProbeResult`. `tls.targets`
+ * carries the target-address policy of the instance.
  */
 export async function runProbe(
   def: AnyConnectorDefinition,
@@ -53,7 +59,7 @@ export async function runProbe(
     }, timeoutMs);
   });
 
-  const work = (async (): Promise<ProbeResult> => {
+  const probe = async (): Promise<ProbeResult> => {
     let client: unknown;
     let created = false;
     try {
@@ -69,7 +75,10 @@ export async function runProbe(
         }
       }
     }
-  })();
+  };
+  // A restricted instance (`targets = 'public'`) runs the whole probe under that policy, so
+  // connections the connector opens without the TLS object (certificate inspection) obey it too.
+  const work = tls.targets === 'public' ? withUpstreamTargets('public', probe) : probe();
   // Avoid an unhandled rejection when the timeout wins the race.
   const settled = work.then(
     () => undefined,

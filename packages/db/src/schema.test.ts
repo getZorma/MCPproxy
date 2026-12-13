@@ -2,6 +2,7 @@ import { newId, type GroupId, type InstanceId, type UserId } from '@zorma/shared
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  auditToolCalls,
   connectorTypes,
   gatewayMeta,
   grants,
@@ -98,6 +99,46 @@ describe.skipIf(!hasTestDatabase())('database schema (MySQL)', () => {
       'ER_CHECK_CONSTRAINT_VIOLATED',
     );
     await t.db.insert(instances).values({ ...row, deletedAt: new Date() });
+  });
+
+  it('ties a user-owned instance to an existing user and removes it with that user', async () => {
+    const owner = newId<UserId>();
+    const owned = newId<InstanceId>();
+    // The owner must exist.
+    expect(
+      await mysqlErrorCode(
+        t.db.insert(instances).values({ ...instanceRow(owned, 'owned-one'), ownerUserId: owner }),
+      ),
+    ).toBe('ER_NO_REFERENCED_ROW_2');
+
+    await t.db.insert(users).values({ id: owner, username: 'owner' });
+    await t.db.insert(instances).values({ ...instanceRow(owned, 'owned-one'), ownerUserId: owner });
+    const [row] = await t.db.select().from(instances).where(eq(instances.id, owned));
+    expect(row?.ownerUserId).toBe(owner);
+    // Admin-managed instances have no owner.
+    const [managed] = await t.db.select().from(instances).where(eq(instances.id, instanceId));
+    expect(managed?.ownerUserId).toBeNull();
+
+    await t.db.delete(users).where(eq(users.id, owner));
+    expect(await t.db.select().from(instances).where(eq(instances.id, owned))).toEqual([]);
+    expect(await t.db.select().from(instances).where(eq(instances.id, instanceId))).toHaveLength(1);
+  });
+
+  it('keeps the owner snapshot of a tool call without any foreign key', async () => {
+    const ghost = newId<UserId>();
+    await t.db.insert(auditToolCalls).values({
+      requestId: 'req-owner',
+      username: 'gone',
+      instanceId: newId<InstanceId>(),
+      instanceOwnerId: ghost,
+      decision: 'allow',
+      outcome: 'ok',
+    });
+    const [call] = await t.db
+      .select()
+      .from(auditToolCalls)
+      .where(eq(auditToolCalls.requestId, 'req-owner'));
+    expect(call?.instanceOwnerId).toBe(ghost);
   });
 
   it('rejects duplicate grants per instance, subject and scope', async () => {

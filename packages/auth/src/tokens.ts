@@ -7,7 +7,7 @@ import {
   type Risk,
   type UserId,
 } from '@zorma/shared';
-import { and, asc, eq, gt, inArray, isNull, or } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNull, or, type SQL } from 'drizzle-orm';
 import { addMs, DAY, systemClock, type Clock } from './clock.ts';
 import { generateToken } from './token-format.ts';
 
@@ -70,8 +70,20 @@ export interface CreateTokenInput {
   expiresAt?: Date | null;
   /** Per-token risk cap; `null`/`undefined` = no cap beyond the grants. */
   maxRisk?: Risk | null;
-  /** Instance allow-list; `null`/`undefined` = every instance the user has grants for. */
+  /**
+   * Instance allow-list; `null`/`undefined` = every instance the user owns or has grants for.
+   * Each entry must be a live instance that is admin-managed or owned by the token's user; a
+   * user-owned instance of anybody else is `unknown_instance`, like an id that does not exist.
+   */
   instanceIds?: readonly InstanceId[] | null;
+}
+
+/**
+ * The instances a token of `userId` can ever be limited to: admin-managed ones and the user's
+ * own. Other people's user-owned instances are out of reach for every token but their owner's.
+ */
+function reachableBy(userId: UserId): SQL {
+  return or(isNull(instances.ownerUserId), eq(instances.ownerUserId, userId))!;
 }
 
 export interface TokenServiceOptions {
@@ -129,7 +141,15 @@ export interface TokenInfo {
   name: string | null;
   publicId: string;
   maxRisk: Risk | null;
+  /** `null` = no allow-list. */
   instanceIds: InstanceId[] | null;
+  /**
+   * Entries of the allow-list left out of `instanceIds` because the viewer may not know them: the
+   * token owner's own (user-owned) instances when somebody else lists the tokens. Absent or 0
+   * when nothing is hidden. A token whose list is entirely hidden has `instanceIds: []`, never
+   * `null`: it is still limited.
+   */
+  hiddenInstanceCount?: number;
   expiresAt: Date | null;
   revokedAt: Date | null;
   lastUsedAt: Date | null;
@@ -180,7 +200,9 @@ export async function createToken(
       const found = await tx
         .select({ id: instances.id })
         .from(instances)
-        .where(and(inArray(instances.id, instanceIds), isNull(instances.deletedAt)));
+        .where(
+          and(inArray(instances.id, instanceIds), isNull(instances.deletedAt), reachableBy(userId)),
+        );
       if (found.length !== instanceIds.length) return Result.err('unknown_instance' as const);
     }
     return Result.ok(
@@ -228,11 +250,15 @@ async function insertToken(
   return { id, publicId: token.publicId, plaintext: token.plaintext, expiresAt: values.expiresAt };
 }
 
-/** Lists a user's personal access tokens (never the hash). Revoked tokens only on request. */
+/**
+ * Lists a user's personal access tokens (never the hash). Revoked tokens only on request.
+ * `hideOwnedInstances` is for a viewer who is not the user (an administrator): allow-list entries
+ * that are the user's own instances are counted in `hiddenInstanceCount` instead of being named.
+ */
 export async function listTokens(
   db: Database,
   userId: UserId,
-  options: { includeRevoked?: boolean; now?: Clock } = {},
+  options: { includeRevoked?: boolean; now?: Clock; hideOwnedInstances?: boolean } = {},
 ): Promise<TokenInfo[]> {
   const now = (options.now ?? systemClock)();
   const rows = await db
@@ -260,25 +286,35 @@ export async function listTokens(
   if (rows.length === 0) return [];
 
   const links = await db
-    .select({ tokenId: apiTokenInstances.tokenId, instanceId: apiTokenInstances.instanceId })
+    .select({
+      tokenId: apiTokenInstances.tokenId,
+      instanceId: apiTokenInstances.instanceId,
+      ownerUserId: instances.ownerUserId,
+    })
     .from(apiTokenInstances)
+    .innerJoin(instances, eq(instances.id, apiTokenInstances.instanceId))
     .where(
       inArray(
         apiTokenInstances.tokenId,
         rows.map((r) => r.id),
       ),
     );
-  const byToken = new Map<string, InstanceId[]>();
+  const byToken = new Map<string, { visible: InstanceId[]; hidden: number }>();
   for (const link of links) {
-    const list = byToken.get(link.tokenId) ?? [];
-    list.push(link.instanceId);
-    byToken.set(link.tokenId, list);
+    const entry = byToken.get(link.tokenId) ?? { visible: [], hidden: 0 };
+    if (options.hideOwnedInstances && link.ownerUserId !== null) entry.hidden++;
+    else entry.visible.push(link.instanceId);
+    byToken.set(link.tokenId, entry);
   }
-  return rows.map((row) => ({
-    ...row,
-    instanceIds: byToken.get(row.id)?.sort() ?? null,
-    status: tokenStatus(row, now),
-  }));
+  return rows.map((row) => {
+    const entry = byToken.get(row.id);
+    return {
+      ...row,
+      instanceIds: entry ? entry.visible.sort() : null,
+      ...(entry && entry.hidden > 0 ? { hiddenInstanceCount: entry.hidden } : {}),
+      status: tokenStatus(row, now),
+    };
+  });
 }
 
 /**
@@ -366,12 +402,20 @@ export async function rotateToken(
     }
 
     const links = await tx
-      .select({ instanceId: apiTokenInstances.instanceId, deletedAt: instances.deletedAt })
+      .select({
+        instanceId: apiTokenInstances.instanceId,
+        deletedAt: instances.deletedAt,
+        ownerUserId: instances.ownerUserId,
+      })
       .from(apiTokenInstances)
       .innerJoin(instances, eq(instances.id, apiTokenInstances.instanceId))
       .where(eq(apiTokenInstances.tokenId, tokenId));
     const hadAllowList = links.length > 0;
-    const live = links.filter((l) => l.deletedAt === null).map((l) => l.instanceId);
+    const live = links
+      .filter(
+        (l) => l.deletedAt === null && (l.ownerUserId === null || l.ownerUserId === old.userId),
+      )
+      .map((l) => l.instanceId);
     // An allow-list whose instances were all deleted must not widen into "every instance".
     if (hadAllowList && live.length === 0) return Result.err('no_instances_left' as const);
 

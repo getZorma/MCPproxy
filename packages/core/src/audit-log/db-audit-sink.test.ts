@@ -17,6 +17,7 @@ function toolCallEvent(overrides: Partial<ToolCallEvent> = {}): ToolCallEvent {
     clientName: 'test-client',
     instanceId: newId<InstanceId>(),
     instanceSlug: 'pve-main',
+    instanceOwnerId: null,
     toolName: 'pve_guest_list',
     risk: 'read',
     decision: 'allow',

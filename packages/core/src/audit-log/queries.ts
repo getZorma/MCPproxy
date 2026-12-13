@@ -9,6 +9,7 @@ import {
 } from '@zorma/shared';
 import { and, count, desc, eq, gte, inArray, isNull, lt, not, or, type SQL } from 'drizzle-orm';
 import type { Actor } from '../actor.ts';
+import { USER_INSTANCE_TARGET_TYPE } from '../user-instances/types.ts';
 import { csvRow } from './csv.ts';
 import {
   clampLimit,
@@ -145,11 +146,38 @@ function isAdmin(actor: Actor): boolean {
 }
 
 function toToolCallRecord(row: typeof auditToolCalls.$inferSelect): ToolCallRecord {
+  // The owner snapshot decides who may read the row; it is not part of the record.
+  const { instanceOwnerId: _owner, ...rest } = row;
   return {
-    ...row,
+    ...rest,
     matchedGrantIds: row.matchedGrantIds ?? [],
     argsSha256: row.argsSha256 ? row.argsSha256.toString('hex') : null,
   };
+}
+
+/**
+ * What administrators may read of the tool-call log: calls on admin-managed instances and calls
+ * that reached no instance. Calls on a user-owned instance belong to its owner alone (see
+ * `audit_tool_calls.instance_owner_id`); not even their existence is shown here.
+ */
+function adminVisibleToolCall(): SQL {
+  return isNull(auditToolCalls.instanceOwnerId);
+}
+
+/**
+ * The administrators' view of an admin event. An event about a user-owned instance
+ * (`user_instance.*`) tells an administrator that it happened: who, when, which action and the
+ * instance id. Its slug and its diff (base URL, display name, TLS settings, tool names) stay with
+ * the owner, so they are blanked for everybody else.
+ */
+function toAdminEventRecord(
+  row: typeof auditAdminEvents.$inferSelect,
+  viewer: Actor,
+): AdminEventRecord {
+  if (row.targetType !== USER_INSTANCE_TARGET_TYPE) return row;
+  const own =
+    viewer.kind === 'user' && row.actorUserId !== null && row.actorUserId === viewer.userId;
+  return own ? row : { ...row, targetLabel: null, diff: null };
 }
 
 /**
@@ -257,7 +285,10 @@ export class AuditLogQueries {
     this.#db = db;
   }
 
-  /** All tool calls matching `filter`, newest first. Admin only. */
+  /**
+   * Tool calls matching `filter`, newest first. Admin only. Calls on user-owned instances are
+   * never part of it (their owners read them through `UserInstanceService.listToolCalls`).
+   */
   async listToolCalls(
     actor: Actor,
     filter: ToolCallFilter,
@@ -265,6 +296,55 @@ export class AuditLogQueries {
   ): Promise<Result<Page<ToolCallRecord>, AuditFailure>> {
     if (!isAdmin(actor)) return notAdmin();
     return this.#pageToolCalls(filter, page);
+  }
+
+  /**
+   * Tool calls on one user-owned instance, for its owner, newest first, with the full record
+   * (deny reasons included: the owner administers this instance). The owner is matched against
+   * the snapshot taken when the call was recorded, so nobody else can ever read these rows and
+   * they stay readable after the instance was deleted. `UserInstanceService.listToolCalls`
+   * resolves and checks the instance first.
+   */
+  async listOwnedInstanceToolCalls(
+    ownerUserId: UserId,
+    instanceId: InstanceId,
+    filter: OwnToolCallFilter = {},
+    page: PageRequest = {},
+  ): Promise<Result<Page<ToolCallRecord>, AuditFailure>> {
+    const { userId: _u, username: _n, ...safe } = filter as ToolCallFilter;
+    const t = auditToolCalls;
+    return this.#keyset<typeof t.$inferSelect, ToolCallRecord>(
+      t,
+      [...toolCallConditions({ ...safe, instanceId }), eq(t.instanceOwnerId, ownerUserId)],
+      page,
+      toToolCallRecord,
+      (limit, where) =>
+        this.#db.select().from(t).where(where).orderBy(desc(t.ts), desc(t.id)).limit(limit),
+    );
+  }
+
+  /**
+   * The `user_instance.*` events of one user-owned instance, for its owner, newest first, with
+   * slug and diff. Only events the owner performed themselves are returned.
+   */
+  async listOwnedInstanceEvents(
+    ownerUserId: UserId,
+    instanceId: InstanceId,
+    page: PageRequest = {},
+  ): Promise<Result<Page<AdminEventRecord>, AuditFailure>> {
+    const t = auditAdminEvents;
+    return this.#keyset<typeof t.$inferSelect, AdminEventRecord>(
+      t,
+      [
+        eq(t.targetType, USER_INSTANCE_TARGET_TYPE),
+        eq(t.targetId, instanceId),
+        eq(t.actorUserId, ownerUserId),
+      ],
+      page,
+      (row) => row,
+      (limit, where) =>
+        this.#db.select().from(t).where(where).orderBy(desc(t.ts), desc(t.id)).limit(limit),
+    );
   }
 
   /**
@@ -295,7 +375,7 @@ export class AuditLogQueries {
     page: PageRequest = {},
   ): Promise<Result<Page<AdminEventRecord>, AuditFailure>> {
     if (!isAdmin(actor)) return notAdmin();
-    return this.#pageAdminEvents(filter, page);
+    return this.#pageAdminEvents(actor, filter, page);
   }
 
   /** Latest calls of one instance, newest first. `limit` is capped at 200. Admin only. */
@@ -308,7 +388,7 @@ export class AuditLogQueries {
     const rows = await this.#db
       .select()
       .from(auditToolCalls)
-      .where(eq(auditToolCalls.instanceId, instanceId))
+      .where(and(eq(auditToolCalls.instanceId, instanceId), adminVisibleToolCall()))
       .orderBy(desc(auditToolCalls.ts), desc(auditToolCalls.id))
       .limit(clampLimit(limit, 20));
     return Result.ok(rows.map(toToolCallRecord));
@@ -324,7 +404,13 @@ export class AuditLogQueries {
     const [row] = await this.#db
       .select({ n: count() })
       .from(auditToolCalls)
-      .where(and(eq(auditToolCalls.instanceId, instanceId), gte(auditToolCalls.ts, since)));
+      .where(
+        and(
+          eq(auditToolCalls.instanceId, instanceId),
+          gte(auditToolCalls.ts, since),
+          adminVisibleToolCall(),
+        ),
+      );
     return Result.ok(Number(row?.n ?? 0));
   }
 
@@ -381,7 +467,7 @@ export class AuditLogQueries {
     return Result.ok(
       this.#csv(
         ADMIN_EVENT_CSV_COLUMNS,
-        (page) => this.#pageAdminEvents(filter, page),
+        (page) => this.#pageAdminEvents(actor, filter, page),
         (r: AdminEventRecord) => [
           r.id,
           r.ts,
@@ -425,6 +511,7 @@ export class AuditLogQueries {
     }
   }
 
+  /** The administrators' tool-call log; see {@link adminVisibleToolCall}. */
   async #pageToolCalls(
     filter: ToolCallFilter,
     page: PageRequest,
@@ -432,7 +519,7 @@ export class AuditLogQueries {
     const t = auditToolCalls;
     return this.#keyset<typeof t.$inferSelect, ToolCallRecord>(
       t,
-      toolCallConditions(filter),
+      [...toolCallConditions(filter), adminVisibleToolCall()],
       page,
       toToolCallRecord,
       (limit, where) =>
@@ -441,6 +528,7 @@ export class AuditLogQueries {
   }
 
   async #pageAdminEvents(
+    viewer: Actor,
     filter: AdminEventFilter,
     page: PageRequest,
   ): Promise<Result<Page<AdminEventRecord>, AuditFailure>> {
@@ -449,7 +537,7 @@ export class AuditLogQueries {
       t,
       adminEventConditions(filter),
       page,
-      (row) => row,
+      (row) => toAdminEventRecord(row, viewer),
       (limit, where) =>
         this.#db.select().from(t).where(where).orderBy(desc(t.ts), desc(t.id)).limit(limit),
     );

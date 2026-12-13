@@ -1,5 +1,12 @@
 import { connectorEndpointKeys, type AnyConnectorDefinition } from '@zorma/connector-sdk';
-import { bumpInstanceRevision, bumpPolicyEpoch, connectorTypes, instances } from '@zorma/db';
+import {
+  bumpInstanceRevision,
+  bumpPolicyEpoch,
+  connectorTypes,
+  instances,
+  users,
+  type Database,
+} from '@zorma/db';
 import {
   compareRisk,
   ErrorCode,
@@ -10,36 +17,33 @@ import {
   type Risk,
 } from '@zorma/shared';
 import { createHash } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { and, count, eq, isNull, sql } from 'drizzle-orm';
 import type { MySqlUpdateSetSource } from 'drizzle-orm/mysql-core';
 import type { Actor } from '../actor.ts';
+import { abort, fail, invalid, isDuplicateKey, notFound, reauthRequired } from './errors.ts';
 import {
-  abort,
-  fail,
-  forbidden,
-  invalid,
-  isAdmin,
-  isDuplicateKey,
-  notFound,
-  reauthRequired,
-} from './errors.ts';
-import {
+  accessFor,
   checkBaseUrl,
-  guardInstance,
+  checkTarget,
   inTransaction,
   loadDto,
-  loadRow,
+  loadInAccess,
+  locate,
   lockLive,
   parseWithSchema,
   recordInstanceEvent,
   rowTls,
   seal,
+  targetsFor,
   tlsColumns,
+  userInstanceSettings,
+  withinUserRate,
+  type AccessMode,
   type InstanceRow,
   type InstanceServiceDeps,
 } from './internal.ts';
 import { runProbe, DEFAULT_PROBE_TIMEOUT_MS } from './probe.ts';
-import { validateSlug } from './slug.ts';
+import { userSlug, validateSlug, validateSlugPrefix } from './slug.ts';
 import { normalizeTls } from './tls.ts';
 import type { InstanceDto, InstanceError, TlsInput } from './types.ts';
 
@@ -121,6 +125,12 @@ function changedKeys(
   return { before: b, after: a };
 }
 
+/** A generated slug collided with an existing one; the creation is retried with a new suffix. */
+class SlugCollision extends Error {}
+
+/** How often a user-owned creation retries with a fresh random suffix before giving up. */
+const USER_SLUG_ATTEMPTS = 5;
+
 /**
  * Whether any of the connector's endpoint keys differs. A missing key equals `undefined`; the
  * values are strings, numbers or booleans, so `===` is value equality.
@@ -150,19 +160,40 @@ function configLoosening(
   }
 }
 
-export function createMutations(deps: InstanceServiceDeps) {
+/**
+ * The mutations of one set of instances (see `AccessMode`): `admin` for the instance service of
+ * administrators, `owner` for a user's own instances. The logic is the same; what differs is who
+ * may call, which rows exist for the caller, how a new slug comes about, the personal limit and
+ * the target-address check of user-supplied base URLs.
+ */
+export function createMutations(deps: InstanceServiceDeps, mode: AccessMode = 'admin') {
   const { db, connectors } = deps;
   const timeoutMs = deps.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
 
+  /**
+   * `admin`: `input.slug` is the slug. `owner`: `input.slug` is an optional prefix and the slug is
+   * `<prefix>-<random suffix>`; the instance is owned by the actor, creating must be switched on
+   * (`user_instances.enabled`) and the actor must be below `user_instances.max_per_user`.
+   */
   async function createInstance(
     actor: Actor,
-    input: CreateInstanceInput,
+    input: Omit<CreateInstanceInput, 'slug'> & { slug?: string | undefined },
   ): Promise<Result<InstanceDto, InstanceError>> {
-    if (!isAdmin(actor)) return forbidden();
+    const granted = accessFor(mode, actor);
+    if (!granted.ok) return granted;
+    const access = granted.value;
+    const owner = access.ownerUserId;
+    const limits = owner === null ? null : await userInstanceSettings(deps);
+    if (limits && !limits.enabled) {
+      return fail(ErrorCode.Forbidden, 'Creating your own servers is switched off');
+    }
 
     const def = connectors.get(input.connectorType);
     if (!def) return invalid('connectorType', 'Unknown connector type');
-    const slug = validateSlug(input.slug);
+    const slug =
+      owner === null
+        ? validateSlug(input.slug ?? '')
+        : validateSlugPrefix(input.slug, input.connectorType);
     if (!slug.ok) return invalid('slug', slug.error);
     const displayName = checkDisplayName(input.displayName);
     if (!displayName.ok) return displayName;
@@ -179,11 +210,17 @@ export function createMutations(deps: InstanceServiceDeps) {
     if (tls.value.mode === 'insecure' && !input.reauthenticated) {
       return reauthRequired('disable certificate verification');
     }
+    // Last, after everything that costs nothing: the target check may resolve a name.
+    const target = await checkTarget(deps, access, config.value);
+    if (!target.ok) return target;
+
+    const rate = await withinUserRate(deps, access, 'create');
+    if (!rate.ok) return rate;
 
     const id = newId<InstanceId>();
     const sealed = await seal(deps, id, secrets.value);
 
-    return inTransaction(db, async (tx) => {
+    const insert = async (tx: Database, finalSlug: string): Promise<InstanceDto> => {
       const [type] = await tx
         .select({ id: connectorTypes.id })
         .from(connectorTypes)
@@ -191,10 +228,36 @@ export function createMutations(deps: InstanceServiceDeps) {
         .limit(1);
       if (!type) abort(fail(ErrorCode.Internal, 'Connector catalogue has not been synced'));
 
+      if (owner !== null && limits) {
+        // Lock the owner's row: creations of one user run one after the other, so two parallel
+        // requests cannot both pass the count below.
+        const [user] = await tx
+          .select({ status: users.status })
+          .from(users)
+          .where(eq(users.id, owner))
+          .for('update');
+        if (!user || user.status !== 'active') {
+          abort(fail(ErrorCode.Forbidden, 'This account cannot create servers'));
+        }
+        const [used] = await tx
+          .select({ n: count() })
+          .from(instances)
+          .where(and(eq(instances.ownerUserId, owner), isNull(instances.deletedAt)));
+        if (Number(used?.n ?? 0) >= limits.maxPerUser) {
+          abort(
+            fail(
+              ErrorCode.Conflict,
+              `You have reached the limit of ${limits.maxPerUser} servers; delete one you no longer need`,
+            ),
+          );
+        }
+      }
+
       try {
         await tx.insert(instances).values({
           id,
-          slug: slug.value,
+          slug: finalSlug,
+          ownerUserId: owner,
           connectorTypeId: def.type,
           displayName: displayName.value,
           config: config.value,
@@ -208,6 +271,7 @@ export function createMutations(deps: InstanceServiceDeps) {
         });
       } catch (error) {
         if (isDuplicateKey(error)) {
+          if (owner !== null) throw new SlugCollision();
           abort(
             fail(ErrorCode.Conflict, 'This slug is already taken', {
               fieldErrors: { slug: ['This slug is already taken (slugs are never reused)'] },
@@ -221,8 +285,8 @@ export function createMutations(deps: InstanceServiceDeps) {
         deps,
         tx,
         actor,
-        'instance.create',
-        { id, slug: slug.value },
+        'create',
+        { id, slug: finalSlug, ownerUserId: owner },
         {
           after: {
             connectorType: def.type,
@@ -240,7 +304,21 @@ export function createMutations(deps: InstanceServiceDeps) {
         },
       );
       return loadDto(tx, id);
-    });
+    };
+
+    const attempt = (finalSlug: string) => inTransaction(db, (tx) => insert(tx, finalSlug));
+    if (owner === null) return attempt(slug.value);
+    // A user never chooses the full slug: nobody can collide with, or probe for, somebody else's.
+    for (let n = 1; ; n++) {
+      try {
+        return await attempt(userSlug(slug.value));
+      } catch (error) {
+        if (!(error instanceof SlugCollision)) throw error;
+        if (n >= USER_SLUG_ATTEMPTS) {
+          return fail(ErrorCode.Internal, 'Could not create the server; try again');
+        }
+      }
+    }
   }
 
   async function updateInstance(
@@ -248,9 +326,9 @@ export function createMutations(deps: InstanceServiceDeps) {
     instanceId: string,
     input: UpdateInstanceInput,
   ): Promise<Result<InstanceDto, InstanceError>> {
-    const guarded = guardInstance(actor, instanceId);
+    const guarded = await locate(db, mode, actor, instanceId);
     if (!guarded.ok) return guarded;
-    const id = guarded.value;
+    const { id, access } = guarded.value;
 
     let displayName: string | undefined;
     if (input.displayName !== undefined) {
@@ -259,8 +337,23 @@ export function createMutations(deps: InstanceServiceDeps) {
       displayName = checked.value;
     }
 
+    // A new base URL of a user-owned instance is checked against the target-address policy
+    // before the transaction: resolving a name must not happen while the row is locked. Input
+    // that does not validate is reported by the transaction below.
+    if (input.config !== undefined && access.ownerUserId !== null) {
+      const current = await loadInAccess(db, id, access);
+      const currentDef = current && connectors.get(current.connectorTypeId);
+      const parsed = currentDef
+        ? parseWithSchema(currentDef.configSchema, input.config, 'config')
+        : undefined;
+      if (current && parsed?.ok && parsed.value.baseUrl !== current.config.baseUrl) {
+        const target = await checkTarget(deps, access, parsed.value);
+        if (!target.ok) return target;
+      }
+    }
+
     return inTransaction(db, async (tx) => {
-      const row = await lockLive(tx, id);
+      const row = await lockLive(tx, id, access);
       const def = connectors.get(row.connectorTypeId);
       if (!def) abort(fail(ErrorCode.Internal, 'The connector of this instance is not available'));
 
@@ -329,7 +422,7 @@ export function createMutations(deps: InstanceServiceDeps) {
       }
       await tx.update(instances).set(set).where(eq(instances.id, id));
       if (set.config || secretsReplaced) await bumpInstanceRevision(tx, id);
-      await recordInstanceEvent(deps, tx, actor, 'instance.update', row, { before, after });
+      await recordInstanceEvent(deps, tx, actor, 'update', row, { before, after });
       return loadDto(tx, id);
     });
   }
@@ -339,13 +432,13 @@ export function createMutations(deps: InstanceServiceDeps) {
     instanceId: string,
     input: RotateSecretsInput,
   ): Promise<Result<InstanceDto, InstanceError>> {
-    const guarded = guardInstance(actor, instanceId);
+    const guarded = await locate(db, mode, actor, instanceId);
     if (!guarded.ok) return guarded;
-    const id = guarded.value;
+    const { id, access } = guarded.value;
     if (!input.reauthenticated) return reauthRequired('rotate the secret');
 
     // Read and probe outside any transaction: the network call must not hold row locks.
-    const row = await loadRow(db, id);
+    const row = await loadInAccess(db, id, access);
     if (!row || row.deletedAt) return notFound();
     const def = connectors.get(row.connectorTypeId);
     if (!def) return fail(ErrorCode.Internal, 'The connector of this instance is not available');
@@ -354,7 +447,10 @@ export function createMutations(deps: InstanceServiceDeps) {
     const config = parseWithSchema(def.configSchema, row.config, 'config');
     if (!config.ok) return fail(ErrorCode.Internal, 'The stored configuration is invalid');
 
-    const probe = await runProbe(def, config.value, secrets.value, rowTls(row), timeoutMs);
+    const rate = await withinUserRate(deps, access, 'connection_test');
+    if (!rate.ok) return rate;
+    const tls = rowTls(row, await targetsFor(deps, row.ownerUserId));
+    const probe = await runProbe(def, config.value, secrets.value, tls, timeoutMs);
     if (!probe.ok) {
       return fail(
         probe.kind === 'timeout' ? ErrorCode.UpstreamTimeout : ErrorCode.UpstreamError,
@@ -365,7 +461,7 @@ export function createMutations(deps: InstanceServiceDeps) {
     const sealed = await seal(deps, id, secrets.value);
 
     return inTransaction(db, async (tx) => {
-      const current = await lockLive(tx, id);
+      const current = await lockLive(tx, id, access);
       if (current.revision !== row.revision) {
         abort(fail(ErrorCode.Conflict, 'The instance changed while the secret was tested; retry'));
       }
@@ -381,7 +477,7 @@ export function createMutations(deps: InstanceServiceDeps) {
         })
         .where(eq(instances.id, id));
       await bumpInstanceRevision(tx, id);
-      await recordInstanceEvent(deps, tx, actor, 'instance.rotate_secrets', current, {
+      await recordInstanceEvent(deps, tx, actor, 'rotate_secrets', current, {
         after: { secrets: 'rotated' },
       });
       return loadDto(tx, id);
@@ -393,16 +489,16 @@ export function createMutations(deps: InstanceServiceDeps) {
     instanceId: string,
     input: SetTlsInput,
   ): Promise<Result<InstanceDto, InstanceError>> {
-    const guarded = guardInstance(actor, instanceId);
+    const guarded = await locate(db, mode, actor, instanceId);
     if (!guarded.ok) return guarded;
-    const id = guarded.value;
+    const { id, access } = guarded.value;
     const tls = normalizeTls(input);
     if (!tls.ok) {
       return fail(ErrorCode.ValidationFailed, 'Invalid TLS settings', { fieldErrors: tls.error });
     }
 
     return inTransaction(db, async (tx) => {
-      const row = await lockLive(tx, id);
+      const row = await lockLive(tx, id, access);
       const next = {
         tlsMode: tls.value.mode,
         tlsCaPem: tls.value.caPem,
@@ -434,7 +530,7 @@ export function createMutations(deps: InstanceServiceDeps) {
         })
         .where(eq(instances.id, id));
       await bumpInstanceRevision(tx, id);
-      await recordInstanceEvent(deps, tx, actor, 'instance.set_tls', row, { before, after });
+      await recordInstanceEvent(deps, tx, actor, 'set_tls', row, { before, after });
       return loadDto(tx, id);
     });
   }
@@ -449,26 +545,19 @@ export function createMutations(deps: InstanceServiceDeps) {
     enabled: boolean,
     reauthenticated = false,
   ): Promise<Result<InstanceDto, InstanceError>> {
-    const guarded = guardInstance(actor, instanceId);
+    const guarded = await locate(db, mode, actor, instanceId);
     if (!guarded.ok) return guarded;
-    const id = guarded.value;
+    const { id, access } = guarded.value;
     return inTransaction(db, async (tx) => {
-      const row = await lockLive(tx, id);
+      const row = await lockLive(tx, id, access);
       if (row.enabled === enabled) return loadDto(tx, id);
       if (enabled && !reauthenticated) abort(reauthRequired('enable the server again'));
       await tx.update(instances).set({ enabled }).where(eq(instances.id, id));
       await bumpPolicyEpoch(tx);
-      await recordInstanceEvent(
-        deps,
-        tx,
-        actor,
-        enabled ? 'instance.enable' : 'instance.disable',
-        row,
-        {
-          before: { enabled: row.enabled },
-          after: { enabled },
-        },
-      );
+      await recordInstanceEvent(deps, tx, actor, enabled ? 'enable' : 'disable', row, {
+        before: { enabled: row.enabled },
+        after: { enabled },
+      });
       return loadDto(tx, id);
     });
   }
@@ -483,19 +572,19 @@ export function createMutations(deps: InstanceServiceDeps) {
     maxRisk: Risk,
     reauthenticated = false,
   ): Promise<Result<InstanceDto, InstanceError>> {
-    const guarded = guardInstance(actor, instanceId);
+    const guarded = await locate(db, mode, actor, instanceId);
     if (!guarded.ok) return guarded;
-    const id = guarded.value;
+    const { id, access } = guarded.value;
     if (!riskSchema.safeParse(maxRisk).success) return invalid('maxRisk', 'Unknown risk level');
     return inTransaction(db, async (tx) => {
-      const row = await lockLive(tx, id);
+      const row = await lockLive(tx, id, access);
       if (row.maxRisk === maxRisk) return loadDto(tx, id);
       if (compareRisk(maxRisk, row.maxRisk) > 0 && !reauthenticated) {
         abort(reauthRequired('raise the risk cap'));
       }
       await tx.update(instances).set({ maxRisk }).where(eq(instances.id, id));
       await bumpPolicyEpoch(tx);
-      await recordInstanceEvent(deps, tx, actor, 'instance.set_max_risk', row, {
+      await recordInstanceEvent(deps, tx, actor, 'set_max_risk', row, {
         before: { maxRisk: row.maxRisk },
         after: { maxRisk },
       });
@@ -508,11 +597,11 @@ export function createMutations(deps: InstanceServiceDeps) {
     actor: Actor,
     instanceId: string,
   ): Promise<Result<InstanceDto, InstanceError>> {
-    const guarded = guardInstance(actor, instanceId);
+    const guarded = await locate(db, mode, actor, instanceId);
     if (!guarded.ok) return guarded;
-    const id = guarded.value;
+    const { id, access } = guarded.value;
     return inTransaction(db, async (tx) => {
-      const row = await lockLive(tx, id);
+      const row = await lockLive(tx, id, access);
       await tx
         .update(instances)
         .set({
@@ -525,7 +614,7 @@ export function createMutations(deps: InstanceServiceDeps) {
         .where(eq(instances.id, id));
       await bumpInstanceRevision(tx, id);
       await bumpPolicyEpoch(tx);
-      await recordInstanceEvent(deps, tx, actor, 'instance.delete', row, {
+      await recordInstanceEvent(deps, tx, actor, 'delete', row, {
         before: { enabled: row.enabled, secretSet: true },
         after: { deleted: true, enabled: false, secretSet: false },
       });
