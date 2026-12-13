@@ -55,6 +55,15 @@ describe('endpoint keys', () => {
   });
 });
 
+describe('config loosening hook', () => {
+  it('is optional and passed through as declared', () => {
+    expect(connector().configLoosening).toBeUndefined();
+    const hook = () => 'loosen it';
+    const def = defineConnector({ ...connector(), configLoosening: hook });
+    expect(def.configLoosening).toBe(hook);
+  });
+});
+
 describe('tool results', () => {
   it('serialises objects as text and structured content', () => {
     expect(ok({ a: 1 })).toEqual({

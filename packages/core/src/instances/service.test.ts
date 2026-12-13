@@ -649,6 +649,69 @@ describe.skipIf(!hasTestDatabase())('instance service (MySQL)', () => {
       });
     });
 
+    describe('a connector that reports a loosening', () => {
+      async function createLimited() {
+        const result = await svc.createInstance(admin, {
+          connectorType: 'fake-endpoint',
+          slug: nextSlug(),
+          displayName: 'Mailbox',
+          config: { host: 'mail-a.example.test', port: 993, limit: 'a.example' },
+          secrets: { password: PASSWORD },
+          reauthenticated: false,
+        });
+        if (!result.ok) throw new Error(`create failed: ${JSON.stringify(result.error)}`);
+        audit.adminEvents.length = 0;
+        return result.value;
+      }
+      const loosened = { host: 'mail-a.example.test', port: 993 };
+
+      it('requires re-authentication, but not the secrets, to loosen', async () => {
+        const dto = await createLimited();
+        const refused = await failure(
+          svc.updateInstance(admin, dto.id, { config: loosened, reauthenticated: false }),
+        );
+        expect(refused.code).toBe(ErrorCode.ReauthRequired);
+        expect(refused.message).toContain('remove the limit');
+        expect((await rowOf(dto.id)).config).toMatchObject({ limit: 'a.example' });
+        expect(audit.adminEvents).toHaveLength(0);
+
+        const ok = await svc.updateInstance(admin, dto.id, {
+          config: loosened,
+          reauthenticated: true,
+        });
+        expect(ok.ok && ok.value).toMatchObject({ revision: 2, config: loosened });
+        expect(audit.adminEvents).toHaveLength(1);
+      });
+
+      it('lets a change that does not loosen through without re-authentication', async () => {
+        const dto = await createLimited();
+        const ok = await svc.updateInstance(admin, dto.id, {
+          config: { host: 'mail-a.example.test', port: 993, limit: 'b.example', label: 'x' },
+          reauthenticated: false,
+        });
+        expect(ok.ok && ok.value).toMatchObject({ revision: 2 });
+      });
+
+      it('asks for re-authentication when a connector fails to judge the change', async () => {
+        const dto = await createLimited();
+        const original = hostFake.configLoosening;
+        hostFake.configLoosening = () => {
+          throw new Error('boom');
+        };
+        try {
+          const refused = await failure(
+            svc.updateInstance(admin, dto.id, {
+              config: { host: 'mail-a.example.test', port: 993, limit: 'b.example' },
+              reauthenticated: false,
+            }),
+          );
+          expect(refused.code).toBe(ErrorCode.ReauthRequired);
+        } finally {
+          hostFake.configLoosening = original;
+        }
+      });
+    });
+
     it('refuses secrets that do not accompany an endpoint change', async () => {
       const dto = await createHost();
       const sameEndpoint = await failure(

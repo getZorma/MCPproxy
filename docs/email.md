@@ -57,7 +57,7 @@ A typical configuration for a mail server you run yourself or one that uses an a
 | Password           | the mailbox or app password |
 | Allowed recipients | `example.com`               |
 
-As one example of a large provider, Gmail publishes `imap.gmail.com` (port 993, TLS) and `smtp.gmail.com` (port 465 with TLS, or 587 with STARTTLS), and uses app passwords for accounts with two-step verification. Gmail stores a copy of every message sent through its SMTP server itself, so switch **Save sent messages** off for it. Check your provider's current documentation before you rely on any of this: provider settings change, and this connector has not been tested against any real provider.
+As one example of a large provider, Gmail publishes `imap.gmail.com` (port 993, TLS) and `smtp.gmail.com` (port 465 with TLS, or 587 with STARTTLS), and uses app passwords for accounts with two-step verification. Gmail stores a copy of every message sent through its SMTP server itself, so switch **Save sent messages** off for it. **These provider details are unverified.** They come from general knowledge, were not checked against the provider, and this connector has not been tested against any real provider (only against test servers). Check your provider's current documentation before you rely on any of this: provider settings change.
 
 ## Settings
 
@@ -92,7 +92,7 @@ The dashboard shows these fields when you create a server (see [Create a server]
 - It does not apply to drafts (`email_draft_save`): a draft is never sent by this connector.
 - An entry that is neither a domain nor an address is refused with the message `Invalid allowed recipient "…"` whenever the server is used or tested. Correct the entry.
 - Empty means unrestricted. The connection test then warns (`recipients_unrestricted`).
-- Changing the list is a normal settings change: it does not need the credentials again or a fresh confirmation (only the server address does, see [Server pages](admin-guide.md#server-pages)). It is recorded in **Admin events** as `instance.update`, with the before and after values.
+- **Loosening the list needs a fresh confirmation; tightening it does not.** Removing the list, or saving a list that allows a domain or address the stored list did not allow, asks for your password and TOTP code again, like changing the server address does. An address counts as already allowed when the old list has its domain. Dropping or narrowing entries, reordering them and rewriting the same entries need nothing. It does not ask for the mailbox password again, because the credentials do not move. A stored list that is invalid counts as "nothing allowed", so replacing it by a valid list is loosening, too. Every change is recorded in **Admin events** as `instance.update`, with the before and after values.
 
 **Save sent messages.** After a successful send the connector stores a copy, with its Bcc header, in the Sent folder, so the mailbox shows what was sent. Switch it off for providers that file sent mail themselves (Gmail does), or you get duplicates. If it is on and the mailbox has no Sent folder, the message is still sent, no copy is stored, and the result says why.
 

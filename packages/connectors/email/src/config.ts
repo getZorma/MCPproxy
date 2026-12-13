@@ -150,3 +150,43 @@ export function parseAllowedRecipients(input: string | undefined): AllowedRecipi
     return { kind: 'domain', value: entry.replace(/\.$/, '') };
   });
 }
+
+/** What a change of the allow-list asks for, in the words of the re-authentication prompt. */
+export const ALLOW_LIST_LOOSENING = 'loosen the allowed recipients';
+
+function allowListOf(value: unknown): AllowedRecipient[] | undefined | 'invalid' {
+  if (value !== undefined && typeof value !== 'string') return 'invalid';
+  try {
+    return parseAllowedRecipients(value);
+  } catch {
+    return 'invalid';
+  }
+}
+
+/**
+ * Whether saving `after` over `before` widens who the server may send to: the allow-list is
+ * removed, or it gains a domain or address the old list did not cover. Narrowing, reordering and
+ * rewriting the same entries are not loosening. An unparseable new list refuses every send, so it
+ * is not loosening either, but an unparseable stored list counts as "nothing allowed": any valid
+ * list replacing it is loosening, so "break it, then replace it" is no way around the gate.
+ */
+export function allowListLoosening(
+  before: Record<string, unknown>,
+  after: { allowedRecipients?: string | undefined },
+): string | undefined {
+  const next = allowListOf(after.allowedRecipients);
+  if (next === 'invalid') return undefined;
+  const previous = allowListOf(before.allowedRecipients);
+  if (previous === undefined) return undefined; // no restriction before: nothing to loosen
+  if (next === undefined) return ALLOW_LIST_LOOSENING;
+  if (previous === 'invalid') return ALLOW_LIST_LOOSENING;
+
+  const domains = new Set(previous.filter((e) => e.kind === 'domain').map((e) => e.value));
+  const addresses = new Set(previous.filter((e) => e.kind === 'address').map((e) => e.value));
+  const covered = (entry: AllowedRecipient): boolean =>
+    entry.kind === 'domain'
+      ? domains.has(entry.value)
+      : addresses.has(entry.value) ||
+        domains.has(entry.value.slice(entry.value.lastIndexOf('@') + 1));
+  return next.every(covered) ? undefined : ALLOW_LIST_LOOSENING;
+}

@@ -1,6 +1,11 @@
 import { defineConnector } from '@zorma/connector-sdk';
 import { EmailClient } from './client.ts';
-import { EMAIL_ENDPOINT_KEYS, emailConfigSchema, emailSecretSchema } from './config.ts';
+import {
+  EMAIL_ENDPOINT_KEYS,
+  allowListLoosening,
+  emailConfigSchema,
+  emailSecretSchema,
+} from './config.ts';
 import { HEALTH_CHECK_INTERVAL_MS } from './limits.ts';
 import { probe } from './probe.ts';
 import { folderDelete, messageDelete } from './tools/destructive.ts';
@@ -43,6 +48,7 @@ export const emailConnector = defineConnector({
   configSchema: emailConfigSchema,
   secretSchema: emailSecretSchema,
   endpointKeys: EMAIL_ENDPOINT_KEYS,
+  configLoosening: allowListLoosening,
   healthCheckIntervalMs: HEALTH_CHECK_INTERVAL_MS,
   async createClient(cfg, secrets, tls): Promise<EmailClient> {
     return new EmailClient({ config: cfg, password: secrets.password, tls });

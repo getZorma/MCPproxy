@@ -146,7 +146,11 @@ export function createFakeEndpointConnector(type = 'fake-endpoint') {
       host: z.string().min(1).meta({ title: 'Host' }),
       port: z.number().int().min(1).max(65535).default(993).meta({ title: 'Port' }),
       label: z.string().optional().meta({ title: 'Label' }),
+      limit: z.string().optional().meta({ title: 'Limit' }),
     }),
+    // Removing a limit that was set widens what the connector may do.
+    configLoosening: (before, after) =>
+      before.limit !== undefined && after.limit === undefined ? 'remove the limit' : undefined,
     secretSchema: z.object({
       password: z.string().min(8).meta({ title: 'Password' }),
     }),

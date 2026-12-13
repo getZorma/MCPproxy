@@ -1,4 +1,4 @@
-import { connectorEndpointKeys } from '@zorma/connector-sdk';
+import { connectorEndpointKeys, type AnyConnectorDefinition } from '@zorma/connector-sdk';
 import { bumpInstanceRevision, bumpPolicyEpoch, connectorTypes, instances } from '@zorma/db';
 import {
   compareRisk,
@@ -131,6 +131,23 @@ function endpointChanged(
   keys: readonly string[],
 ): boolean {
   return keys.some((key) => before[key] !== after[key]);
+}
+
+/**
+ * What the connector says a config change loosens, if anything. A connector that throws is
+ * treated as having loosened something: the safe answer is to ask for re-authentication.
+ */
+function configLoosening(
+  def: AnyConnectorDefinition,
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+): string | undefined {
+  if (!def.configLoosening) return undefined;
+  try {
+    return def.configLoosening(before, after);
+  } catch {
+    return 'change this configuration';
+  }
 }
 
 export function createMutations(deps: InstanceServiceDeps) {
@@ -271,6 +288,9 @@ export function createMutations(deps: InstanceServiceDeps) {
         const diff = changedKeys(row.config, config.value);
         const configChanged = Object.keys(diff.after).length > 0;
         addressChanged = endpointChanged(row.config, config.value, endpointKeys);
+
+        const loosening = configLoosening(def, row.config, config.value);
+        if (loosening && !input.reauthenticated) abort(reauthRequired(loosening));
 
         if (addressChanged) {
           if (!input.reauthenticated) abort(reauthRequired(`change the ${address}`));
