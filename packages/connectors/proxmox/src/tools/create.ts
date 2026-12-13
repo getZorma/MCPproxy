@@ -10,6 +10,15 @@ import {
   vmidSchema,
 } from '../ids.ts';
 import { finishTask, freeVmid, guestTypeSchema, pveTool } from '../kit.ts';
+import {
+  CPU_TYPE_RE,
+  QEMU_OSTYPES,
+  lxcFeatureNotes,
+  lxcFeaturesSchema,
+  mergeLxcFeatures,
+  startupSchema,
+} from '../options.ts';
+import type { LxcFeatureMerge } from '../options.ts';
 import { compact } from '../shape.ts';
 import { waitArg } from '../tasks.ts';
 
@@ -27,7 +36,6 @@ const FILE = '[A-Za-z0-9][A-Za-z0-9._+-]{0,200}';
 const ISO_RE = new RegExp(`^${STORAGE}:iso/${FILE}\\.(iso|img)$`, 'i');
 const TEMPLATE_RE = new RegExp(`^${STORAGE}:vztmpl/${FILE}\\.tar(\\.(gz|xz|zst|bz2))?$`);
 const BRIDGE_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,19}$/;
-const CPU_TYPE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
 const IPV4 = `${OCTET}(?:\\.${OCTET}){3}`;
 const IPV4_RE = new RegExp(`^${IPV4}$`);
@@ -35,10 +43,16 @@ const IPV4_CIDR_RE = new RegExp(`^${IPV4}/(?:3[0-2]|[12]?\\d)$`);
 const SSH_KEY_RE =
   /^(ssh-(rsa|ed25519|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com) [A-Za-z0-9+/]+={0,3}( [\x20-\x7e]{0,200})?$/;
 
-const QEMU_OSTYPES = ['l26', 'l24', 'win11', 'win10', 'win8', 'win7', 'solaris', 'other'] as const;
-
 const QEMU_ONLY = ['iso', 'ostype', 'bios', 'cpu_type', 'guest_agent'] as const;
-const LXC_ONLY = ['template', 'ssh_public_keys', 'swap_mb', 'ip', 'gateway', 'nesting'] as const;
+const LXC_ONLY = [
+  'template',
+  'ssh_public_keys',
+  'swap_mb',
+  'ip',
+  'gateway',
+  'nesting',
+  'features',
+] as const;
 
 const input = z.object({
   type: guestTypeSchema.describe('qemu = virtual machine (KVM), lxc = container.'),
@@ -72,7 +86,14 @@ const input = z.object({
   description: z.string().max(8192).optional().describe('Notes shown in the Proxmox UI.'),
   tags: z.array(tagSchema).max(32).optional().describe('Tags of the new guest.'),
   pool: poolSchema.optional().describe('Add the guest to this resource pool.'),
-  onboot: z.boolean().optional().describe('Start at node boot.'),
+  onboot: z.boolean().optional().describe('Start at node boot (default false).'),
+  startup: startupSchema.optional(),
+  protection: z
+    .boolean()
+    .optional()
+    .describe(
+      "Protect the guest (default false): blocks removing the guest and its disks; this gateway's destructive tools refuse protected guests. Protection can only be removed in Proxmox VE itself (pve_guest_config_update can only turn it on).",
+    ),
   start: z.boolean().optional().describe('Start the guest after creating it (default false).'),
 
   iso: z
@@ -134,7 +155,14 @@ const input = z.object({
   nesting: z
     .boolean()
     .optional()
-    .describe('Container only: allow nesting (needed by systemd in many current templates).'),
+    .describe(
+      'Container only: shorthand for features.nesting (allow nesting, needed by systemd in many current templates).',
+    ),
+  features: lxcFeaturesSchema
+    .optional()
+    .describe(
+      'Container only: feature flags of the new container, e.g. {"nesting":true}. true enables nesting; false or leaving it out keeps it off. Nesting widens what the container may do on the host kernel.',
+    ),
 
   dry_run: z
     .boolean()
@@ -170,6 +198,9 @@ function common(args: Args, vmid: number): Params {
     description: args.description,
     tags: args.tags?.length ? args.tags.join(';') : undefined,
     onboot: args.onboot,
+    startup: args.startup,
+    // Only ever turned on: an explicit protection=0 would be noise in the request.
+    protection: args.protection ? true : undefined,
     start: args.start,
     pool: args.pool,
   };
@@ -194,6 +225,22 @@ function qemuParams(args: Args, vmid: number): Params {
   };
 }
 
+/** `nesting` is sugar for `features.nesting`; both may be given only when they agree. */
+function lxcFeatures(args: Args): LxcFeatureMerge {
+  const features = { ...args.features };
+  if (args.nesting !== undefined) {
+    if (features.nesting !== undefined && features.nesting !== args.nesting) {
+      throw new PveError(
+        'invalid_argument',
+        'nesting contradicts features.nesting; give only features.nesting.',
+        { details: { fields: { nesting: 'contradicts features.nesting' } } },
+      );
+    }
+    features.nesting = args.nesting;
+  }
+  return mergeLxcFeatures(undefined, features);
+}
+
 function lxcParams(args: Args, vmid: number): Params {
   if (!args.template) {
     throw new PveError('invalid_argument', 'template is required for containers (type lxc).', {
@@ -216,7 +263,7 @@ function lxcParams(args: Args, vmid: number): Params {
     net0: `name=eth0,${netOptions(args)},ip=${ip}${args.gateway ? `,gw=${args.gateway}` : ''}`,
     // Always unprivileged: root inside the container is not root on the node.
     unprivileged: true,
-    features: args.nesting ? 'nesting=1' : undefined,
+    features: lxcFeatures(args).value,
     'ssh-public-keys': args.ssh_public_keys?.join('\n'),
   };
 }
@@ -242,13 +289,20 @@ function plan(args: Args, type: GuestType, vmid: number, params: Params) {
     ip: type === 'lxc' ? (args.ip ?? 'dhcp') : undefined,
     gateway: args.gateway,
     unprivileged: type === 'lxc' ? true : undefined,
-    nesting: args.nesting,
+    features: params.features,
     ssh_public_keys: args.ssh_public_keys?.length,
     pool: args.pool,
     tags: args.tags,
     onboot: args.onboot,
+    startup: args.startup,
+    protection: args.protection || undefined,
     start: args.start ?? false,
   });
+}
+
+/** Notes on what the enabled LXC feature flags allow; [] when none widens anything. */
+function securityNotes(args: Args): string[] {
+  return args.type === 'lxc' ? lxcFeatureNotes(lxcFeatures(args).widened) : [];
 }
 
 function hints(args: Args, type: GuestType): string[] {
@@ -273,7 +327,7 @@ export const guestCreate = pveTool({
   name: 'pve_guest_create',
   title: 'Create guest',
   description:
-    'Creates a new VM (type qemu, KVM) or container (type lxc) on a node and waits for the task. VM: one VirtIO SCSI disk of disk_gb on `storage`, one VirtIO network device on `bridge`, optionally an installation `iso` in the CD drive. Container: always unprivileged, root disk of disk_gb on `storage`, created from an OS `template` (required), network eth0 with dhcp or a static `ip`, root access through `ssh_public_keys`. Without vmid the next free id is taken. Use dry_run:true to see the resolved id and settings without creating anything. Find node, storage, bridge, iso and template with pve_node_list, pve_storage_list, pve_network_list and pve_storage_content. The guest is not started unless start:true. Returns the task outcome plus the settings used. To copy an existing guest or template use pve_guest_clone instead.',
+    'Creates a new VM (type qemu, KVM) or container (type lxc) on a node and waits for the task. VM: one VirtIO SCSI disk of disk_gb on `storage`, one VirtIO network device on `bridge`, optionally an installation `iso` in the CD drive. Container: always unprivileged, root disk of disk_gb on `storage`, created from an OS `template` (required), network eth0 with dhcp or a static `ip`, root access through `ssh_public_keys`, optional `features` ({nesting}; `nesting` is a shorthand for features.nesting). Nesting widens what the container may do on the host kernel. Both types: `onboot` (start at node boot), `startup` (boot order and delays, e.g. order=1,up=30) and `protection` (blocks removal; can only be lifted in Proxmox VE itself). Without vmid the next free id is taken. Use dry_run:true to see the resolved id and settings without creating anything. Find node, storage, bridge, iso and template with pve_node_list, pve_storage_list, pve_network_list and pve_storage_content. The guest is not started unless start:true. Returns the task outcome plus the settings used. To copy an existing guest or template use pve_guest_clone instead.',
   risk: 'write',
   input,
   async run(args, ctx) {
@@ -284,11 +338,16 @@ export const guestCreate = pveTool({
     const params = args.type === 'qemu' ? qemuParams(args, vmid) : lxcParams(args, vmid);
     const summary = plan(args, args.type, vmid, params);
     const notes = hints(args, args.type);
+    const security = securityNotes(args);
+    const extra = {
+      hints: notes.length ? notes : undefined,
+      security_notes: security.length ? security : undefined,
+    };
     if (args.dry_run) {
       return compact({
         dry_run: true,
         ...summary,
-        hints: notes.length ? notes : undefined,
+        ...extra,
         note: 'Nothing was changed. The id is only checked now and may be taken before the real call.',
       });
     }
@@ -299,11 +358,6 @@ export const guestCreate = pveTool({
       signal: ctx.signal,
       log: ctx.log,
     });
-    return finishTask(
-      ctx,
-      upid,
-      args.wait_seconds,
-      compact({ ...summary, hints: notes.length ? notes : undefined }),
-    );
+    return finishTask(ctx, upid, args.wait_seconds, compact({ ...summary, ...extra }));
   },
 });

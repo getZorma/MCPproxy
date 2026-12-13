@@ -266,14 +266,108 @@ describe('capability evaluation', () => {
         tool: 'pve_guest_config_update',
         status: 'partial',
         missing: [
-          'VM.Config.CPU on /vms (for cores, cpulimit)',
-          'VM.Config.Memory on /vms (for memory, balloon)',
+          'VM.Config.CPU on /vms (for cores, cpulimit, sockets, cpu, numa)',
+          'VM.Config.Memory on /vms (for memory, balloon, swap)',
+          'VM.Config.HWType on /vms (for machine, tablet, hotplug)',
+          'VM.Config.Network on /vms (for container name)',
+          'VM.Allocate on /vms (for features.nesting)',
         ],
       },
     ]);
     expect(
       capabilityMatrix({ '/vms': { 'VM.Audit': 1 } }, ['pve_guest_config_update'], 9)[0],
     ).toMatchObject({ status: 'denied' });
+  });
+
+  it('reports a config update with only one VM.Config.* privilege as partial, not denied', () => {
+    const [cap] = capabilityMatrix(
+      { '/vms': { 'VM.Audit': 1, 'VM.Config.HWType': 1 } },
+      ['pve_guest_config_update'],
+      9,
+    );
+    expect(cap).toEqual({
+      tool: 'pve_guest_config_update',
+      status: 'partial',
+      missing: [
+        'VM.Config.CPU on /vms (for cores, cpulimit, sockets, cpu, numa)',
+        'VM.Config.Memory on /vms (for memory, balloon, swap)',
+        'VM.Config.Options on /vms (for VM name, description, tags, onboot, startup, protection, agent, bios, ostype)',
+        'VM.Config.Network on /vms (for container name)',
+        'VM.Allocate on /vms (for features.nesting)',
+      ],
+    });
+  });
+
+  it('reports a config update without VM.Allocate as partial with only the features line missing', () => {
+    expect(
+      capabilityMatrix(
+        {
+          '/vms': {
+            'VM.Audit': 1,
+            'VM.Config.CPU': 1,
+            'VM.Config.Memory': 1,
+            'VM.Config.HWType': 1,
+            'VM.Config.Network': 1,
+            'VM.Config.Options': 1,
+          },
+        },
+        ['pve_guest_config_update'],
+        9,
+      ),
+    ).toEqual([
+      {
+        tool: 'pve_guest_config_update',
+        status: 'partial',
+        missing: ['VM.Allocate on /vms (for features.nesting)'],
+      },
+    ]);
+    // With VM.Allocate as well nothing is missing.
+    expect(
+      capabilityMatrix(
+        {
+          '/vms': {
+            'VM.Audit': 1,
+            'VM.Allocate': 1,
+            'VM.Config.CPU': 1,
+            'VM.Config.Memory': 1,
+            'VM.Config.HWType': 1,
+            'VM.Config.Network': 1,
+            'VM.Config.Options': 1,
+          },
+        },
+        ['pve_guest_config_update'],
+        9,
+      ),
+    ).toEqual([{ tool: 'pve_guest_config_update', status: 'allowed' }]);
+  });
+
+  it('allows config update and create for the operator role', () => {
+    for (const major of [8, 9]) {
+      expect(
+        capabilityMatrix(
+          OPERATOR_PERMISSIONS,
+          ['pve_guest_config_update', 'pve_guest_create'],
+          major,
+        ),
+      ).toEqual([
+        { tool: 'pve_guest_config_update', status: 'allowed' },
+        { tool: 'pve_guest_create', status: 'allowed' },
+      ]);
+    }
+  });
+
+  it('reports a guest creation without VM.Config.Options as denied', () => {
+    const { 'VM.Config.Options': _drop, ...rest } = OPERATOR_PERMISSIONS['/vms']!;
+    const [cap] = capabilityMatrix(
+      { ...OPERATOR_PERMISSIONS, '/vms': rest },
+      ['pve_guest_create'],
+      9,
+    );
+    expect(cap).toEqual({
+      tool: 'pve_guest_create',
+      status: 'denied',
+      missing: ['VM.Config.Options on /vms'],
+    });
   });
 
   it('produces no warnings for a least-privilege token', () => {

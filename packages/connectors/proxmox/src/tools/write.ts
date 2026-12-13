@@ -20,7 +20,22 @@ import {
   resolveGuest,
 } from '../kit.ts';
 import type { Ctx, GuestRef } from '../kit.ts';
-import { compact } from '../shape.ts';
+import {
+  CPU_TYPE_RE,
+  lxcFeatureNotes,
+  lxcFeaturesSchema,
+  MACHINE_RE,
+  mergeLxcFeatures,
+  mergeQemuAgent,
+  QEMU_HOTPLUG,
+  QEMU_OSTYPES,
+  qemuAgentEnabled,
+  sameHotplug,
+  serializeHotplug,
+  startupSchema,
+} from '../options.ts';
+import type { LxcFeaturesInput, QemuHotplug } from '../options.ts';
+import { bool, compact } from '../shape.ts';
 import { waitArg } from '../tasks.ts';
 import { normalizePreconditions, targetAllowed } from './guests.ts';
 
@@ -342,19 +357,71 @@ const CONFIG_KEYS = [
   'tags',
   'onboot',
   'cpulimit',
+  'startup',
+  'protection',
+  'swap',
+  'features',
+  'agent',
+  'sockets',
+  'cpu',
+  'machine',
+  'bios',
+  'ostype',
+  'numa',
+  'tablet',
+  'hotplug',
 ] as const;
-const DELETABLE = ['balloon', 'description', 'tags', 'onboot', 'cpulimit'] as const;
+// Not deletable: protection (see the schema), name, cores, memory, swap and ostype.
+const DELETABLE = [
+  'balloon',
+  'description',
+  'tags',
+  'onboot',
+  'cpulimit',
+  'startup',
+  'agent',
+  'sockets',
+  'cpu',
+  'machine',
+  'bios',
+  'numa',
+  'tablet',
+  'hotplug',
+] as const;
 type ConfigKey = (typeof CONFIG_KEYS)[number];
+
+const QEMU_ONLY: readonly string[] = [
+  'balloon',
+  'agent',
+  'sockets',
+  'cpu',
+  'machine',
+  'bios',
+  'ostype',
+  'numa',
+  'tablet',
+  'hotplug',
+];
+const LXC_ONLY: readonly string[] = ['swap', 'features'];
+const BOOLEAN_KEYS: readonly string[] = ['onboot', 'protection', 'numa', 'tablet'];
 
 /** Allow-listed key → PVE config key for the guest type. */
 function pveKey(key: ConfigKey, g: GuestRef): string {
   return key === 'name' && g.type === 'lxc' ? 'hostname' : key;
 }
 
-function pveValue(key: ConfigKey, value: unknown): string | number {
-  if (key === 'tags') return (value as string[]).join(';');
-  if (key === 'onboot') return value ? 1 : 0;
-  return value as string | number;
+/** One error naming every key (in `changes` or `delete`) the guest type does not have. */
+function refuseForeignKeys(g: GuestRef, keys: string[]): void {
+  const [foreign, label, message] =
+    g.type === 'lxc'
+      ? [QEMU_ONLY, 'QEMU only', 'only supported for QEMU VMs']
+      : [LXC_ONLY, 'LXC only', 'only supported for LXC containers'];
+  const given = [...new Set(keys.filter((k) => foreign.includes(k)))];
+  if (given.length) {
+    throw new PveError('invalid_argument', `${given.join(', ')}: ${message}.`, {
+      details: { fields: Object.fromEntries(given.map((k) => [k, label])) },
+    });
+  }
 }
 
 function same(a: unknown, b: unknown): boolean {
@@ -362,11 +429,39 @@ function same(a: unknown, b: unknown): boolean {
   return String(a) === String(b);
 }
 
+/**
+ * PVE value for an allow-listed key and whether the config already has it. Booleans go out as
+ * 1/0 and compare against PVE's 0/1/"1"; an absent key is never assumed to hold its default.
+ */
+function planChange(
+  key: Exclude<ConfigKey, 'features'>,
+  value: unknown,
+  current: unknown,
+): { to: string | number; unchanged: boolean } {
+  if (BOOLEAN_KEYS.includes(key)) {
+    const on = value === true;
+    return { to: on ? 1 : 0, unchanged: current !== undefined && bool(current) === on };
+  }
+  if (key === 'agent') {
+    const on = value === true;
+    return {
+      to: mergeQemuAgent(current, on),
+      unchanged: current !== undefined && qemuAgentEnabled(current) === on,
+    };
+  }
+  if (key === 'hotplug') {
+    const list = value as QemuHotplug[];
+    return { to: serializeHotplug(list), unchanged: sameHotplug(current, list) };
+  }
+  const to = key === 'tags' ? (value as string[]).join(';') : (value as string | number);
+  return { to, unchanged: same(current, to) };
+}
+
 export const guestConfigUpdate = pveTool({
   name: 'pve_guest_config_update',
   title: 'Update guest configuration',
   description:
-    'Changes a small allow-list of settings of a VM or container: cores, memory (MiB), balloon (MiB, VMs only), name (hostname for containers), description, tags, onboot, cpulimit; `delete` resets some of them. Returns a diff {key:{from,to}}. Pass the `digest` from pve_guest_config to make sure nobody changed the config in between; otherwise the current digest is used. dry_run:true only shows the diff. Changes Proxmox cannot hot-plug stay pending until the next reboot.',
+    'Changes an allow-list of settings of a VM or container. Both: cores, memory (MiB), name (hostname for containers), description, tags (replaces all), onboot, cpulimit, startup (order=N,up=N,down=N), protection (can only be turned on; turning it off is only possible in Proxmox VE). VMs only: balloon (MiB), agent, sockets, cpu (model; replaces any flags), machine, bios (seabios|ovmf), ostype, numa, tablet, hotplug (list, [] = off). Containers only: swap (MiB), features {nesting}, merged into the existing flags: other flags already set on the container (keyctl, fuse, mknod, mount, ...) are kept, false removes nesting. Enabling nesting widens what the container may do on the host (the result then has security_notes) and needs VM.Allocate. `delete` resets balloon, description, tags, onboot, cpulimit, startup, agent, sockets, cpu, machine, bios, numa, tablet or hotplug. Returns a diff {key:{from,to}}. Pass the `digest` from pve_guest_config to make sure nobody changed the config in between; otherwise the current digest is used. dry_run:true only shows the diff. Changes Proxmox cannot hot-plug stay pending until the next reboot.',
   risk: 'write',
   input: z.object({
     ...guestArgs,
@@ -386,13 +481,6 @@ export const guestConfigUpdate = pveTool({
           .max(64 * 1024 * 1024)
           .optional()
           .describe('Memory in MiB.'),
-        balloon: z
-          .number()
-          .int()
-          .min(0)
-          .max(64 * 1024 * 1024)
-          .optional()
-          .describe('VMs only: balloon target in MiB (0 disables ballooning).'),
         name: dnsName.optional().describe('VM name / container hostname.'),
         description: z.string().max(8192).optional().describe('Notes shown in the Proxmox UI.'),
         tags: z.array(tagSchema).max(32).optional().describe('Replaces all tags.'),
@@ -403,6 +491,88 @@ export const guestConfigUpdate = pveTool({
           .max(8192)
           .optional()
           .describe('CPU time limit in cores (0 = unlimited).'),
+        startup: startupSchema.optional(),
+        // Enable only: the destructive tools refuse protected guests (refuseProtected), and a
+        // write-risk tool must not be able to lift that guard.
+        protection: z
+          .literal(true)
+          .optional()
+          .describe(
+            'Turn protection on: Proxmox VE then refuses to remove the guest or its disks, and the destructive tools of this gateway refuse the guest. Only true is accepted; protection can only be turned off in Proxmox VE itself.',
+          ),
+
+        swap: z
+          .number()
+          .int()
+          .min(0)
+          .max(64 * 1024 * 1024)
+          .optional()
+          .describe('Containers only: swap in MiB.'),
+        features: lxcFeaturesSchema
+          .optional()
+          .describe(
+            'Containers only: feature flags, merged into the existing ones (only the given sub-keys change; true enables, false disables). Each enabled flag widens what the container may do on the host kernel. Proxmox VE only lets root@pam (not an API token) change flags other than nesting, so those end in permission_denied with a normal API token; changing nesting on an unprivileged container needs VM.Allocate.',
+          ),
+
+        balloon: z
+          .number()
+          .int()
+          .min(0)
+          .max(64 * 1024 * 1024)
+          .optional()
+          .describe('VMs only: balloon target in MiB (0 disables ballooning).'),
+        agent: z
+          .boolean()
+          .optional()
+          .describe(
+            'VMs only: enable the QEMU guest agent option (the agent must be installed in the guest). Other agent sub-options are kept.',
+          ),
+        sockets: z
+          .number()
+          .int()
+          .min(1)
+          .max(4)
+          .optional()
+          .describe('VMs only: CPU sockets (vCPUs = sockets × cores).'),
+        cpu: z
+          .string()
+          .regex(CPU_TYPE_RE, 'Expected a CPU model name, e.g. host')
+          .optional()
+          .describe(
+            'VMs only: emulated CPU model, e.g. host or x86-64-v2-AES. Replaces the whole cpu setting, including any CPU flags.',
+          ),
+        machine: z
+          .string()
+          .regex(MACHINE_RE, 'Expected a machine type, e.g. q35, pc or pc-q35-9.2+pve1')
+          .optional()
+          .describe(
+            'VMs only: machine type, e.g. q35, pc, pc-i440fx-9.0 or pc-q35-9.2+pve1. Replaces the whole machine setting, including options such as viommu. The guest OS sees changed hardware.',
+          ),
+        bios: z
+          .enum(['seabios', 'ovmf'])
+          .optional()
+          .describe(
+            'VMs only: firmware (ovmf = UEFI). The installed OS must support it; ovmf also wants an EFI disk, which this tool cannot add.',
+          ),
+        ostype: z
+          .enum(QEMU_OSTYPES)
+          .optional()
+          .describe('VMs only: guest OS family (l26 = Linux 2.6 or newer).'),
+        numa: z
+          .boolean()
+          .optional()
+          .describe('VMs only: NUMA emulation (needed for memory and CPU hotplug).'),
+        tablet: z
+          .boolean()
+          .optional()
+          .describe('VMs only: USB tablet device for absolute mouse positioning in the console.'),
+        hotplug: z
+          .array(z.enum(QEMU_HOTPLUG))
+          .max(QEMU_HOTPLUG.length)
+          .optional()
+          .describe(
+            'VMs only: device types that can be hot-plugged, e.g. ["network","disk","usb"]. Replaces the list; [] turns hotplug off. memory and cpu also need numa.',
+          ),
       })
       .strict()
       .default({})
@@ -421,14 +591,12 @@ export const guestConfigUpdate = pveTool({
   }),
   async run(args, ctx) {
     const g = await resolveGuest(ctx.client, args, ctx.signal);
-    if (
-      g.type === 'lxc' &&
-      (args.changes.balloon !== undefined || args.delete?.includes('balloon'))
-    ) {
-      throw new PveError('invalid_argument', 'balloon is only supported for QEMU VMs.', {
-        details: { fields: { balloon: 'QEMU only' } },
-      });
-    }
+    refuseForeignKeys(g, [
+      ...Object.keys(args.changes).filter(
+        (k) => args.changes[k as keyof typeof args.changes] !== undefined,
+      ),
+      ...(args.delete ?? []),
+    ]);
     const overlap = (args.delete ?? []).filter((k) => k in args.changes);
     if (overlap.length) {
       throw new PveError(
@@ -446,17 +614,33 @@ export const guestConfigUpdate = pveTool({
     }
     const diff: Record<string, { from: unknown; to: unknown }> = {};
     const params: Record<string, string | number | undefined> = {};
+    const remove: string[] = [];
+    let securityNotes: string[] = [];
     for (const key of CONFIG_KEYS) {
       const value = args.changes[key];
       if (value === undefined) continue;
       const k = pveKey(key, g);
-      const to = pveValue(key, value);
-      if (same(config[k], to)) continue;
+      if (key === 'features') {
+        // Merged, so setting nesting never drops other flags that are already set (keyctl=1 and the like).
+        const merged = mergeLxcFeatures(config.features, value as LxcFeaturesInput);
+        if (!merged.changed) continue;
+        diff[key] = { from: config.features ?? null, to: merged.value ?? null };
+        // PVE rejects an empty features string; no flag left means deleting the key.
+        if (merged.value === undefined) remove.push(k);
+        else params[k] = merged.value;
+        securityNotes = lxcFeatureNotes(merged.widened);
+        continue;
+      }
+      const { to, unchanged } = planChange(key, value, config[k]);
+      if (unchanged) continue;
       diff[key] = { from: config[k] ?? null, to };
       params[k] = to;
     }
     const deletions = (args.delete ?? []).filter((k) => config[pveKey(k, g)] !== undefined);
-    for (const key of deletions) diff[key] = { from: config[pveKey(key, g)], to: null };
+    for (const key of deletions) {
+      diff[key] = { from: config[pveKey(key, g)], to: null };
+      remove.push(pveKey(key, g));
+    }
 
     const base = { ...ident(g), name: configName(g, config), digest_before: config.digest };
     if (Object.keys(diff).length === 0) {
@@ -467,13 +651,30 @@ export const guestConfigUpdate = pveTool({
         message: 'Nothing to change; the values are already set.',
       };
     }
-    if (args.dry_run) return { ...base, dry_run: true, diff, note: 'Nothing was changed.' };
+    const hints: string[] = [];
+    if (params.bios === 'ovmf' && config.efidisk0 === undefined) {
+      hints.push(
+        'bios ovmf (UEFI) on a VM without an EFI disk (efidisk0): UEFI settings such as the boot order are not kept. Add an EFI disk in Proxmox VE; this tool cannot.',
+      );
+    }
+    if (params.protection === 1) {
+      hints.push(
+        'Protection on means Proxmox VE refuses to remove the guest or its disks and the destructive tools of this gateway refuse it. Only Proxmox VE itself can turn the flag off again.',
+      );
+    }
+    const extra = {
+      security_notes: securityNotes.length ? securityNotes : undefined,
+      hints: hints.length ? hints : undefined,
+    };
+    if (args.dry_run) {
+      return compact({ ...base, dry_run: true, diff, ...extra, note: 'Nothing was changed.' });
+    }
 
     await ctx.client.call('guestConfigUpdate', {
       ...at(g, ctx),
       params: {
         ...params,
-        delete: deletions.length ? deletions.map((k) => pveKey(k, g)).join(',') : undefined,
+        delete: remove.length ? remove.join(',') : undefined,
         digest: args.digest ?? config.digest,
       },
     });
@@ -482,6 +683,7 @@ export const guestConfigUpdate = pveTool({
       ...base,
       changed: true,
       diff,
+      ...extra,
       digest_after: after?.digest,
       note:
         g.status === 'running'

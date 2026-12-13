@@ -38,7 +38,7 @@ The gateway checks permissions, not intentions. It cannot tell a legitimate call
 2. **Use read-only tokens for unattended agents.** A token with the **Read only** limit, restricted to one server and with a short expiry, cannot change anything even if the agent is fully compromised. Pair it with a Proxmox token that is read-only as well.
 3. **Switch off tools you never want.** **Tools → Disable all destructive** removes them for everyone.
 4. **Keep the two-step confirmation meaningful.** Destructive Proxmox tools return a preview first and act only on a second call with a token. That helps only if a human reads the preview. A model that is allowed to confirm on its own can confirm an injected request too. Run destructive work only in clients that ask the user, and never in unattended agents.
-5. **Use protection in Proxmox.** The `protection` flag makes the four destructive tools refuse that guest.
+5. **Use protection in Proxmox.** The `protection` flag makes the four destructive tools refuse that guest. The write tools can switch the flag on (`pve_guest_create`, `pve_guest_config_update`) but never off, so a model cannot lift this guard. Also keep in mind that the container feature flag `nesting` widens what a container may do on the host kernel: every such change is flagged in the tool result (`security_notes`) and recorded in the audit log.
 6. **Watch the audit log.** Unexpected tools, unusual arguments, or calls outside working hours are visible there.
 7. **Mind other tools in the same client.** Anything a model can read through the gateway it can also send somewhere else if the client has a web or email tool. Do not combine access to sensitive systems with tools that send data out in one agent.
 
