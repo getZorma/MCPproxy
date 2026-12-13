@@ -63,8 +63,12 @@ function normaliseDomain(domain: string): string {
   const labels = ascii.split('.');
   if (labels.length < 2) fail('the domain needs at least one dot (e.g. example.com)');
   if (ascii.length > 253) fail('the domain is longer than 253 characters');
+  // The label is not quoted: for a reply the address comes from the original message, and this
+  // text ends up in an error result, which carries no untrusted-content notice.
   for (const label of labels) {
-    if (!LABEL_RE.test(label)) fail(`the domain label "${label}" is not a valid host name label`);
+    if (!LABEL_RE.test(label)) {
+      fail('a domain label is not a valid host name label (letters, digits, inner hyphens)');
+    }
   }
   if (/^[0-9]+$/.test(labels[labels.length - 1]!)) fail('IP addresses are not accepted as domain');
   return ascii;
