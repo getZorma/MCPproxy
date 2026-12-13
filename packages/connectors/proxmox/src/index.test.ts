@@ -41,6 +41,7 @@ const CATALOGUE = {
     'pve_guest_stop',
     'pve_snapshot_rollback',
     'pve_snapshot_delete',
+    'pve_backup_delete',
     'pve_guest_delete',
   ],
 };
@@ -48,7 +49,7 @@ const CATALOGUE = {
 describe('proxmox connector', () => {
   it('declares its identity', () => {
     expect(proxmoxConnector.type).toBe('proxmox');
-    expect(proxmoxConnector.version).toBe('1.1.0');
+    expect(proxmoxConnector.version).toBe('1.2.0');
   });
 
   it('exposes exactly the tool catalogue with the declared risks', () => {

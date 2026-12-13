@@ -12,7 +12,13 @@ import {
   resourceList,
 } from './tools/cluster.ts';
 import { guestCreate } from './tools/create.ts';
-import { guestDelete, guestStop, snapshotDelete, snapshotRollback } from './tools/destructive.ts';
+import {
+  backupDelete,
+  guestDelete,
+  guestStop,
+  snapshotDelete,
+  snapshotRollback,
+} from './tools/destructive.ts';
 import {
   guestAgentInfo,
   guestConfig,
@@ -96,13 +102,14 @@ export const proxmoxTools = [
   guestStop,
   snapshotRollback,
   snapshotDelete,
+  backupDelete,
   guestDelete,
 ];
 
 export const proxmoxConnector = defineConnector({
   type: 'proxmox',
   displayName: 'Proxmox VE',
-  version: '1.1.0',
+  version: '1.2.0',
   configSchema: proxmoxConfigSchema,
   secretSchema: proxmoxSecretSchema,
   async createClient(cfg, secrets, tls): Promise<ProxmoxClient> {

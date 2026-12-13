@@ -232,6 +232,9 @@ const SCHEMA_PATTERNS = Object.keys(SCHEMA).map((template) => ({
   re: new RegExp(`^${template.replace(/\{(\w+)\}/g, '(?<$1>[^/]+)')}$`),
 }));
 
+/** Stands in for a `/` inside a path segment while a path is matched. */
+const SLASH = '\u0001';
+
 class HttpError extends Error {
   readonly status: number;
   readonly errors: Record<string, string> | undefined;
@@ -752,8 +755,14 @@ export class FakePve {
         }
       }
       if (!url.pathname.startsWith('/api2/json/')) throw new HttpError(404, 'Not found');
-      const path = decodeURIComponent(url.pathname.slice('/api2/json'.length));
-      this.requests.push({ method, path, params });
+      // Decoded per segment, as pveproxy does: an encoded `/` (backup volume ids) stays inside
+      // its segment while matching and is restored in the path variables and the request log.
+      const path = url.pathname
+        .slice('/api2/json'.length)
+        .split('/')
+        .map((seg) => decodeURIComponent(seg).replaceAll('/', SLASH))
+        .join('/');
+      this.requests.push({ method, path: path.replaceAll(SLASH, '/'), params });
       if (this.latencyMs) await new Promise((r) => setTimeout(r, this.latencyMs));
 
       const rule = this.#rules.find(
@@ -810,7 +819,9 @@ export class FakePve {
       if (!m) continue;
       const def = SCHEMA[template]![method];
       if (!def) break;
-      const vars = { ...m.groups } as Record<string, string>;
+      const vars = Object.fromEntries(
+        Object.entries({ ...m.groups }).map(([k, v]) => [k, String(v).replaceAll(SLASH, '/')]),
+      );
       const errors: Record<string, string> = {};
       for (const [name, value] of Object.entries(params)) {
         const p = def.parameters[schemaParamName(name)];
@@ -1286,6 +1297,33 @@ export class FakePve {
           data: s.volumes
             .filter((v) => !p.content || v.content === p.content)
             .filter((v) => !p.vmid || v.vmid === Number(p.vmid)),
+        };
+      }
+      case 'DELETE /nodes/{node}/storage/{storage}/content/{volume}': {
+        const node = this.#node(vars.node!);
+        const s = this.#storage(vars.storage!, node);
+        const volume = s.volumes.find((v) => v.volid === vars.volume);
+        if (!volume) throw new HttpError(500, `volume '${vars.volume}' does not exist`);
+        // Datastore.Allocate on the storage, or - for backups - Datastore.AllocateSpace there
+        // plus VM.Backup on the guest the backup belongs to.
+        if (!permitted(this.#perms(tokenId), `/storage/${s.storage}`, ['Datastore.Allocate'])) {
+          this.#check(tokenId, `/storage/${s.storage}`, 'Datastore.AllocateSpace');
+          if (volume.content !== 'backup' || volume.vmid === undefined)
+            throw new HttpError(
+              403,
+              `Permission check failed (/storage/${s.storage}, Datastore.Allocate)`,
+            );
+          this.#check(tokenId, `/vms/${volume.vmid}`, 'VM.Backup');
+        }
+        if (volume.protected)
+          throw new HttpError(500, `cannot remove protected volume '${volume.volid}'`);
+        return {
+          data: this.#startTask(tokenId, node, 'imgdel', `${vars.storage}`, {
+            log: [`removing backup '${volume.volid}'`],
+            effect: () => {
+              s.volumes = s.volumes.filter((v) => v !== volume);
+            },
+          }),
         };
       }
       case 'GET /nodes/{node}/tasks': {

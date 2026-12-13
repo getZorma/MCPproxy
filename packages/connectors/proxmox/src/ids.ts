@@ -9,6 +9,14 @@ import { z } from 'zod';
 export const NODE_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/;
 export const STORAGE_RE = /^[a-zA-Z][a-zA-Z0-9\-_.]{0,98}[a-zA-Z0-9]$/;
 export const SNAPNAME_RE = /^[a-zA-Z][a-zA-Z0-9_-]{1,39}$/;
+/**
+ * Volume id of a backup: `<storage>:backup/<file>` where file is a vzdump archive
+ * (`vzdump-qemu-100-2026_12_10-02_00_00.vma.zst`) or a Proxmox Backup Server snapshot
+ * (`vm/100/2026-12-10T02:00:00Z`). Anything else (ISO images, disks, templates, snippets,
+ * path tricks) does not match, so a backup tool can never name another kind of volume.
+ */
+export const BACKUP_VOLID_RE =
+  /^([a-zA-Z][a-zA-Z0-9\-_.]{0,98}[a-zA-Z0-9]):backup\/(?:vzdump-(?:qemu|lxc|openvz)-\d{3,9}-\d{4}_\d{2}_\d{2}-\d{2}_\d{2}_\d{2}\.(?:vma|tar)(?:\.(?:gz|lzo|zst))?|(?:vm|ct|host)\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)$/;
 export const VMID_MIN = 100;
 export const VMID_MAX = 999_999_999;
 
@@ -27,6 +35,12 @@ export const storageSchema = z.string().regex(STORAGE_RE, 'Expected a Proxmox st
 export const snapnameSchema = z
   .string()
   .regex(SNAPNAME_RE, 'Snapshot names start with a letter and use letters, digits, - and _ (2-40)');
+export const backupVolidSchema = z
+  .string()
+  .regex(
+    BACKUP_VOLID_RE,
+    'Expected a backup volume id, e.g. backup-nfs:backup/vzdump-qemu-100-2026_12_10-02_00_00.vma.zst (see pve_backup_list)',
+  );
 export const upidSchema = z.string().regex(UPID_RE, 'Expected a Proxmox task UPID');
 
 const DNS_NAME =
@@ -69,6 +83,7 @@ const PATH_PARAM: Record<string, (v: unknown) => boolean> = {
   storage: (v) => typeof v === 'string' && STORAGE_RE.test(v),
   snapname: (v) => typeof v === 'string' && SNAPNAME_RE.test(v),
   upid: (v) => typeof v === 'string' && UPID_RE.test(v),
+  volume: (v) => typeof v === 'string' && BACKUP_VOLID_RE.test(v),
   type: (v) => v === 'qemu' || v === 'lxc',
 };
 
