@@ -98,6 +98,10 @@ describe('email connector', () => {
     }
   });
 
+  it('asks for a pause between automatic health checks, which are logins', () => {
+    expect(emailConnector.healthCheckIntervalMs).toBe(15 * 60_000);
+  });
+
   it('names the server addresses as endpoint keys', () => {
     expect(connectorEndpointKeys(emailConnector)).toEqual([
       'imapHost',

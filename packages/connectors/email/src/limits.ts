@@ -87,6 +87,11 @@ export const OPERATION_TIMEOUT_MS = 30_000;
 export const SEND_TIMEOUT_MS = 45_000;
 /** An idle IMAP connection is closed after this long. */
 export const IMAP_IDLE_CLOSE_MS = 30_000;
+/**
+ * Shortest pause between two automatic health checks of one instance. Each test signs in to IMAP
+ * and SMTP; mail servers throttle or block clients that do so every minute.
+ */
+export const HEALTH_CHECK_INTERVAL_MS = 15 * 60_000;
 /** Bounds for what the IMAP client buffers from the server. */
 export const IMAP_MAX_LITERAL_BYTES = MAX_MESSAGE_BYTES + 1 * MIB;
 export const IMAP_MAX_LINE_BYTES = 1 * MIB;

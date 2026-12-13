@@ -114,6 +114,13 @@ export interface ConnectorDefinition<Cfg extends z.ZodObject, Sec extends z.ZodO
    * credential to another server. Each must be a key of `configSchema`. Default `['baseUrl']`.
    */
   endpointKeys?: readonly string[];
+  /**
+   * Shortest pause between two automatic health checks of one instance, in milliseconds. Set it
+   * when every connection test is a login the upstream may throttle (a mail server, for example);
+   * unset, an instance is tested on every run of the health-check job. Tests an admin starts and
+   * the test on saving are not affected.
+   */
+  healthCheckIntervalMs?: number;
   createClient(cfg: z.infer<Cfg>, secrets: z.infer<Sec>, tls: UpstreamTls): Promise<C>;
   disposeClient?(c: C): Promise<void>;
   testConnection(c: C, signal: AbortSignal): Promise<ProbeResult>;
