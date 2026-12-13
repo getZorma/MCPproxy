@@ -1672,6 +1672,59 @@ describe('destructive tools: two-step confirmation', () => {
     expect(fake.requests.find((r) => r.method === 'DELETE')!.params).toEqual({});
   });
 
+  it('pve_backup_delete', async () => {
+    const volid = 'backup-nfs:backup/vzdump-lxc-200-2026_12_10-02_10_00.tar.zst';
+    const { preview, result } = await confirmed('pve_backup_delete', { volid });
+    expect(preview.preview).toMatchObject({
+      volid,
+      storage: 'backup-nfs',
+      vmid: 200,
+      other_backups_of_guest_on_storage: 0,
+    });
+    expect(result).toMatchObject({ ok: true, task_type: 'imgdel', volid, vmid: 200 });
+    const del = fake.requests.find((r) => r.method === 'DELETE')!;
+    expect(del.path).toBe(`/nodes/pve1/storage/backup-nfs/content/${volid}`);
+    expect(del.params).toEqual({});
+    const left = (await ok('pve_backup_list')).items.map((b: Data) => b.volid);
+    expect(left).not.toContain(volid);
+    expect(left).toHaveLength(1);
+  });
+
+  it('pve_backup_delete only accepts backups that exist and are not protected', async () => {
+    const protectedId = 'backup-nfs:backup/vzdump-qemu-101-2026_12_11-02_00_00.vma.zst';
+    await ok('pve_backup_create', { vmid: 101, storage: 'backup-nfs', protected: true });
+    const made = (await ok('pve_backup_list', { vmid: 101 })).items[0].volid as string;
+    expect(made).toMatch(/^backup-nfs:backup\/vzdump-qemu-101-/);
+    const p = await fails('pve_backup_delete', { volid: made });
+    expect(p).toMatchObject({ code: 'failed_precondition' });
+    expect(p.message).toMatch(/protected/);
+    expect((await fails('pve_backup_delete', { volid: protectedId })).code).toBe('not_found');
+    expect(fake.requests.some((r) => r.method === 'DELETE')).toBe(false);
+  });
+
+  it('pve_backup_delete never names another kind of volume', () => {
+    const tool = proxmoxConnector.tools.find((t) => t.name === 'pve_backup_delete')!;
+    for (const volid of [
+      'local:iso/debian-13.iso',
+      'local-lvm:vm-100-disk-0',
+      'local:backup/../iso/debian-13.iso',
+      'local:backup/notes.txt',
+      'local:backup/vzdump-qemu-100-2026_12_10-02_00_00.vma.zst/../../x',
+      'backup-nfs:backup/vzdump-qemu-100-2026_12_10-02_00_00.vma.zst?x=1',
+      'local:backup/vm/100/2026-12-10T02:00:00Z/extra',
+    ]) {
+      expect(tool.input.safeParse({ volid }).success, volid).toBe(false);
+    }
+    for (const volid of [
+      'backup-nfs:backup/vzdump-qemu-100-2026_12_10-02_00_00.vma.zst',
+      'local:backup/vzdump-lxc-200-2026_12_10-02_10_00.tar',
+      'pbs:backup/vm/100/2026-12-10T02:00:00Z',
+      'pbs:backup/ct/200/2026-12-10T02:00:00Z',
+    ]) {
+      expect(tool.input.safeParse({ volid }).success, volid).toBe(true);
+    }
+  });
+
   it('pve_guest_delete requires the expected name and a stopped guest', async () => {
     expect((await fails('pve_guest_delete', { vmid: 201, expected_name: 'wrong' })).code).toBe(
       'invalid_argument',
