@@ -4,6 +4,7 @@ import {
   bumpPolicyEpoch,
   grants,
   groupMembers,
+  instances,
   userGroups,
   userInvites,
   userRecoveryCodes,
@@ -528,6 +529,11 @@ export function createUserService(deps: UserServiceDeps) {
 
         const [removed] = await tx.delete(grants).where(eq(grants.userId, id));
         const deletedGrants = removed.affectedRows;
+        // The user's own MCP servers go with the account, rows and stored secrets included: only
+        // their owner may ever see them, so nothing of them may be left for anybody else. (The
+        // foreign key would cascade as well; deleting here makes the count part of the audit row.)
+        const [ownInstances] = await tx.delete(instances).where(eq(instances.ownerUserId, id));
+        const deletedUserInstances = ownInstances.affectedRows;
         // Memberships, sessions, tokens, invites and TOTP cascade.
         await tx.delete(users).where(eq(users.id, id));
         await bumpPolicyEpoch(tx);
@@ -539,6 +545,7 @@ export function createUserService(deps: UserServiceDeps) {
             role: target.role,
             status: target.status,
             deletedGrants,
+            deletedUserInstances,
           },
           after: null,
         });

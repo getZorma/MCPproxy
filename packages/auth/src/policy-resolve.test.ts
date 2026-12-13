@@ -1,8 +1,9 @@
-import type { DenyReason, GrantId, GroupId, InstanceId, Risk } from '@zorma/shared';
+import type { DenyReason, GrantId, GroupId, InstanceId, Risk, UserId } from '@zorma/shared';
 import { describe, expect, it } from 'vitest';
 import {
   createToolPolicy,
   grantScope,
+  instanceOwnership,
   resolveInstanceAccess,
   resolvePolicy,
   type PolicyContext,
@@ -16,6 +17,8 @@ const FUTURE = new Date('2026-06-01T12:00:00.001Z');
 const INSTANCE = '0190b2c4-0000-7000-8000-000000000001' as InstanceId;
 const OTHER_INSTANCE = '0190b2c4-0000-7000-8000-000000000002' as InstanceId;
 const GROUP = '0190b2c4-0000-7000-8000-0000000000aa' as GroupId;
+const USER = '0190b2c4-0000-7000-8000-0000000000b1' as UserId;
+const OTHER_USER = '0190b2c4-0000-7000-8000-0000000000b2' as UserId;
 const TOOL = 'pve_guest_start';
 
 let seq = 0;
@@ -35,7 +38,14 @@ function grant(
 
 function input(overrides: Partial<PolicyInput> & { grants: PolicyGrant[] }): PolicyInput {
   return {
-    instance: { id: INSTANCE, enabled: true, deleted: false, maxRisk: 'destructive' },
+    userId: USER,
+    instance: {
+      id: INSTANCE,
+      enabled: true,
+      deleted: false,
+      maxRisk: 'destructive',
+      ownerUserId: null,
+    },
     token: { maxRisk: null, instanceIds: null },
     toolOverrides: new Map(),
     tool: { name: TOOL, risk: 'write' },
@@ -170,7 +180,7 @@ const rows: Row[] = [
     name: 'instance max_risk below tool risk',
     input: input({
       grants: [g.directInstance()],
-      instance: { id: INSTANCE, enabled: true, deleted: false, maxRisk: 'read' },
+      instance: { id: INSTANCE, enabled: true, deleted: false, maxRisk: 'read', ownerUserId: null },
     }),
     expected: { allowed: false, reason: 'instance_max_risk' },
   },
@@ -178,7 +188,7 @@ const rows: Row[] = [
     name: 'instance max_risk beats tool grant',
     input: input({
       grants: [g.directTool()],
-      instance: { id: INSTANCE, enabled: true, deleted: false, maxRisk: 'read' },
+      instance: { id: INSTANCE, enabled: true, deleted: false, maxRisk: 'read', ownerUserId: null },
     }),
     expected: { allowed: false, reason: 'instance_max_risk' },
   },
@@ -196,7 +206,7 @@ const rows: Row[] = [
     name: 'instance cap is checked before token cap',
     input: input({
       grants: [g.directInstance()],
-      instance: { id: INSTANCE, enabled: true, deleted: false, maxRisk: 'read' },
+      instance: { id: INSTANCE, enabled: true, deleted: false, maxRisk: 'read', ownerUserId: null },
       token: { maxRisk: 'read', instanceIds: null },
     }),
     expected: { allowed: false, reason: 'instance_max_risk' },
@@ -221,7 +231,7 @@ const rows: Row[] = [
     input: input({
       grants: [],
       toolOverrides: new Map([[TOOL, false]]),
-      instance: { id: INSTANCE, enabled: true, deleted: false, maxRisk: 'read' },
+      instance: { id: INSTANCE, enabled: true, deleted: false, maxRisk: 'read', ownerUserId: null },
     }),
     expected: { allowed: false, reason: 'tool_disabled' },
   },
@@ -261,7 +271,13 @@ const rows: Row[] = [
     name: 'disabled instance',
     input: input({
       grants: [g.directInstance()],
-      instance: { id: INSTANCE, enabled: false, deleted: false, maxRisk: 'destructive' },
+      instance: {
+        id: INSTANCE,
+        enabled: false,
+        deleted: false,
+        maxRisk: 'destructive',
+        ownerUserId: null,
+      },
     }),
     expected: { allowed: false, reason: 'instance_unavailable' },
   },
@@ -269,7 +285,13 @@ const rows: Row[] = [
     name: 'deleted instance',
     input: input({
       grants: [g.directInstance()],
-      instance: { id: INSTANCE, enabled: true, deleted: true, maxRisk: 'destructive' },
+      instance: {
+        id: INSTANCE,
+        enabled: true,
+        deleted: true,
+        maxRisk: 'destructive',
+        ownerUserId: null,
+      },
     }),
     expected: { allowed: false, reason: 'instance_unavailable' },
   },
@@ -284,7 +306,13 @@ const rows: Row[] = [
     input: input({
       grants: [g.directInstance()],
       tool: { name: TOOL, risk: undefined },
-      instance: { id: INSTANCE, enabled: true, deleted: false, maxRisk: 'write' },
+      instance: {
+        id: INSTANCE,
+        enabled: true,
+        deleted: false,
+        maxRisk: 'write',
+        ownerUserId: null,
+      },
     }),
     expected: { allowed: false, reason: 'instance_max_risk' },
   },
@@ -420,11 +448,13 @@ describe('resolvePolicy (exhaustive combinations)', () => {
                         },
                       );
                       const decision = resolvePolicy({
+                        userId: USER,
                         instance: {
                           id: INSTANCE,
                           enabled: state !== 'disabled',
                           deleted: state === 'deleted',
                           maxRisk: instanceCap,
+                          ownerUserId: null,
                         },
                         token: {
                           maxRisk: tokenCap,
@@ -461,7 +491,14 @@ describe('resolvePolicy (exhaustive combinations)', () => {
 
 describe('resolveInstanceAccess', () => {
   const ctx = (o: Partial<PolicyContext>): PolicyContext => ({
-    instance: { id: INSTANCE, enabled: true, deleted: false, maxRisk: 'destructive' },
+    userId: USER,
+    instance: {
+      id: INSTANCE,
+      enabled: true,
+      deleted: false,
+      maxRisk: 'destructive',
+      ownerUserId: null,
+    },
     token: { maxRisk: null, instanceIds: null },
     toolOverrides: new Map(),
     grants: [],
@@ -507,7 +544,13 @@ describe('resolveInstanceAccess', () => {
       name: 'disabled instance',
       c: ctx({
         grants: [grant('instance')],
-        instance: { id: INSTANCE, enabled: false, deleted: false, maxRisk: 'read' },
+        instance: {
+          id: INSTANCE,
+          enabled: false,
+          deleted: false,
+          maxRisk: 'read',
+          ownerUserId: null,
+        },
       }),
       expected: 'instance_unavailable',
     },
@@ -515,7 +558,13 @@ describe('resolveInstanceAccess', () => {
       name: 'deleted instance',
       c: ctx({
         grants: [grant('instance')],
-        instance: { id: INSTANCE, enabled: true, deleted: true, maxRisk: 'read' },
+        instance: {
+          id: INSTANCE,
+          enabled: true,
+          deleted: true,
+          maxRisk: 'read',
+          ownerUserId: null,
+        },
       }),
       expected: 'instance_unavailable',
     },
@@ -529,7 +578,14 @@ describe('createToolPolicy', () => {
     let now = NOW;
     const policy = createToolPolicy(
       {
-        instance: { id: INSTANCE, enabled: true, deleted: false, maxRisk: 'destructive' },
+        userId: USER,
+        instance: {
+          id: INSTANCE,
+          enabled: true,
+          deleted: false,
+          maxRisk: 'destructive',
+          ownerUserId: null,
+        },
         token: { maxRisk: null, instanceIds: null },
         toolOverrides: new Map(),
         grants: [grant('instance', { expiresAt: new Date(NOW.getTime() + 1000) })],
@@ -541,5 +597,131 @@ describe('createToolPolicy', () => {
     now = new Date(NOW.getTime() + 1000);
     expect(policy.allows({ name: TOOL, risk: 'read' })).toBe(false);
     expect(policy.decide({ name: TOOL, risk: 'read' }).denyReason).toBe('no_grant');
+  });
+});
+
+// User-owned instances: only the owner has any rights, without a grant, under every cap.
+describe('user-owned instances', () => {
+  const owned = (
+    owner: UserId,
+    o: Partial<PolicyContext['instance']> = {},
+  ): PolicyContext['instance'] => ({
+    id: INSTANCE,
+    enabled: true,
+    deleted: false,
+    maxRisk: 'destructive',
+    ownerUserId: owner,
+    ...o,
+  });
+
+  it('classifies ownership and fails closed on unexpected values', () => {
+    const of = (ownerUserId: unknown, userId: unknown = USER) =>
+      instanceOwnership({
+        userId: userId as UserId,
+        instance: { ...owned(USER), ownerUserId: ownerUserId as UserId | null },
+      });
+    expect(of(null)).toBe('managed');
+    expect(of(USER)).toBe('owner');
+    expect(of(OTHER_USER)).toBe('foreign');
+    // Anything that is not exactly "no owner" or "this user" means no access.
+    expect(of(undefined)).toBe('foreign');
+    expect(of('')).toBe('foreign');
+    expect(of('', '')).toBe('foreign');
+    expect(of(undefined, undefined)).toBe('foreign');
+    expect(of(USER.toUpperCase())).toBe('foreign');
+  });
+
+  it('gives the owner every tool without any grant', () => {
+    for (const risk of ['read', 'write', 'destructive'] as const) {
+      const decision = resolvePolicy(
+        input({ grants: [], instance: owned(USER), tool: { name: TOOL, risk } }),
+      );
+      expect(decision).toEqual({ allowed: true, matchedGrantIds: [] });
+    }
+    expect(
+      resolveInstanceAccess({ ...input({ grants: [] }), instance: owned(USER) }, NOW),
+    ).toBeNull();
+  });
+
+  it.each<{ name: string; patch: Partial<Omit<PolicyInput, 'grants'>>; reason: DenyReason }>([
+    {
+      name: 'instance disabled',
+      patch: { instance: owned(USER, { enabled: false }) },
+      reason: 'instance_unavailable',
+    },
+    {
+      name: 'instance deleted',
+      patch: { instance: owned(USER, { deleted: true }) },
+      reason: 'instance_unavailable',
+    },
+    {
+      name: 'token allow-list without the instance',
+      patch: { token: { maxRisk: null, instanceIds: [OTHER_INSTANCE] } },
+      reason: 'token_instance_not_allowed',
+    },
+    {
+      name: 'tool switched off',
+      patch: { toolOverrides: new Map([[TOOL, false]]) },
+      reason: 'tool_disabled',
+    },
+    {
+      name: 'instance max_risk below the tool',
+      patch: { instance: owned(USER, { maxRisk: 'read' }) },
+      reason: 'instance_max_risk',
+    },
+    {
+      name: 'token max_risk below the tool',
+      patch: { token: { maxRisk: 'read', instanceIds: null } },
+      reason: 'token_max_risk',
+    },
+  ])('still applies every cap to the owner: $name', ({ patch, reason }) => {
+    const decision = resolvePolicy(input({ instance: owned(USER), ...patch, grants: [] }));
+    expect(decision).toEqual({ allowed: false, denyReason: reason, matchedGrantIds: [] });
+  });
+
+  it('allows the owner through a token allow-list that names the instance', () => {
+    const decision = resolvePolicy(
+      input({
+        grants: [],
+        instance: owned(USER),
+        token: { maxRisk: 'write', instanceIds: [INSTANCE] },
+      }),
+    );
+    expect(decision.allowed).toBe(true);
+  });
+
+  it('gives nobody else anything, whatever grants reference the instance', () => {
+    const everyGrant = [
+      grant('instance'),
+      grant('instance', { group: true }),
+      grant({ risk: 'destructive' }),
+      grant({ risk: 'destructive' }, { group: true }),
+      grant({ tool: TOOL }),
+      grant({ tool: TOOL }, { group: true }),
+    ];
+    for (const grants of [[], everyGrant]) {
+      for (const risk of ['read', 'write', 'destructive'] as const) {
+        const context = input({
+          grants,
+          instance: owned(OTHER_USER),
+          tool: { name: TOOL, risk },
+          token: { maxRisk: null, instanceIds: [INSTANCE] },
+        });
+        expect(resolvePolicy(context)).toEqual({
+          allowed: false,
+          denyReason: 'instance_unavailable',
+          matchedGrantIds: [],
+        });
+        // The same reason as for an instance that is disabled or deleted: one uniform 404.
+        expect(resolveInstanceAccess(context, NOW)).toBe('instance_unavailable');
+      }
+    }
+  });
+
+  it('ignores grants for the owner as well (no grant ids are reported)', () => {
+    const decision = resolvePolicy(
+      input({ grants: [grant('instance'), grant({ tool: TOOL })], instance: owned(USER) }),
+    );
+    expect(decision).toEqual({ allowed: true, matchedGrantIds: [] });
   });
 });

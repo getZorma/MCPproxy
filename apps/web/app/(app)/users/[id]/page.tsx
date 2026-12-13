@@ -35,7 +35,7 @@ export default async function UserPage({
   const services = await getServices();
 
   const user = pageValue(await services.users.getUser(actor, id));
-  const [groupList, memberOf, tokenResult, instanceResult, explained, expirySettings] =
+  const [groupList, memberOf, tokenResult, instanceResult, explainedAll, expirySettings] =
     await Promise.all([
       services.groups.listGroups(actor),
       groupIdsOfUser(services, user.id),
@@ -47,9 +47,11 @@ export default async function UserPage({
   const isService = user.kind === 'service';
   const groups = pageValue(groupList);
   const tokens = tokenResult.ok ? tokenResult.value : [];
-  const slugById = new Map(
-    (instanceResult.ok ? instanceResult.value : []).map((i) => [i.id as string, i.slug]),
-  );
+  // Only servers administrators may see: user-owned servers are left out of the admin instance
+  // list, and are filtered from the effective access too, whatever `explainAccess` returns.
+  const visibleInstances = instanceResult.ok ? instanceResult.value : [];
+  const slugById = new Map(visibleInstances.map((i) => [i.id as string, i.slug]));
+  const explained = explainedAll.filter((e) => slugById.has(e.instanceId));
   const joined = groups.filter((g) => memberOf.has(g.id));
   const available = groups.filter((g) => !memberOf.has(g.id));
   const isSelf = user.id === me.id;
@@ -110,10 +112,14 @@ export default async function UserPage({
       header: 'Restrictions',
       hideBelow: 'lg',
       cell: (token) => {
+        // A server not in the admin list (deleted, or owned by the user) is only counted, never named.
+        const known = (token.instanceIds ?? []).flatMap((i) => slugById.get(i) ?? []);
+        const others =
+          (token.instanceIds?.length ?? 0) - known.length + (token.hiddenInstanceCount ?? 0);
         const parts = [
           token.maxRisk ? `up to ${token.maxRisk}` : null,
           token.instanceIds
-            ? `servers: ${token.instanceIds.map((i) => slugById.get(i) ?? 'removed server').join(', ')}`
+            ? `servers: ${[...known, ...(others > 0 ? [`${others} other`] : [])].join(', ')}`
             : null,
         ].filter(Boolean);
         return parts.length > 0 ? parts.join(' · ') : <span className="text-muted">None</span>;
@@ -277,7 +283,7 @@ export default async function UserPage({
             <ServiceTokenButton
               userId={user.id}
               username={user.username}
-              servers={(instanceResult.ok ? instanceResult.value : [])
+              servers={visibleInstances
                 .filter((i) => explained.some((e) => e.instanceId === i.id))
                 .map((i) => ({ id: i.id, name: i.displayName, slug: i.slug }))}
               expiry={expiryChoice(expirySettings, new Date())}

@@ -148,6 +148,8 @@ async function loadMembershipAccess(
       and(
         eq(grants.groupId, groupId),
         isNull(instances.deletedAt),
+        // Grants give nothing on a user-owned instance; never list one here.
+        isNull(instances.ownerUserId),
         or(isNull(grants.expiresAt), gt(grants.expiresAt, now)),
       ),
     );

@@ -1,5 +1,11 @@
 export { createInstanceService, type InstanceService } from './service.ts';
-export { instanceSecretAad, type InstanceServiceDeps } from './internal.ts';
+export {
+  instanceSecretAad,
+  TARGET_NOT_ALLOWED_MESSAGE,
+  type InstanceServiceDeps,
+  type UserInstanceAction,
+  type UserInstanceSettings,
+} from './internal.ts';
 export type {
   CreateInstanceInput,
   RotateSecretsInput,

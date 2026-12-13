@@ -7,6 +7,7 @@ import {
   type GroupId,
   type InstanceId,
   type Risk,
+  type UserId,
 } from '@zorma/shared';
 import { systemClock, type Clock } from './clock.ts';
 import type { PolicyDecision, ToolPolicy, ToolRef } from './policy.ts';
@@ -33,6 +34,13 @@ export interface PolicyInstance {
   enabled: boolean;
   deleted: boolean;
   maxRisk: Risk;
+  /**
+   * `instances.owner_user_id`. `null`: managed by administrators, reached through grants. Set:
+   * a user-owned instance. Its owner has implicit full access (no grant needed, every cap still
+   * applies); for everybody else it does not exist, whatever role they hold and whatever grant
+   * rows may reference it.
+   */
+  ownerUserId: UserId | null;
 }
 
 /** The per-token caps carried by the principal. */
@@ -45,6 +53,8 @@ export interface PolicyToken {
 
 /** Everything about one (user, instance) pair that does not depend on the tool. */
 export interface PolicyContext {
+  /** The user the decision is for (the token's owner). Compared with `instance.ownerUserId`. */
+  userId: UserId;
   instance: PolicyInstance;
   token: PolicyToken;
   /** Per-instance tool switches by tool name; a missing entry means enabled. */
@@ -90,18 +100,43 @@ export function grantCoversTool(
   }
 }
 
+/** How a user relates to an instance: the only thing that decides whether grants matter. */
+export type InstanceOwnership =
+  /** Admin-managed instance: access comes from grants. */
+  | 'managed'
+  /** User-owned instance and this user owns it: implicit full access, grants are ignored. */
+  | 'owner'
+  /** User-owned instance of somebody else: no access, ever. */
+  | 'foreign';
+
+export function instanceOwnership(
+  context: Pick<PolicyContext, 'userId' | 'instance'>,
+): InstanceOwnership {
+  const owner = context.instance.ownerUserId;
+  if (owner === null) return 'managed';
+  // An undefined or malformed value must not read as "managed" or as a match: fail closed.
+  return typeof owner === 'string' && owner !== '' && owner === context.userId
+    ? 'owner'
+    : 'foreign';
+}
+
 /**
  * Instance-level checks that do not depend on a tool, in the order of the architecture document:
- * instance enabled → token instance allow-list → at least one unexpired grant. Returns the deny
- * reason, or `null` if the principal may see the instance. The gateway maps every non-null result
- * to the same 404.
+ * ownership → instance enabled → token instance allow-list → at least one unexpired grant (not
+ * needed by the owner of a user-owned instance). Returns the deny reason, or `null` if the
+ * principal may see the instance. The gateway maps every non-null result to the same 404. A
+ * user-owned instance of somebody else is `instance_unavailable`, exactly like one that does not
+ * exist.
  */
 export function resolveInstanceAccess(context: PolicyContext, now: Date): DenyReason | null {
   const { instance, token, grants } = context;
+  const ownership = instanceOwnership(context);
+  if (ownership === 'foreign') return DenyReason.InstanceUnavailable;
   if (!instance.enabled || instance.deleted) return DenyReason.InstanceUnavailable;
   if (token.instanceIds !== null && !token.instanceIds.includes(instance.id)) {
     return DenyReason.TokenInstanceNotAllowed;
   }
+  if (ownership === 'owner') return null;
   if (!grants.some((g) => grantActive(g, now) && grantScope(g) !== null)) return DenyReason.NoGrant;
   return null;
 }
@@ -111,16 +146,23 @@ function deny(reason: DenyReason): PolicyDecision {
 }
 
 /**
- * Decides one tool call. Order (first failing check wins): instance enabled → token instance
- * allow-list → tool enabled on the instance → instance `max_risk` → token `max_risk` → at least
- * one matching, unexpired grant (direct or via a group). Caps always win over grants. A tool
- * without a known risk is treated as `destructive`. "Tool exists" is checked by the caller
+ * Decides one tool call. Order (first failing check wins): ownership → instance enabled → token
+ * instance allow-list → tool enabled on the instance → instance `max_risk` → token `max_risk` →
+ * at least one matching, unexpired grant (direct or via a group). Caps always win over grants. A
+ * tool without a known risk is treated as `destructive`. "Tool exists" is checked by the caller
  * against the connector's tool list before calling this.
  *
- * On success, `matchedGrantIds` lists every grant that covers the tool (sorted).
+ * A user-owned instance takes no grants: its owner passes the last step without one (every cap
+ * before it still applies), everybody else is refused at the first. Grant rows that reference
+ * such an instance are never consulted.
+ *
+ * On success, `matchedGrantIds` lists every grant that covers the tool (sorted); it is empty for
+ * the owner of a user-owned instance.
  */
 export function resolvePolicy(input: PolicyInput): PolicyDecision {
   const { instance, token, toolOverrides, grants, now } = input;
+  const ownership = instanceOwnership(input);
+  if (ownership === 'foreign') return deny(DenyReason.InstanceUnavailable);
   if (!instance.enabled || instance.deleted) return deny(DenyReason.InstanceUnavailable);
   if (token.instanceIds !== null && !token.instanceIds.includes(instance.id)) {
     return deny(DenyReason.TokenInstanceNotAllowed);
@@ -129,6 +171,7 @@ export function resolvePolicy(input: PolicyInput): PolicyDecision {
   if (toolOverrides.get(tool.name) === false) return deny(DenyReason.ToolDisabled);
   if (!riskWithin(tool.risk, instance.maxRisk)) return deny(DenyReason.InstanceMaxRisk);
   if (!riskWithin(tool.risk, token.maxRisk)) return deny(DenyReason.TokenMaxRisk);
+  if (ownership === 'owner') return { allowed: true, matchedGrantIds: [] };
 
   const matched = grants.filter((g) => grantCoversTool(g, tool, now)).map((g) => g.id);
   if (matched.length === 0) return deny(DenyReason.NoGrant);

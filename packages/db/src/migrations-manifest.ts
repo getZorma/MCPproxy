@@ -6,7 +6,7 @@ import type { Database } from './client.ts';
  * migration files, so readiness compares the database against this constant. Update it together
  * with every new migration; `migrations-manifest.test.ts` fails until you do.
  */
-export const LATEST_MIGRATION = '20261212022334_session_auth_failures';
+export const LATEST_MIGRATION = '20261212225531_audit_instance_owner';
 
 /**
  * True when the newest migration this build knows about has been applied (drizzle records applied

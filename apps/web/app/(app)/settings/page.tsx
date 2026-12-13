@@ -10,6 +10,8 @@ import { requireAdmin } from '@/lib/server/session';
 import { diagnoseProxy, type CheckStatus } from '@/lib/ui/proxy-diagnostics';
 import { settingsToForm } from '@/lib/ui/settings-fields';
 import { SettingsForm } from './settings-form';
+import { UserInstancesForm } from './user-instances-form';
+import { perUserRange, userInstancesToForm } from './user-instances-parse';
 
 export const metadata: Metadata = { title: 'Settings' };
 
@@ -47,6 +49,13 @@ export default async function SettingsPage() {
         description="Stored in the database; changes apply without a restart."
       >
         <SettingsForm initial={settingsToForm(settings)} />
+      </Section>
+
+      <Section
+        title="User-owned servers"
+        description="Whether people may add MCP servers of their own. Those servers belong to their owner alone: they never show up here or anywhere else in the administration."
+      >
+        <UserInstancesForm initial={userInstancesToForm(settings)} range={perUserRange()} />
       </Section>
 
       <Section

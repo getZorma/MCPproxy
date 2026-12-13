@@ -4,7 +4,6 @@ import { Alert, Button, FieldError, Input, Label, TextField } from '@heroui/reac
 import { ArrowLeft, Server } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useWithCsrf } from '@/components/csrf';
 import {
   ConnectionSecurityFieldset,
   DEFAULT_TLS_VALUE,
@@ -19,10 +18,12 @@ import { WizardStepper } from '@/components/wizard-stepper';
 import type { ActionResult } from '@/lib/actions/action';
 import type { ProbeView } from '@/lib/ui/probe';
 import type { FieldSpec, FormPayload } from '@/lib/ui/schema-form';
+import { slugPrefixFromName, slugPrefixProblem, slugPreview } from '@/lib/ui/own-servers';
+import { scopeView, type ServerScope } from '@/lib/ui/server-scope';
 import { slugFromName, slugProblem } from '@/lib/ui/slug';
 import { hostOf, validateTls, type TlsFormValue } from '@/lib/ui/tls';
 import { stripFieldPrefixes, toTlsInput } from '@/lib/ui/tls-input';
-import { createServer, probeNewServer } from '../actions';
+import { useCreateServerActions } from './server-actions';
 
 export interface WizardConnector {
   type: string;
@@ -50,9 +51,25 @@ const RUNNING: ProbeStep[] = [
   { id: 'version', status: 'pending' },
 ];
 
-export function NewServerWizard({ connectors }: { connectors: WizardConnector[] }) {
+export interface NewServerWizardProps {
+  connectors: WizardConnector[];
+  /**
+   * `admin` (default): a shared server with a slug the admin picks. `own`: a server of the
+   * signed-in user; the slug is an optional prefix and the service appends a random suffix.
+   */
+  scope?: ServerScope;
+  /** Shown under the connection form, e.g. which target addresses are allowed. */
+  connectionHint?: string | null;
+}
+
+export function NewServerWizard({
+  connectors,
+  scope = 'admin',
+  connectionHint = null,
+}: NewServerWizardProps) {
   const router = useRouter();
-  const withCsrf = useWithCsrf();
+  const actions = useCreateServerActions(scope);
+  const own = scope === 'own';
   const gate = useReauthRetry(
     'Creating a server with certificate verification off needs a fresh confirmation.',
   );
@@ -78,7 +95,8 @@ export function NewServerWizard({ connectors }: { connectors: WizardConnector[] 
   const [createError, setCreateError] = useState<string | null>(null);
   const autoRun = useRef(false);
 
-  const effectiveSlug = slug || connector?.suggestedSlug || '';
+  // Own servers: an empty prefix is fine, the service then derives one from the connector type.
+  const effectiveSlug = own ? slug : slug || connector?.suggestedSlug || '';
 
   function chooseConnector(type: string) {
     setConnectorType(type);
@@ -88,7 +106,7 @@ export function NewServerWizard({ connectors }: { connectors: WizardConnector[] 
 
   function onNameChange(value: string) {
     setDisplayName(value);
-    if (!slugTouched) setSlug(slugFromName(value));
+    if (!slugTouched) setSlug(own ? slugPrefixFromName(value) : slugFromName(value));
     setIdentityErrors(({ displayName: _removed, ...rest }) => rest);
   }
 
@@ -96,7 +114,7 @@ export function NewServerWizard({ connectors }: { connectors: WizardConnector[] 
   async function onConfigure(payload: FormPayload): Promise<ActionResult<null>> {
     const identity: { displayName?: string; slug?: string } = {};
     if (displayName.trim() === '') identity.displayName = 'Name is required.';
-    const problem = slugProblem(effectiveSlug);
+    const problem = own ? slugPrefixProblem(effectiveSlug) : slugProblem(effectiveSlug);
     if (problem) identity.slug = problem;
     const tlsProblems = validateTls(tls);
     setIdentityErrors(identity);
@@ -120,14 +138,12 @@ export function NewServerWizard({ connectors }: { connectors: WizardConnector[] 
       setProbe(null);
       setProbeError(null);
       try {
-        const result = await probeNewServer(
-          withCsrf({
-            connectorType: connector.type,
-            config: draft.config,
-            secrets: draft.secrets,
-            tls: toTlsInput(tlsValue),
-          }),
-        );
+        const result = await actions.probeNew({
+          connectorType: connector.type,
+          config: draft.config,
+          secrets: draft.secrets,
+          tls: toTlsInput(tlsValue),
+        });
         if (result.ok) setProbe(result.data);
         else setProbeError(result.message);
       } catch {
@@ -136,7 +152,7 @@ export function NewServerWizard({ connectors }: { connectors: WizardConnector[] 
         setProbing(false);
       }
     },
-    [connector, draft, withCsrf],
+    [connector, draft, actions],
   );
 
   // Entering the test step runs the test once.
@@ -167,22 +183,25 @@ export function NewServerWizard({ connectors }: { connectors: WizardConnector[] 
     setCreateError(null);
     try {
       const result = await gate.run(() =>
-        createServer(
-          withCsrf({
-            connectorType: connector.type,
-            slug: effectiveSlug,
-            displayName: displayName.trim(),
-            config: draft.config,
-            secrets: draft.secrets,
-            tls: toTlsInput(tls),
-          }),
-        ),
+        actions.create({
+          connectorType: connector.type,
+          slug: effectiveSlug,
+          displayName: displayName.trim(),
+          config: draft.config,
+          secrets: draft.secrets,
+          tls: toTlsInput(tls),
+        }),
       );
       if (result.ok) {
-        router.push(`/servers/new/done?slug=${encodeURIComponent(result.data.slug)}`);
+        router.push(scopeView(scope).donePath(result.data.slug));
         return;
       }
       const fields = stripFieldPrefixes(result.fieldErrors);
+      // A refused target address comes back on `config.baseUrl`: show it in the form.
+      if (own && fields.baseUrl && !fields.slug && !fields.displayName) {
+        setCreateError(`Base URL: ${fields.baseUrl}`);
+        return;
+      }
       if (fields.slug || fields.displayName) {
         setIdentityErrors({
           ...(fields.slug ? { slug: fields.slug } : {}),
@@ -273,17 +292,28 @@ export function NewServerWizard({ connectors }: { connectors: WizardConnector[] 
                 setIdentityErrors(({ slug: _removed, ...rest }) => rest);
               }}
               isInvalid={Boolean(identityErrors.slug)}
-              isRequired
+              isRequired={!own}
               autoComplete="off"
             >
-              <Label>Slug</Label>
+              <Label>{own ? 'Slug prefix' : 'Slug'}</Label>
               <Input spellCheck={false} className="font-mono" />
-              <p className="text-xs text-muted">
-                The endpoint becomes{' '}
-                <code className="font-mono">/mcp/{effectiveSlug || '<slug>'}</code>.{' '}
-                <strong className="font-semibold">The slug cannot be changed later</strong> and is
-                never reused, even after the server is deleted.
-              </p>
+              {own ? (
+                <p className="text-xs text-muted">
+                  Optional. The endpoint becomes{' '}
+                  <code className="font-mono">
+                    /mcp/{slugPreview(effectiveSlug, connector.type)}
+                  </code>
+                  , with a random suffix so nobody can guess it.{' '}
+                  <strong className="font-semibold">The slug cannot be changed later.</strong>
+                </p>
+              ) : (
+                <p className="text-xs text-muted">
+                  The endpoint becomes{' '}
+                  <code className="font-mono">/mcp/{effectiveSlug || '<slug>'}</code>.{' '}
+                  <strong className="font-semibold">The slug cannot be changed later</strong> and is
+                  never reused, even after the server is deleted.
+                </p>
+              )}
               <FieldError>{identityErrors.slug}</FieldError>
             </TextField>
           </Panel>
@@ -305,6 +335,11 @@ export function NewServerWizard({ connectors }: { connectors: WizardConnector[] 
               host={hostOf(urlFromForm(draft))}
               errors={tlsErrors}
             />
+            {connectionHint ? (
+              <p className="text-sm text-muted" data-testid="connection-hint">
+                {connectionHint}
+              </p>
+            ) : null}
           </SchemaForm>
 
           <Button variant="tertiary" onPress={() => setStep('connector')}>

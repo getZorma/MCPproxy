@@ -5,13 +5,6 @@ import { inputVariants } from '@heroui/styles';
 import type { InstanceToolDto } from '@zorma/core';
 import type { Risk } from '@zorma/shared';
 import { useId, useState } from 'react';
-import {
-  probeServer,
-  setServerMaxRisk,
-  setServerTool,
-  setServerToolsByRisk,
-} from '@/app/(app)/servers/actions';
-import { useWithCsrf } from '@/components/csrf';
 import { ConfirmDialog } from '@/components/dialogs/confirm-dialog';
 import { useReauthRetry } from '@/components/dialogs/use-reauth-retry';
 import { cn } from '@/components/ui/cn';
@@ -19,9 +12,13 @@ import { RiskBadge } from '@/components/ui/risk-badge';
 import { Section } from '@/components/ui/section';
 import { RISK_CAP_TEXT, RISK_ORDER, blockedByCap, groupToolsByRisk } from '@/lib/ui/server-view';
 import type { ProbeView } from '@/lib/ui/probe';
+import { scopeView, type ServerScope } from '@/lib/ui/server-scope';
+import { useServerActions, type ServerRef } from './server-actions';
 
 export interface ToolsPanelProps {
-  serverId: string;
+  server: ServerRef;
+  /** Admin servers (default) or the signed-in user's own. */
+  scope?: ServerScope;
   maxRisk: Risk;
   tools: InstanceToolDto[];
 }
@@ -30,11 +27,13 @@ type Capability = ProbeView['capabilities'][number];
 
 /** Tool catalogue of one server: switches, the bulk "disable destructive" and the risk cap. */
 export function ToolsPanel({
-  serverId,
+  server,
+  scope = 'admin',
   maxRisk: initialCap,
   tools: initialTools,
 }: ToolsPanelProps) {
-  const withCsrf = useWithCsrf();
+  const actions = useServerActions(scope, server);
+  const { copy } = scopeView(scope);
   // Switching write or destructive tools back on and raising the cap re-activate existing
   // grants, so the service asks for a fresh confirmation; switching off and lowering never do.
   const gate = useReauthRetry('Giving this server more reach needs a fresh confirmation.');
@@ -55,9 +54,7 @@ export function ToolsPanel({
     setError(null);
     setTools((current) => current.map((t) => (t.name === tool.name ? { ...t, enabled } : t)));
     try {
-      const result = await gate.run(() =>
-        setServerTool(withCsrf({ id: serverId, tool: tool.name, enabled })),
-      );
+      const result = await gate.run(() => actions.setTool(tool.name, enabled));
       if (!result.ok) throw new Error(result.message);
     } catch (caught) {
       setTools((current) =>
@@ -77,9 +74,7 @@ export function ToolsPanel({
     setCapSaved(false);
     setError(null);
     try {
-      const result = await gate.run(() =>
-        setServerMaxRisk(withCsrf({ id: serverId, maxRisk: next })),
-      );
+      const result = await gate.run(() => actions.setMaxRisk(next));
       if (!result.ok) throw new Error(result.message);
       setCapSaved(true);
     } catch (caught) {
@@ -94,7 +89,7 @@ export function ToolsPanel({
     setChecking(true);
     setCheckNote(null);
     try {
-      const result = await probeServer(withCsrf({ id: serverId }));
+      const result = await actions.probe();
       if (!result.ok) {
         setCheckNote(result.message);
       } else if (result.data.capabilities.length === 0) {
@@ -126,10 +121,7 @@ export function ToolsPanel({
         </Alert>
       ) : null}
 
-      <Section
-        title="Risk cap"
-        description="The highest risk level that can run on this server. It wins over every grant."
-      >
+      <Section title="Risk cap" description={copy.riskCap}>
         <div className="flex max-w-xl flex-col gap-1.5">
           <label htmlFor={capId} className="text-sm font-medium">
             Highest allowed risk
@@ -147,7 +139,7 @@ export function ToolsPanel({
             ))}
           </select>
           <p className="text-sm text-muted">
-            {RISK_CAP_TEXT[cap].hint} Even a grant for a single named tool cannot exceed the cap.
+            {RISK_CAP_TEXT[cap].hint} {copy.riskCapHint}
           </p>
           <p role="status" className="min-h-5 text-sm text-success">
             {capSaved ? 'Saved' : ''}
@@ -157,7 +149,7 @@ export function ToolsPanel({
 
       <Section
         title="Tools"
-        description={`${enabledCount} of ${tools.length} tools are switched on. A switched-off tool is hidden from everyone and cannot be called, whatever the grants say.`}
+        description={copy.toolsDescription(enabledCount, tools.length)}
         actions={
           <>
             <Button
@@ -177,13 +169,11 @@ export function ToolsPanel({
                     </Button>
                   }
                   title="Disable all destructive tools?"
-                  description={`${destructiveOn} destructive ${destructiveOn === 1 ? 'tool is' : 'tools are'} switched off for everyone on this server. Access granted to them stops working. You can switch them back on at any time.`}
+                  description={copy.disableDestructive(destructiveOn)}
                   confirmLabel="Disable destructive tools"
                   variant="danger"
                   onConfirm={async () => {
-                    const result = await setServerToolsByRisk(
-                      withCsrf({ id: serverId, risks: ['destructive' as const], enabled: false }),
-                    );
+                    const result = await actions.setToolsByRisk(['destructive'], false);
                     if (result.ok) {
                       setTools((current) =>
                         current.map((t) =>
@@ -200,9 +190,7 @@ export function ToolsPanel({
                   variant="secondary"
                   onPress={async () => {
                     const result = await gate.run(() =>
-                      setServerToolsByRisk(
-                        withCsrf({ id: serverId, risks: ['destructive' as const], enabled: true }),
-                      ),
+                      actions.setToolsByRisk(['destructive'], true),
                     );
                     if (result.ok) {
                       setTools((current) =>

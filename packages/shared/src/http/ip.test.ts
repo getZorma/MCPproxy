@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { formatIp, ipInCidrs, normalizeIp, parseCidr, parseIp, rateLimitKey } from './ip.ts';
+import {
+  formatIp,
+  ipInCidrs,
+  isPublicIp,
+  normalizeIp,
+  parseCidr,
+  parseIp,
+  rateLimitKey,
+} from './ip.ts';
 
 describe('normalizeIp', () => {
   it.each([
@@ -139,5 +147,82 @@ describe('formatIp', () => {
       const ip = parseIp(text)!;
       expect(parseIp(formatIp(ip))).toEqual(ip);
     }
+  });
+});
+
+describe('isPublicIp', () => {
+  it.each([
+    '1.1.1.1',
+    '8.8.8.8',
+    '93.184.216.34',
+    '100.63.255.255',
+    '100.128.0.0',
+    '172.15.255.255',
+    '172.32.0.0',
+    '169.253.255.255',
+    '223.255.255.255',
+    '2606:4700::1111',
+    '2a00:1450:4001:81b::200e',
+    '::ffff:8.8.8.8',
+  ])('accepts %s', (ip) => {
+    expect(isPublicIp(ip)).toBe(true);
+  });
+
+  it.each([
+    // loopback, unspecified
+    '127.0.0.1',
+    '127.255.255.254',
+    '0.0.0.0',
+    '0.1.2.3',
+    '::1',
+    '::',
+    // RFC 1918
+    '10.0.0.1',
+    '10.255.255.255',
+    '172.16.0.1',
+    '172.31.255.255',
+    '192.168.0.1',
+    // link-local and the cloud metadata address
+    '169.254.0.1',
+    '169.254.169.254',
+    'fe80::1',
+    'febf::1',
+    // CGNAT
+    '100.64.0.1',
+    '100.127.255.255',
+    // unique-local, site-local
+    'fc00::1',
+    'fdff:ffff::1',
+    'fec0::1',
+    // multicast, broadcast, reserved
+    '224.0.0.1',
+    '239.255.255.255',
+    '240.0.0.1',
+    '255.255.255.255',
+    'ff02::1',
+    // documentation, benchmarking, protocol assignments
+    '192.0.2.1',
+    '198.51.100.1',
+    '203.0.113.1',
+    '198.18.0.1',
+    '192.0.0.1',
+    '2001:db8::1',
+    // IPv4 hidden inside IPv6
+    '::ffff:127.0.0.1',
+    '::ffff:10.0.0.1',
+    '::ffff:169.254.169.254',
+    '::127.0.0.1',
+    '64:ff9b::a00:1',
+    '2002:a00:1::1',
+    '2001::1',
+  ])('refuses %s', (ip) => {
+    expect(isPublicIp(ip)).toBe(false);
+  });
+
+  it('fails closed for anything that is not a bare address', () => {
+    for (const value of [null, undefined, '', 'localhost', 'example.com', '[::1]', 'fe80::1%eth0'])
+      expect(isPublicIp(value)).toBe(false);
+    for (const value of ['1.1.1.1:443', '0x7f.0.0.1', '2130706433', '017700000001', '1.1.1'])
+      expect(isPublicIp(value)).toBe(false);
   });
 });

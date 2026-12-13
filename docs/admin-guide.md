@@ -4,7 +4,7 @@ This guide is for the people who run the gateway's dashboard: first-run setup, M
 
 Related: [User guide](user-guide.md) · [Proxmox connector](proxmox.md) · [Security](security.md)
 
-Contents: [Concepts](#concepts) · [First run](#first-run) · [Create a server](#create-a-server) · [Server pages](#server-pages) · [Users](#users) · [Groups](#groups) · [Permissions](#permissions) · [Re-authentication](#re-authentication) · [Audit log](#audit-log) · [Settings](#settings) · [Proxy diagnostics](#proxy-diagnostics) · [Troubleshooting](#troubleshooting)
+Contents: [Concepts](#concepts) · [First run](#first-run) · [Create a server](#create-a-server) · [Server pages](#server-pages) · [User-owned servers](#user-owned-servers) · [Users](#users) · [Groups](#groups) · [Permissions](#permissions) · [Re-authentication](#re-authentication) · [Audit log](#audit-log) · [Settings](#settings) · [Proxy diagnostics](#proxy-diagnostics) · [Troubleshooting](#troubleshooting)
 
 Examples use `gateway.example.com` (the gateway) and `pve.example.com` (a Proxmox node).
 
@@ -16,6 +16,7 @@ Examples use `gateway.example.com` (the gateway) and `pve.example.com` (a Proxmo
 - **Caps.** The server's **risk cap**, the per-tool **switches**, and a token's **risk limit** and **server restriction**. Caps always win over grants.
 - **Token.** A personal access token that a user creates (for a service account, an administrator creates it). Clients send it as `Authorization: Bearer <token>`. It never grants more than its account's own access.
 - **Administrator role.** Manages the dashboard only. It gives **no** MCP access. An administrator who wants to use a server needs an explicit grant (the dashboard offers **Grant to myself**, and the grant is audited as a self-grant).
+- **User-owned server.** A server a user created for themselves under **My servers**. It belongs to that user alone: no administrator, group or grant can see, use or change it. See [User-owned servers](#user-owned-servers). Everything else in this guide is about the shared servers administrators manage.
 
 The request path: a client calls `/mcp/<slug>` with its token. The gateway checks the token, the server, the caps and the grants, lists or calls only permitted tools, writes every tool call to the audit log, and talks to the upstream system with the server's stored credential.
 
@@ -168,6 +169,26 @@ A summary of the last 24 hours (**Allowed**, **Denied**, **Errors**), the latest
 - **Availability.** **Disable server** is the emergency stop. From the next request the endpoint answers `404` to everyone, including holders of valid grants. Nothing is deleted: grants and tokens stay, and **Enable server** brings it back (after a fresh confirmation, because every grant works again at once). Disabled servers also disappear from users' **My servers**.
 - **Delete server.** Wipes the stored credentials and stops the endpoint for good. The slug stays reserved forever, so no client can end up on a different system under the same address. The audit history is kept. You must type the slug and confirm your identity.
 
+## User-owned servers
+
+Besides the shared servers you manage, every person can create MCP servers of their own under **My servers → Create my own server**, with the same connectors, wizard and caps (see the [User guide](user-guide.md#your-own-servers)). You decide in **Settings → User-owned servers** whether they may, and how many.
+
+Such a server belongs to its owner alone:
+
+- **Administrators have no rights on it.** It does not appear in **MCP servers**, on user pages, in the audit filters or anywhere else in the administration, and its pages and `/mcp/<slug>` answer `404` to everyone but the owner, including administrators. The administrator role cannot change that.
+- **Grants are refused.** Nobody but the owner can use it; there is no **Access** tab, and the gateway refuses any grant on it. The owner needs no grant. The server's own caps (enabled, risk cap, tool switches) and the token's limits still apply.
+- **Its slug** is a prefix the owner chooses (or the connector name) followed by eight random characters, for example `proxmox-k3x9q2ab`, so users cannot guess or collide with each other's endpoints.
+- **Its audit trail is private.** Tool calls on it are not listed in **Audit log → Tool calls**. Configuration changes appear in **Admin events** as `user_instance.*` (who, when, which action) without the server's slug or the change; the owner sees the details on the server's **Activity** tab.
+- **Deleting the user deletes their servers** for good, with their credentials and configuration. Disabling the user stops their tokens and therefore every use of their servers.
+
+What you can still do: switch the feature off, lower the limit, keep private network targets blocked, disable or delete the user, and revoke the user's tokens on their user page. A token restricted to a user-owned server shows only "1 other" in its restrictions.
+
+### Private network targets
+
+By default a user-owned server may only connect to **public** addresses. The gateway refuses base URLs that point at loopback (`127.0.0.0/8`, `::1`), private (RFC 1918, unique-local `fc00::/7`), link-local (`169.254.0.0/16`, including cloud metadata endpoints, and `fe80::/10`), CGNAT, multicast or other non-public addresses. It checks the address when the server is saved or tested, and again on every connection, against the resolved IP, so DNS tricks and redirects cannot get around it.
+
+**Allow private network targets for user-owned servers** lifts that rule. Turn it on only if every user may reach every system on the gateway's networks: anyone with an account can then point a server at internal hosts, the gateway host itself, or a metadata service, and use the gateway to probe or call them with credentials of their choosing. Turning it on needs a fresh confirmation; turning it off applies to new connections at once. Shared servers you create yourself are not affected by this setting.
+
 ## Users
 
 **Users** lists accounts and filters them by search, role, status and kind. **New user** creates one.
@@ -187,7 +208,7 @@ Creating a person shows an **invite link**. Send it to them through a channel yo
 
 ### User page
 
-The page shows profile data, tokens (with last use and address; you can revoke them, and create them for a service account), group memberships and **Effective access**: which tools the user may use on each server and where the access comes from. Use it to answer "why can or can't this person do X?".
+The page shows profile data, tokens (with last use and address; you can revoke them, and create them for a service account), group memberships and **Effective access**: which tools the user may use on each server and where the access comes from. Use it to answer "why can or can't this person do X?". Servers the user created for themselves are not shown (see [User-owned servers](#user-owned-servers)).
 
 Actions on the page:
 
@@ -197,7 +218,7 @@ Actions on the page:
 | **Disable** / **Enable**                       | A disabled account cannot sign in, its sessions end, and its tokens stop working. Grants are kept. Changing an administrator's status needs a fresh confirmation.                                             |
 | **New invite link**                            | Password reset. For an administrator it needs a fresh confirmation.                                                                                                                                           |
 | **Reset two-factor**                           | Removes the authenticator and all recovery codes and ends all sessions. The person enrolls again at the next sign-in. Always needs a fresh confirmation.                                                      |
-| **Delete user**                                | Removes the account with its tokens, sessions, memberships and direct grants. Audit entries stay. Type the username; needs a fresh confirmation. Disable the account instead if you want to keep the history. |
+| **Delete user**                                | Removes the account with its tokens, sessions, memberships, direct grants and the servers the user created for themselves. Audit entries stay. Type the username; needs a fresh confirmation. Disable the account instead if you want to keep the history. |
 
 The gateway always keeps one administrator who can sign in. Disabling, demoting or deleting the last one is refused with "This is the last administrator who can sign in", and an administrator who cannot sign in cannot be removed while no other administrator can ("No other administrator can sign in, so this administrator cannot be removed"). Create or promote another administrator first.
 
@@ -309,7 +330,7 @@ The reason: these actions widen access, change which server receives a credentia
 | Servers         | Creating a server in insecure TLS mode; changing the base URL; rotating credentials; changing any TLS setting; deleting a server; raising the risk cap; switching a write or destructive tool back on (one or in bulk); enabling a disabled server. |
 | Access          | Adding or extending a grant at write level or above (a grant that includes destructive tools also needs the slug typed); adding a member to a group whose grants reach write level or above. |
 | Users           | Creating an administrator; changing anyone's role; disabling or enabling an administrator; resetting an administrator's password; deleting a user; resetting two-factor; creating a token for a service account. |
-| Settings        | Lowering the audit retention; allowing service-account tokens that never expire.                                                                                                            |
+| Settings        | Lowering the audit retention; allowing service-account tokens that never expire; allowing private network targets for user-owned servers.                                                   |
 | Your own tokens | Creating or rotating a token without a risk limit (or with the destructive limit); regenerating recovery codes.                                                                              |
 
 No confirmation is needed to take access away or to stop things: removing a grant, removing a group member, disabling a server (the emergency stop), switching tools off, lowering the risk cap, revoking tokens, disabling a regular user.
@@ -339,7 +360,7 @@ Users see their own calls under **My activity**, without deny reasons.
 
 ## Settings
 
-**Settings** has three parts. Changes apply without a restart, and each one is recorded as `settings.update`.
+**Settings** has these parts. Changes apply without a restart, and each one is recorded as `settings.update`.
 
 **Sessions, tokens and retention**
 
@@ -351,6 +372,14 @@ Users see their own calls under **My activity**, without deny reasons.
 | Maximum token lifetime | 365 days | 1 to 3650 days    | No token can live longer. Existing tokens keep their expiry.                                  |
 | Audit log retention    | 90 days  | 30 to 3650 days   | Older audit rows are deleted for good by a daily job. Lowering it needs a fresh confirmation. |
 | Allow service-account tokens that never expire | Off | on / off | Lets administrators choose **Never expires** for a service account's token. Personal tokens always expire. Turning it on needs a fresh confirmation; turning it off does not change existing tokens. |
+
+**User-owned servers**
+
+| Setting                                                | Default | Range       | Meaning                                                                                                                                                                                                   |
+| ------------------------------------------------------ | ------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Let users create their own servers                     | On      | on / off    | Every person may create servers under **My servers**. Turning it off only stops new ones: existing user-owned servers keep working and their owners can still change or delete them.                     |
+| Servers per user                                       | 10      | 1 to 100    | How many servers one person may own at a time; deleted ones do not count. Lowering it keeps existing servers but blocks new ones above the limit.                                                        |
+| Allow private network targets for user-owned servers   | Off     | on / off    | Lets user-owned servers connect to loopback, private and link-local addresses. Read [Private network targets](#private-network-targets) first. Turning it on needs a fresh confirmation.               |
 
 **Deployment** (read-only): the public base URL, the version and commit if the image provides them, and whether the database schema is up to date ("Migrations pending" means the application is newer than its database).
 
@@ -379,7 +408,7 @@ The gateway answers the same way for every token failure and for every reason a 
 | Response                                                    | Possible reasons                                                                                                                                              |
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `401` with `WWW-Authenticate: Bearer error="invalid_token"` | No `Authorization: Bearer` header, a mistyped or truncated token, an unknown, expired or revoked token, or a disabled user.                                   |
-| `404`                                                       | The slug does not exist (or has a typo), the server is disabled or deleted, the token is restricted to other servers, or the user has no grant on the server. |
+| `404`                                                       | The slug does not exist (or has a typo), the server is disabled or deleted, the token is restricted to other servers, the user has no grant on the server, or the server is someone else's own server. |
 | `403`                                                       | The `Host` does not match `PUBLIC_BASE_URL`, or a browser `Origin` is not in `MCP_ALLOWED_ORIGINS`.                                                           |
 | `405`                                                       | The client sent `GET` or `DELETE`. Only `POST` works.                                                                                                         |
 | `413`, `415`                                                | Body over 1 MiB, or the `Content-Type` is not `application/json`.                                                                                             |

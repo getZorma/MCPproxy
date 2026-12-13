@@ -29,8 +29,10 @@ const services = await getServices();
 
 `services` contains: `config` (`AppConfig`), `db`, `pool`, `secretBox`, `log`, `audit`
 (`DbAuditSink`), `settings` (`SettingsService`), `connectors` (`ConnectorRegistry`: `list()`,
-`get()`, `describe()` for the instance form), `instances`, `users`, `groups`, `grants`, `tokens`,
-`authenticator`, `policyEngine`, `explainAccess(userId)`, `auditLog` (`AuditLogQueries`),
+`get()`, `describe()` for the instance form), `instances` (admin-managed servers),
+`userInstances` (a user's own servers, see below), `users`, `groups`, `grants`, `tokens`,
+`authenticator`, `policyEngine`, `explainAccess(userId)`, `explainOwnAccess(actor)`, `auditLog`
+(`AuditLogQueries`),
 `rateLimits` (`counter`, `authFailures`, `calls`), `sessions` (`timeouts()`, `validate()`,
 `revoke()`, `hasConfirmedTotp()`), `login()` (a `LoginService` with the current timeouts),
 `setup` (`isRequired()`, `issueCode()`, `createFirstAdmin()`) and `checkInstanceHealth(signal)`.
@@ -44,6 +46,62 @@ permissions themselves. `services.tokens` works the same way but always for the 
 cap, or capped at destructive); `createForServiceAccount` always requires it and accepts
 `expiresAt: null` only while `token.service_account_no_expiry` is on. `rotate` keeps the name,
 caps, servers and expiry, and refuses expired and revoked tokens (`not_found`).
+
+## Users' own servers: `services.userInstances`
+
+Every user (any role) can have MCP servers of their own. They live in the same `instances` table
+with `owner_user_id` set, and the two services never overlap:
+
+- `services.instances` works on admin-managed servers only. A user-owned server is `not_found`
+  for it, also for administrators, by id and by slug, and is never listed.
+- `services.userInstances` (`UserInstanceService` from `@zorma/core`; the contract is documented
+  on the type) works on the acting user's own servers only. Anything else (unknown, somebody
+  else's, admin-managed) is the same `not_found`. Call it from pages and actions with
+  `requireUser()` / `action(schema, {}, …)`: **no `role: 'admin'`**, the service scopes by
+  `actor.userId`.
+
+```ts
+const { actor } = await requireUser();
+const services = await getServices();
+const mine = await services.userInstances.list(actor); // InstanceSummaryDto[]
+const limits = await services.userInstances.limits(actor); // { enabled, maxPerUser, used, allowPrivateTargets }
+const server = await services.userInstances.get(actor, slug); // by slug or id; not_found → notFound()
+
+export const createOwnServer = action(schema, {}, async (input, ctx) =>
+  unwrap(
+    await (await getServices()).userInstances.create(ctx.actor, {
+      ...input, // `slug` is only an optional prefix; read the final slug from the result
+      reauthenticated: ctx.reauthenticated,
+    }),
+  ),
+);
+```
+
+Methods mirror the admin service: `list`, `get`, `limits`, `create`, `update`, `rotateSecrets`,
+`setTls`, `setEnabled`, `setMaxRisk`, `delete` (soft), `probe` (before creating), `test` (stored
+server), `listTools`, `setToolEnabled`, `setToolsEnabledByRisk`, `listToolCalls`, `listEvents`.
+They accept the id or the slug, return the same DTOs (`InstanceDto.ownerUserId` is the owner) and
+apply the same re-authentication rules (pass `reauthenticated: ctx.reauthenticated`; use
+`{ reauth: true }` for delete, like the admin action). Failures to expect in addition:
+`forbidden` (creating while `user_instances.enabled` is off), `conflict` (personal limit
+reached), `rate_limited` (too many connection tests or creations), and `validation_failed` on
+`config.baseUrl` when the address is not allowed (private or unresolvable while
+`user_instances.allow_private_targets` is off).
+
+Rules for pages that show data to administrators:
+
+- Never read `instances`, `audit_tool_calls` or `grants` directly; the services apply the
+  ownership filters.
+- `services.explainAccess(userId)` (what an administrator sees of a user) never contains the
+  user's own servers; `services.explainOwnAccess(actor)` is for the user's own page and marks
+  them with `owned: true`.
+- `services.tokens.list(actor, { userId })` for another user leaves own-server entries out of
+  `instanceIds` and reports `hiddenInstanceCount`; a token whose list is entirely hidden has
+  `instanceIds: []` (still limited), not `null`.
+- `services.auditLog` never returns tool calls on users' own servers to administrators, and
+  returns `user_instance.*` admin events without `targetLabel` and `diff`.
+- Token forms: a user may put their own servers into a token's allow-list (`instanceIds`); ids
+  of other users' servers are answered like unknown ids.
 
 ## Pages: requiring a user or an admin
 
@@ -144,8 +202,9 @@ Use `{ reauth: true }` for actions that always need it; for services that decide
 (`createGrant`, `createInstance` with `tls.mode = 'insecure'`, `setTls`, `rotateSecrets`,
 `setMaxRisk` when raising, `setEnabled(true)`, `setToolEnabled`/`setToolsEnabledByRisk` when
 switching write or destructive tools on, user role changes, `tokens.create`, `tokens.rotate`,
-`tokens.createForServiceAccount`, …) pass `reauthenticated: ctx.reauthenticated` and let the
-service answer.
+`tokens.createForServiceAccount`, the same methods of `userInstances`, `settings.set` for
+`user_instances.allow_private_targets`, …) pass `reauthenticated: ctx.reauthenticated` and let
+the service answer.
 
 ### Sending the CSRF token from the client
 

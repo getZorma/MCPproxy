@@ -47,18 +47,21 @@ import {
   createGrantService,
   createGroupService,
   createInstanceService,
+  createUserInstanceService,
   createUserService,
   DbAuditSink,
   getConnectorRegistry,
   SettingsService,
-  systemActor,
   type Actor,
   type ConnectorRegistry,
   type GrantService,
   type GroupService,
   type InstanceService,
+  type InstanceServiceDeps,
   type PasswordHasher,
   type SessionRevoker,
+  type UserInstanceService,
+  type UserInstanceSettings,
   type UserService,
 } from '@zorma/core';
 import {
@@ -68,19 +71,21 @@ import {
   type Database,
 } from '@zorma/db';
 import { runWithConcurrency, type JobPool } from '@zorma/jobs';
-import {
-  ErrorCode,
-  newId,
-  Result,
-  type ApiTokenId,
-  type AppConfig,
-  type UserId,
-} from '@zorma/shared';
-import { and, eq, isNull } from 'drizzle-orm';
+import { ErrorCode, Result, type ApiTokenId, type AppConfig, type UserId } from '@zorma/shared';
+import { and, eq, isNull, or } from 'drizzle-orm';
 import { errorFields } from './logger';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+
+/**
+ * Per user: connection tests of own servers (each is an outbound connection to a host the user
+ * chose) and creations of own servers (rows are kept after deletion).
+ */
+export const USER_INSTANCE_LIMITS = {
+  connection_test: { limit: 20, windowMs: MINUTE },
+  create: { limit: 30, windowMs: HOUR },
+} as const;
 
 /** Parallel connection tests in one health-check run. */
 export const HEALTH_CHECK_CONCURRENCY = 4;
@@ -178,7 +183,32 @@ export function createServices(deps: ServiceDeps) {
   });
   const settings = new SettingsService(db, audit);
   const connectors = deps.connectors ?? getConnectorRegistry();
-  const instances: InstanceService = createInstanceService({ db, secretBox, audit, connectors });
+  /** The `user_instances.*` settings, as the instance services need them (cached for 5 s). */
+  async function userInstanceSettings(): Promise<UserInstanceSettings> {
+    const all = await settings.getAll();
+    return {
+      enabled: all['user_instances.enabled'],
+      maxPerUser: all['user_instances.max_per_user'],
+      allowPrivateTargets: all['user_instances.allow_private_targets'],
+    };
+  }
+  const rateCounter: DbRateLimiter = createDbRateLimiter(db);
+  const instanceDeps: InstanceServiceDeps = {
+    db,
+    secretBox,
+    audit,
+    connectors,
+    userInstanceSettings,
+    // What one user may make the gateway do with their own servers; administrators are not
+    // limited. Counted in `rate_counters`, so the limits survive a restart.
+    userRateLimit: async (userId, action) =>
+      (await rateCounter.hit(`user-instance:${action}:${userId}`, USER_INSTANCE_LIMITS[action]))
+        .allowed,
+  };
+  /** Admin-managed instances only; user-owned ones do not exist for this service. */
+  const instances: InstanceService = createInstanceService(instanceDeps);
+  /** A user's own instances (`UserInstanceService` in `@zorma/core`); every method is owner-scoped. */
+  const userInstances: UserInstanceService = createUserInstanceService(instanceDeps);
 
   // core's ports, implemented on top of @zorma/auth.
   const passwordHasher: PasswordHasher = {
@@ -210,7 +240,6 @@ export function createServices(deps: ServiceDeps) {
     db,
     deps.policyCacheTtlMs === undefined ? {} : { ttlMs: deps.policyCacheTtlMs },
   );
-  const rateCounter: DbRateLimiter = createDbRateLimiter(db);
   const authFailures: AuthFailureLimiter = createAuthFailureLimiter(rateCounter);
   const calls: CallRateLimiter = deps.callRateLimiter ?? getCallRateLimiter();
   const auditLog = new AuditLogQueries(db);
@@ -355,7 +384,12 @@ export function createServices(deps: ServiceDeps) {
       });
     },
 
-    /** The acting user's tokens; admins may list another user's. */
+    /**
+     * The acting user's tokens; admins may list another user's. In that case the entries of an
+     * allow-list that are the other user's own servers are not named: they are left out of
+     * `instanceIds` and counted in `hiddenInstanceCount` (a token limited to such servers only
+     * has `instanceIds: []`, not `null`).
+     */
     async list(actor: UserActor, options: { userId?: UserId; includeRevoked?: boolean } = {}) {
       const owner = options.userId ?? actor.userId;
       if (owner !== actor.userId && actor.role !== 'admin') {
@@ -365,7 +399,10 @@ export function createServices(deps: ServiceDeps) {
         });
       }
       return Result.ok(
-        await listTokens(db, owner, { includeRevoked: options.includeRevoked ?? false }),
+        await listTokens(db, owner, {
+          includeRevoked: options.includeRevoked ?? false,
+          hideOwnedInstances: owner !== actor.userId,
+        }),
       );
     },
 
@@ -463,19 +500,26 @@ export function createServices(deps: ServiceDeps) {
   /**
    * Probes every enabled, non-deleted instance with its stored secrets (at most
    * {@link HEALTH_CHECK_CONCURRENCY} at a time) and records `last_test_*`. For the
-   * `instances.health-check` job.
+   * `instances.health-check` job. User-owned instances are included (under their target-address
+   * policy) unless their owner is disabled: a disabled account's servers are not contacted.
    */
   async function checkInstanceHealth(signal: AbortSignal): Promise<void> {
     const rows = await db
       .select({ id: instancesTable.id })
       .from(instancesTable)
-      .where(and(eq(instancesTable.enabled, true), isNull(instancesTable.deletedAt)));
+      .leftJoin(usersTable, eq(usersTable.id, instancesTable.ownerUserId))
+      .where(
+        and(
+          eq(instancesTable.enabled, true),
+          isNull(instancesTable.deletedAt),
+          or(isNull(instancesTable.ownerUserId), eq(usersTable.status, 'active')),
+        ),
+      );
     if (rows.length === 0) return;
-    const actor = systemActor(newId(), 'health-check');
     const results = await runWithConcurrency(
       rows,
       HEALTH_CHECK_CONCURRENCY,
-      async ({ id }) => instances.probeExisting(actor, id),
+      async ({ id }) => instances.probeForHealth(id),
       signal,
     );
     let failing = 0;
@@ -504,14 +548,24 @@ export function createServices(deps: ServiceDeps) {
     settings,
     connectors,
     instances,
+    userInstances,
     users,
     groups,
     grants,
     tokens,
     authenticator,
     policyEngine,
-    /** Per instance: which tools the user may use and through which grants (token caps ignored). */
+    /**
+     * Per admin-managed instance: which tools the user may use and through which grants (token
+     * caps ignored). Never contains the user's own servers, so it is safe to show to an
+     * administrator looking at somebody else.
+     */
     explainAccess: (userId: UserId) => explainAccess(db, userId),
+    /**
+     * The same for the acting user themselves, plus the servers they own (`owned: true`, no
+     * grants). Only ever for the actor: nobody else may learn that those servers exist.
+     */
+    explainOwnAccess: (actor: UserActor) => explainAccess(db, actor.userId, { includeOwned: true }),
     auditLog,
     rateLimits: { counter: rateCounter, authFailures, calls },
     sessions,

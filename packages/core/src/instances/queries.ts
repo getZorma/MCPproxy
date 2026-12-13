@@ -4,10 +4,15 @@ import { and, asc, eq, isNull, like, sql } from 'drizzle-orm';
 import type { Actor } from '../actor.ts';
 import { fail, forbidden, isAdmin, notFound } from './errors.ts';
 import {
-  loadRow,
+  accessCondition,
+  accessFor,
+  loadInAccess,
   loadWithType,
+  locate,
   parseInstanceId,
+  targetsFor,
   toDto,
+  type AccessMode,
   type InstanceServiceDeps,
 } from './internal.ts';
 import { nextFreeSlug, slugBase } from './slug.ts';
@@ -19,10 +24,17 @@ import type {
   InstanceToolDto,
 } from './types.ts';
 
-export function createQueries(deps: InstanceServiceDeps) {
+/**
+ * The read side of one set of instances (see `AccessMode`): `admin` returns admin-managed
+ * instances only, `owner` only the acting user's own. A row of the other set is "not found".
+ */
+export function createQueries(deps: InstanceServiceDeps, mode: AccessMode = 'admin') {
   const { db, connectors } = deps;
 
-  /** `proxmox-1`, `proxmox-2`, …; skips slugs of existing and soft-deleted instances. */
+  /**
+   * `proxmox-1`, `proxmox-2`, …; skips slugs of existing and soft-deleted instances.
+   * Administrators only (user-owned slugs are generated, never suggested).
+   */
   async function suggestSlug(
     actor: Actor,
     connectorType: string,
@@ -44,12 +56,18 @@ export function createQueries(deps: InstanceServiceDeps) {
     actor: Actor,
     options: { includeDeleted?: boolean } = {},
   ): Promise<Result<InstanceSummaryDto[], InstanceError>> {
-    if (!isAdmin(actor)) return forbidden();
+    const access = accessFor(mode, actor);
+    if (!access.ok) return access;
     const rows = await db
       .select({ instance: instances, connectorDisplayName: connectorTypes.displayName })
       .from(instances)
       .innerJoin(connectorTypes, eq(instances.connectorTypeId, connectorTypes.id))
-      .where(options.includeDeleted ? undefined : isNull(instances.deletedAt))
+      .where(
+        and(
+          accessCondition(access.value),
+          options.includeDeleted ? undefined : isNull(instances.deletedAt),
+        ),
+      )
       .orderBy(asc(instances.slug));
 
     const totals = await db
@@ -92,9 +110,13 @@ export function createQueries(deps: InstanceServiceDeps) {
     actor: Actor,
     idOrSlug: string,
   ): Promise<Result<InstanceDto, InstanceError>> {
-    if (!isAdmin(actor)) return forbidden();
+    const access = accessFor(mode, actor);
+    if (!access.ok) return access;
     const id = parseInstanceId(idOrSlug);
-    const found = await loadWithType(db, id ? eq(instances.id, id) : eq(instances.slug, idOrSlug));
+    const found = await loadWithType(
+      db,
+      and(id ? eq(instances.id, id) : eq(instances.slug, idOrSlug), accessCondition(access.value)),
+    );
     return found ? Result.ok(toDto(found.instance, found.connectorDisplayName)) : notFound();
   }
 
@@ -103,10 +125,10 @@ export function createQueries(deps: InstanceServiceDeps) {
     actor: Actor,
     instanceId: string,
   ): Promise<Result<InstanceToolDto[], InstanceError>> {
-    if (!isAdmin(actor)) return forbidden();
-    const id = parseInstanceId(instanceId);
-    if (!id) return notFound();
-    const row = await loadRow(db, id);
+    const guarded = await locate(db, mode, actor, instanceId);
+    if (!guarded.ok) return guarded;
+    const { id } = guarded.value;
+    const row = await loadInAccess(db, id, guarded.value.access);
     if (!row) return notFound();
 
     const catalogue = await db
@@ -147,6 +169,10 @@ export function createQueries(deps: InstanceServiceDeps) {
    * For the MCP gateway (no actor; callers are request handlers that already authenticated the
    * token). Returns null for an unknown slug. Never decrypts: the sealed secret is returned as is.
    * One primary-key lookup; tool switches and `max_risk` are applied by the policy engine.
+   *
+   * Returns user-owned instances too, with `ownerUserId` set: the gateway answers everybody but
+   * the owner as if the slug did not exist. For those, `tls.targets` carries the target-address
+   * policy from the `user_instances.allow_private_targets` setting.
    */
   async function getGatewayView(slug: string): Promise<GatewayInstanceView | null> {
     const [row] = await db.select().from(instances).where(eq(instances.slug, slug)).limit(1);
@@ -154,9 +180,11 @@ export function createQueries(deps: InstanceServiceDeps) {
     const tls: GatewayInstanceView['tls'] = { mode: row.tlsMode };
     if (row.tlsCaPem) tls.caPem = row.tlsCaPem;
     if (row.tlsFingerprintSha256) tls.fingerprintSha256 = row.tlsFingerprintSha256.toString('hex');
+    if ((await targetsFor(deps, row.ownerUserId)) === 'public') tls.targets = 'public';
     return {
       id: row.id,
       slug: row.slug,
+      ownerUserId: row.ownerUserId,
       connectorType: row.connectorTypeId,
       enabled: row.enabled,
       deleted: row.deletedAt !== null,

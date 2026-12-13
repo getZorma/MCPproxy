@@ -13,5 +13,11 @@ export default async function ToolsPage({ params }: { params: Promise<{ slug: st
   const services = await getServices();
   const tools = await services.instances.listInstanceTools(actor, server.id);
   if (!tools.ok) notFound();
-  return <ToolsPanel serverId={server.id} maxRisk={server.maxRisk} tools={tools.value} />;
+  return (
+    <ToolsPanel
+      server={{ id: server.id, slug: server.slug }}
+      maxRisk={server.maxRisk}
+      tools={tools.value}
+    />
+  );
 }

@@ -4,6 +4,7 @@ import {
   bigint,
   boolean,
   check,
+  index,
   json,
   mysqlEnum,
   mysqlTable,
@@ -26,7 +27,8 @@ import { users } from './users.ts';
 
 /**
  * MCP server instances. Never hard-deleted: soft delete sets `deleted_at`, wipes the secrets and
- * keeps the slug reserved (the slug is immutable and never reused).
+ * keeps the slug reserved (the slug is immutable and never reused). The only rows that ever
+ * disappear are user-owned instances (`owner_user_id`), together with their owner.
  */
 export const instances = mysqlTable(
   'instances',
@@ -58,11 +60,21 @@ export const instances = mysqlTable(
     createdBy: uuid('created_by')
       .$type<UserId>()
       .references(() => users.id, { onDelete: 'set null' }),
+    /**
+     * NULL = managed by administrators and reached through grants. Set = owned by this user:
+     * only the owner has any rights on it (no administrator, no grant, no group). Never changes
+     * after creation. Deleting the owner removes the row (the one exception to "never
+     * hard-deleted"): nobody else may ever see its configuration.
+     */
+    ownerUserId: uuid('owner_user_id')
+      .$type<UserId>()
+      .references(() => users.id, { onDelete: 'cascade' }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     deletedAt: datetime3('deleted_at'),
   },
-  () => [
+  (t) => [
+    index('ix_instances_owner').on(t.ownerUserId, t.deletedAt),
     check(
       'ck_instances_slug',
       sql`CHAR_LENGTH(slug) BETWEEN 3 AND 48 AND REGEXP_LIKE(slug, '^[a-z0-9]+(-[a-z0-9]+)*$', 'c')`,

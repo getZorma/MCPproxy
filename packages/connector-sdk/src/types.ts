@@ -4,6 +4,14 @@ import type { Logger } from './logger.ts';
 import type { ToolResult } from './tool-result.ts';
 
 /**
+ * Which addresses an upstream connection may reach. `'any'` (default): no restriction, for
+ * instances an administrator set up. `'public'`: only addresses on the public internet; loopback,
+ * link-local, private, CGNAT, unique-local and similar targets are refused, for base URLs that
+ * come from an ordinary user (see `address-guard.ts`).
+ */
+export type UpstreamTargets = 'any' | 'public';
+
+/**
  * Gateway-level TLS settings for gateway → upstream connections. Not part of a connector's
  * own config schema. Plain `http://` upstreams are refused by the gateway.
  */
@@ -13,6 +21,12 @@ export interface UpstreamTls {
   caPem?: string;
   /** Lowercase hex SHA-256 of the leaf certificate (no colons), set when `mode === 'pinned'`. */
   fingerprintSha256?: string;
+  /**
+   * Target-address policy, set by the gateway (never by a connector's own config). A connector
+   * only has to hand this object to `createUpstreamDispatcher` unchanged, which enforces it on
+   * every connection. Absent = `'any'`.
+   */
+  targets?: UpstreamTargets;
 }
 
 export type ProbeFailureKind = 'network' | 'tls' | 'auth' | 'timeout' | 'unexpected';

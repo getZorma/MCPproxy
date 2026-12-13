@@ -3,7 +3,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { getServices } from '@/lib/server/container';
 import { requireAdmin } from '@/lib/server/session';
 import { splitFields } from '@/lib/ui/connector-form';
-import { NewServerWizard, type WizardConnector } from './wizard';
+import { NewServerWizard, type WizardConnector } from '@/components/servers/new-server-wizard';
 
 export const metadata = { title: 'New MCP server' };
 

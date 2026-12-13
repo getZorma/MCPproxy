@@ -3,24 +3,18 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { cn } from '@/components/ui/cn';
-
-const TABS = [
-  { segment: 'overview', label: 'Overview' },
-  { segment: 'tools', label: 'Tools' },
-  { segment: 'access', label: 'Access' },
-  { segment: 'activity', label: 'Activity' },
-  { segment: 'settings', label: 'Settings' },
-] as const;
+import { isTabActive, scopeView, type ServerScope } from '@/lib/ui/server-scope';
 
 /** Tab navigation of one server. Plain links, so every tab is a real page. */
-export function ServerTabs({ slug }: { slug: string }) {
+export function ServerTabs({ slug, scope = 'admin' }: { slug: string; scope?: ServerScope }) {
   const pathname = usePathname();
+  const view = scopeView(scope);
   return (
     <nav aria-label="Server sections" className="border-b border-separator">
       <ul className="-mb-px flex gap-1 overflow-x-auto">
-        {TABS.map((tab) => {
-          const href = `/servers/${slug}/${tab.segment}`;
-          const active = pathname === href || pathname.startsWith(`${href}/`);
+        {view.tabs.map((tab) => {
+          const href = `${view.serverPath(slug)}/${tab.segment}`;
+          const active = isTabActive(pathname, href);
           return (
             <li key={tab.segment}>
               <Link
