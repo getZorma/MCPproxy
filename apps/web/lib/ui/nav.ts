@@ -17,6 +17,8 @@ export interface NavItem {
   href: string;
   label: string;
   icon: NavIcon;
+  /** Marks the item with a dot, for example Settings when a new version is available. */
+  attention?: string;
 }
 
 export interface NavSection {
@@ -43,10 +45,22 @@ export const ME_NAV: NavItem[] = [
   { href: '/me/activity', label: 'My activity', icon: 'activity' },
 ];
 
+export interface NavOptions {
+  /** A newer version of the gateway is available; shown to admins as a dot on Settings. */
+  updateAvailable?: boolean;
+}
+
 /** Sections visible to a role. The admin section never appears for plain users. */
-export function navFor(role: UserRole): NavSection[] {
+export function navFor(role: UserRole, options: NavOptions = {}): NavSection[] {
   const sections: NavSection[] = [];
-  if (role === 'admin') sections.push({ id: 'admin', label: 'Administration', items: ADMIN_NAV });
+  if (role === 'admin') {
+    const items = ADMIN_NAV.map((item) =>
+      item.href === '/settings' && options.updateAvailable
+        ? { ...item, attention: 'Update available' }
+        : item,
+    );
+    sections.push({ id: 'admin', label: 'Administration', items });
+  }
   sections.push({ id: 'me', label: 'Me', items: ME_NAV });
   return sections;
 }

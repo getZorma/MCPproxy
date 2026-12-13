@@ -31,6 +31,10 @@ services:
       TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
       ADMIN_ALLOWED_CIDRS: ${ADMIN_ALLOWED_CIDRS:-}
+      # Updates from the dashboard: where new versions are published, and how the app reaches the updater service
+      # (written by setup.sh; an empty UPDATER_TOKEN means the updater is off).
+      ZORMA_RELEASE_URL: ${ZORMA_RELEASE_URL:-}
+      UPDATER_TOKEN: ${UPDATER_TOKEN:-}
     secrets:
       - master_key
     stop_grace_period: 30s # in-flight MCP requests get 20 seconds to finish
@@ -66,6 +70,38 @@ services:
       timeout: 5s
       retries: 30
       start_period: 30s
+
+  # Updates from the dashboard. It has access to the Docker socket and therefore, in effect, root rights on the host.
+  # That is why it accepts only two requests (status; "update to the newest version", logged in with UPDATER_TOKEN)
+  # and is reachable only inside the Docker network. Switch it off: ./setup.sh --no-updater (updates then only with
+  # ./setup.sh update). It runs only with the profile "updater" (COMPOSE_PROFILES in the .env, set by setup.sh).
+  updater:
+    image: ${ZORMA_UPDATER_IMAGE:?ZORMA_UPDATER_IMAGE is missing in .env - run setup.sh}
+    profiles: ['updater']
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      UPDATER_TOKEN: ${UPDATER_TOKEN:-}
+      ZORMA_DIR: ${ZORMA_DIR:-/opt/zorma-mcp}
+      ZORMA_UPDATER_IMAGE: ${ZORMA_UPDATER_IMAGE}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # The installation folder is mounted at the same path as on the host, so that Compose finds the bind mounts (./data)
+      - ${ZORMA_DIR:-/opt/zorma-mcp}:${ZORMA_DIR:-/opt/zorma-mcp}:ro
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:8090/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
 
 secrets:
   master_key:

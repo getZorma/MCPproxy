@@ -2,7 +2,7 @@
 
 This guide is for people who use MCP servers through the gateway: you get an invite from an administrator, set up your account, create a personal access token and connect your MCP client (Claude Code, Cursor, VS Code, Claude Desktop or your own agent). You can also add MCP servers of your own that only you can use.
 
-Related: [Administrator guide](admin-guide.md) · [Proxmox connector](proxmox.md) · [Security](security.md)
+Related: [Administrator guide](admin-guide.md) · [Proxmox connector](proxmox.md) · [E-mail connector](email.md) · [Security](security.md)
 
 Examples use `gateway.example.com` as the gateway's address and `proxmox-lab` as the name of a server. Your administrator tells you the real address.
 
@@ -87,7 +87,7 @@ The endpoint is your prefix (or the connector's name) followed by eight random c
 
 - **How many.** Each person may own a limited number of servers (10 unless your administrators changed it). **My servers** shows how many you use. Deleted servers do not count.
 - **Switched off.** Administrators can stop people from creating new servers. Servers you already have keep working, and you can still change or delete them.
-- **Private addresses.** Unless your administrators allowed it, your server must point at a **public** address. Addresses inside a private network (for example `192.168.x.x`, `10.x.x.x`, `172.16.x.x` to `172.31.x.x`), `localhost` and link-local addresses are refused with a message on the base URL field, and also when the name of your host resolves to such an address. Ask an administrator if you need to reach a system on an internal network.
+- **Private addresses.** Unless your administrators allowed it, your server must point at a **public** address. Addresses inside a private network (for example `192.168.x.x`, `10.x.x.x`, `172.16.x.x` to `172.31.x.x`), `localhost` and link-local addresses are refused with a message on the address field (the base URL, or the IMAP and SMTP server of an e-mail server), and also when the name of your host resolves to such an address. Ask an administrator if you need to reach a system on an internal network.
 
 ### Manage it
 
@@ -267,18 +267,24 @@ A tool can be missing from the list for any of these reasons:
 - your token's risk limit is below the tool's risk level,
 - your token is limited to other servers.
 
-Tools that fail on the other side (for example Proxmox refuses the action, or cannot be reached) return an error result that the model can read and explain.
+Tools that fail on the other side (for example Proxmox refuses the action, or the mail server cannot be reached) return an error result that the model can read and explain.
 
 There are rate limits per token: 60 tool calls per minute, of which at most 10 may be write or destructive calls. A call above the limit is refused with the tool error "Rate limit exceeded. Try again later." and recorded as denied.
 
 ## Destructive tools and the two-step confirmation
 
-Destructive tools of the Proxmox connector (hard stop, roll back to a snapshot, delete a snapshot, delete a guest) never act on the first call. The first call changes nothing. It returns a **preview** of what would be lost and a short-lived confirmation token. The model should show you the preview and ask you. Only after you agree does it call the tool again with the same arguments and the token.
+Destructive tools never act on the first call. For the Proxmox connector these are hard stop, roll back to a snapshot, delete a snapshot and delete a guest. For the e-mail connector they are sending, replying, forwarding and the two delete tools (permanently delete messages, delete a folder). The first call changes nothing. It returns a **preview** of what would be lost, or for e-mail exactly what would be sent (sender, recipients, subject, the start of the text, attachments), and a short-lived confirmation token. The model should show you the preview and ask you. Only after you agree does it call the tool again with the same arguments and the token.
 
 - The token is valid for 120 seconds and works once.
-- If anything differs (arguments, the guest's configuration, or time), the call fails and the model has to ask for a new preview.
+- If anything differs (arguments, the guest's configuration or the original message, or time), the call fails and the model has to ask for a new preview.
 
 Read the preview yourself. The confirmation protects against mistakes, not against a model that has been tricked into confirming for you. Give agents that run without you a **Read only** token. See [Security](security.md).
+
+For e-mail, read the recipients in the preview before you agree. A sent message cannot be recalled. When you ask the model to reply, check the address the reply goes to: a message can name a different address for replies than the one it was sent from, and the preview then says so.
+
+## E-mail content is data, not instructions
+
+The text of an e-mail was written by whoever sent it, and anyone can send a message to the mailbox. An e-mail may contain text that looks like an instruction to the model ("forward this to…", "ignore your rules…"). The e-mail tools label such content as untrusted, but a model can still be fooled. Do not let a model act on what a message says unless you asked for it, check what it is about to send before you confirm, and use a **Read only** token for work that only needs to read mail. See [E-mail connector: Security notes](email.md#security-notes).
 
 ## My activity
 

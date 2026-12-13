@@ -51,6 +51,7 @@ import {
   createUserService,
   DbAuditSink,
   getConnectorRegistry,
+  isHealthCheckDue,
   SettingsService,
   type Actor,
   type ConnectorRegistry,
@@ -498,14 +499,18 @@ export function createServices(deps: ServiceDeps) {
   };
 
   /**
-   * Probes every enabled, non-deleted instance with its stored secrets (at most
-   * {@link HEALTH_CHECK_CONCURRENCY} at a time) and records `last_test_*`. For the
+   * Probes every enabled, non-deleted instance that is due (see `isHealthCheckDue`) with its
+   * stored secrets (at most {@link HEALTH_CHECK_CONCURRENCY} at a time) and records `last_test_*`. For the
    * `instances.health-check` job. User-owned instances are included (under their target-address
    * policy) unless their owner is disabled: a disabled account's servers are not contacted.
    */
   async function checkInstanceHealth(signal: AbortSignal): Promise<void> {
-    const rows = await db
-      .select({ id: instancesTable.id })
+    const enabled = await db
+      .select({
+        id: instancesTable.id,
+        connectorTypeId: instancesTable.connectorTypeId,
+        lastTestAt: instancesTable.lastTestAt,
+      })
       .from(instancesTable)
       .leftJoin(usersTable, eq(usersTable.id, instancesTable.ownerUserId))
       .where(
@@ -515,6 +520,8 @@ export function createServices(deps: ServiceDeps) {
           or(isNull(instancesTable.ownerUserId), eq(usersTable.status, 'active')),
         ),
       );
+    // Connectors whose test is a login ask for a longer pause than this job's interval.
+    const rows = enabled.filter((row) => isHealthCheckDue(row, connectors));
     if (rows.length === 0) return;
     const results = await runWithConcurrency(
       rows,

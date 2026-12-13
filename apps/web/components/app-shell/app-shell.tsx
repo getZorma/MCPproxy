@@ -13,6 +13,8 @@ import { UserMenu } from './user-menu';
 export interface AppShellProps {
   user: CurrentUser;
   signOutAction?: () => Promise<void>;
+  /** A newer version of the gateway is available (admins see a dot on Settings). */
+  updateAvailable?: boolean;
   children: ReactNode;
 }
 
@@ -21,8 +23,8 @@ export interface AppShellProps {
  * menu and theme toggle. Navigation is derived from the user's role; hiding the admin section is a
  * convenience, every admin page and action still checks the role on the server.
  */
-export function AppShell({ user, signOutAction, children }: AppShellProps) {
-  const sections = navFor(user.role);
+export function AppShell({ user, signOutAction, updateAvailable, children }: AppShellProps) {
+  const sections = navFor(user.role, { updateAvailable });
   const drawer = useOverlayState();
 
   return (

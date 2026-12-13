@@ -31,5 +31,21 @@ describe('connector registry', () => {
         expect.objectContaining({ name: 'tokenSecret', secret: true }),
       ]),
     );
+    expect(getConnector('email')?.displayName).toBe('E-mail (IMAP/SMTP)');
+    const email = listConnectorDescriptions().find((d) => d.type === 'email');
+    expect(email?.endpointKeys).toEqual(['imapHost', 'imapPort', 'smtpHost', 'smtpPort']);
+    expect(email?.fields).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'imapHost', kind: 'string', required: true }),
+        expect.objectContaining({ name: 'imapPort', kind: 'number', defaultValue: 993 }),
+        expect.objectContaining({
+          name: 'imapSecurity',
+          kind: 'enum',
+          options: ['tls', 'starttls'],
+        }),
+        expect.objectContaining({ name: 'saveSentCopy', kind: 'boolean', defaultValue: true }),
+        expect.objectContaining({ name: 'password', secret: true, required: true }),
+      ]),
+    );
   });
 });

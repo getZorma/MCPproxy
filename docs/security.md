@@ -2,7 +2,7 @@
 
 This page is for operators. It says what the gateway protects, what it cannot protect, and what you have to do yourself. Read it before you give agents access to anything that can change state.
 
-Related: [Deployment](deployment.md) (proxy requirements, master key, backups, go-live checklist) · [Architecture](architecture.md) · [Administrator guide](admin-guide.md) · [Proxmox connector](proxmox.md)
+Related: [Deployment](deployment.md) (proxy requirements, master key, backups, go-live checklist) · [Architecture](architecture.md) · [Administrator guide](admin-guide.md) · [Proxmox connector](proxmox.md) · [E-mail connector](email.md)
 
 ## Summary
 
@@ -25,7 +25,7 @@ Related: [Deployment](deployment.md) (proxy requirements, master key, backups, g
 | Dashboard requests     | `Host` must be the public host. Non-`GET` requests need a same-origin `Origin` and a CSRF token. Optional IP allow-list (`ADMIN_ALLOWED_CIDRS`) for every dashboard path, including `/login`, `/setup` and `/invite/…`. Content Security Policy with a nonce on every page. |
 | Sensitive actions      | Need a fresh password and authenticator code (valid five minutes): widening access (grants at write level and above, raising a server's risk cap, switching write or destructive tools back on, enabling a server again), minting tokens that can use destructive tools and every service-account token, changing the credential or the TLS trust of a server, deleting things. Taking access away never needs it. See [Re-authentication](admin-guide.md#re-authentication). |
 | Accountability         | Every tool call and every dashboard change is written to the audit log, with the user, token and source address.                                                                                                                                                                    |
-| Users' own servers     | A server a user creates is theirs alone. The owner needs no grant; every limit still applies (enabled, risk cap, tool switches, the token's limits). Nobody else can see, change or call it: not administrators, not through grants or groups. To everybody else it answers like a server that does not exist. Its base URL is treated as untrusted: unless private targets are allowed in **Settings**, the gateway refuses to connect it to loopback, link-local (including the cloud metadata address), private, carrier-grade NAT, unique-local and other non-public addresses, when the URL is entered and on every connection. |
+| Users' own servers     | A server a user creates is theirs alone. The owner needs no grant; every limit still applies (enabled, risk cap, tool switches, the token's limits). Nobody else can see, change or call it: not administrators, not through grants or groups. To everybody else it answers like a server that does not exist. Its upstream address (the base URL, or the IMAP and SMTP servers of the e-mail connector) is treated as untrusted: unless private targets are allowed in **Settings**, the gateway refuses to connect it to loopback, link-local (including the cloud metadata address), private, carrier-grade NAT, unique-local and other non-public addresses, when the address is entered and on every connection (the e-mail connector opens its own IMAP and SMTP sockets and applies the same guard to them). |
 | Abuse limits           | 60 tool calls per minute per token, 10 of them write or destructive. A budget of failed token attempts per address. Request bodies up to 1 MiB. A 60-second limit per tool call. For users' own servers: a limit of servers per user (10 by default), 20 connection tests per minute and 30 new servers per hour per user.                                                                                                    |
 
 ## What the gateway cannot protect
@@ -34,24 +34,27 @@ Related: [Deployment](deployment.md) (proxy requirements, master key, backups, g
 
 An MCP client hands tool output to a language model, and the model decides what to call next. Text that reaches the model can contain instructions. In Proxmox, any person who can name or describe a guest, write a note, set a tag, or produce a task log can put text into the results of read tools such as `pve_guest_list`, `pve_guest_config` or `pve_task_log`. If the model obeys that text, it acts with the **user's** permissions.
 
+E-mail is the clearest case. Anyone in the world who can send a message to the mailbox can put text in front of the model: the subject, the sender's name, the body, an attachment. The e-mail connector labels every result that contains message data as untrusted (a `notice` field), removes invisible and bidirectional characters, drops hidden HTML and shows addresses as structured data, but it cannot stop a model from obeying a message, and a model that can send, reply or forward can be talked into leaking mail to a stranger. Sending, replying, forwarding and permanent deletion are destructive tools with the two-step confirmation, so an "up to write" grant never reaches them. Read [E-mail connector: Security notes](email.md#security-notes) before you give anyone access to a mailbox.
+
 The gateway checks permissions, not intentions. It cannot tell a legitimate call from an injected one. What you can do:
 
 1. **Give less.** Grant the lowest risk level that does the job. Set the server's **risk cap** to **Up to write** (or **Read only**) unless destructive tools are really needed.
-2. **Use read-only tokens for unattended agents.** A token with the **Read only** limit, restricted to one server and with a short expiry, cannot change anything even if the agent is fully compromised. Pair it with a Proxmox token that is read-only as well.
+2. **Use read-only tokens for unattended agents.** A token with the **Read only** limit, restricted to one server and with a short expiry, cannot change anything even if the agent is fully compromised. Pair it with a Proxmox token that is read-only as well. An agent that reads mail on its own should never hold a grant that can send.
 3. **Switch off tools you never want.** **Tools → Disable all destructive** removes them for everyone.
-4. **Keep the two-step confirmation meaningful.** Destructive Proxmox tools return a preview first and act only on a second call with a token. That helps only if a human reads the preview. A model that is allowed to confirm on its own can confirm an injected request too. Run destructive work only in clients that ask the user, and never in unattended agents.
-5. **Use protection in Proxmox.** The `protection` flag makes the four destructive tools refuse that guest. The write tools can switch the flag on (`pve_guest_create`, `pve_guest_config_update`) but never off, so a model cannot lift this guard. Also keep in mind that container feature flags (`nesting` and the like) widen what a container may do on the host kernel: only `nesting` can be set with the gateway's API token, and every such change is flagged in the tool result (`security_notes`) and recorded in the audit log.
+4. **Keep the two-step confirmation meaningful.** Destructive Proxmox tools, and the e-mail tools that send, reply, forward or delete, return a preview first and act only on a second call with a token. That helps only if a human reads the preview. A model that is allowed to confirm on its own can confirm an injected request too. Run destructive work only in clients that ask the user, and never in unattended agents.
+5. **Use protection in Proxmox.** The `protection` flag makes the four destructive tools refuse that guest. For e-mail, set **Allowed recipients** on the server so that a successful injection can only send to addresses you named.
 6. **Watch the audit log.** Unexpected tools, unusual arguments, or calls outside working hours are visible there.
 7. **Mind other tools in the same client.** Anything a model can read through the gateway it can also send somewhere else if the client has a web or email tool. Do not combine access to sensitive systems with tools that send data out in one agent.
 
 ### The upstream credential is shared
 
-Every user of a server reaches Proxmox with the same API token. Proxmox sees only that token: its own task log and audit cannot tell your users apart. The gateway's audit log is the record of who did what.
+Every user of a server reaches Proxmox with the same API token. Proxmox sees only that token: its own task log and audit cannot tell your users apart. The gateway's audit log is the record of who did what. The same holds for an e-mail server: every user acts as the one mailbox, the mail server sees a single login, and sent messages all come from the one configured address.
 
 Consequences:
 
 - The gateway is the **only** authorization boundary. Anyone who reaches the stored credential (a database dump together with the master key, a compromised gateway host, an administrator who rotates the credential to one they control) has everything the token can do, without limits from grants.
 - Create a **dedicated Proxmox user and a privilege-separated token** with only the privileges the enabled tools need, and nothing else. See [Proxmox connector](proxmox.md#prepare-proxmox). The connection test warns about `root@pam` tokens and about privileges the gateway never needs (`Permissions.Modify`, `User.Modify`, `Sys.Console`, guest-agent exec rights).
+- For e-mail, use a **dedicated mailbox** for the assistant and an app password where the provider offers them, not a person's main mailbox, and set **Allowed recipients** if the server may send. See [E-mail connector: Prepare a mailbox](email.md#prepare-a-mailbox).
 - Several servers on the same cluster with different tokens give you real separation (for example one read-only server for monitoring, one operations server for the team). Proxmox's own privileges cannot separate "write" from "destructive" for most tools, so the gateway's risk cap and grants are what keep them apart.
 - Rotate the token when someone who could read it leaves, and on a schedule. Rotation tests the new secret before it replaces the old one.
 
@@ -99,6 +102,7 @@ What remains even with the default:
 - **Tool results are not inspected.** The gateway passes results to the client unchanged (shortened to fit a size budget). It does not scan them for secrets or injected instructions.
 - **One replica.** Rate limits, confirmation tokens and caches live in the process. Do not run several replicas.
 - **The reverse proxy is part of the security boundary.** The gateway trusts the client address and host name that your proxy sets. A proxy that appends instead of overwrites `X-Forwarded-For` lets clients forge their address. See [Deployment](deployment.md#forwarded-headers-overwrite-never-append) and **Settings → Proxy diagnostics**.
+- **The updater service is root on the host, and it is on by default.** Updates from the dashboard run through the `updater` service, which holds the Docker socket. It accepts only two requests from the app (status; update to the newest release), is not published, and starting an update needs a fresh confirmation of password and code. An attacker who controls the app could still ask it to install the newest release, but nothing else. Who controls the Docker socket controls the host, so if that is not acceptable, switch it off on the server with `./setup.sh --no-updater` (`./setup.sh --updater` switches it on again). See [Deployment](deployment.md#updates-from-the-dashboard).
 - **The default deployment exposes the dashboard if you let it.** Expose only `/mcp/*` publicly and keep the dashboard private if you can.
 - **The dashboard allow-list includes the sign-in pages.** `ADMIN_ALLOWED_CIDRS` applies to every dashboard path, `/login`, `/setup` and `/invite/…` included. People outside the allowed networks cannot sign in, accept an invitation, finish an `admin-recover` link, or create and rotate their own tokens; they get `403`. Their existing tokens keep working on `/mcp/*`, which the allow-list does not cover. Give such users a VPN or another allowed network, or let an administrator create tokens for service accounts on their behalf.
 
@@ -145,7 +149,7 @@ For operators:
 
 **Application log** (standard output, JSON lines): start-up, configuration problems, job results and errors. It does not contain tokens, passwords, `Authorization` headers or API credentials. Keep it that way in your proxy: do not log request headers or bodies.
 
-The audit log holds personal data (usernames, addresses, client names, tool arguments that may name hosts and people). Set the retention period to what your policy allows, treat CSV exports as sensitive, and restrict who is an administrator.
+The audit log holds personal data (usernames, addresses, client names, tool arguments that may name hosts and people). For e-mail servers the arguments of a send or a draft are recorded, within the 4 KB cap, so recipients, subject and the beginning of the body are in the log; message content that read tools return is not stored (see [E-mail connector: Security notes](email.md#what-the-audit-log-holds)). Set the retention period to what your policy allows, treat CSV exports as sensitive, and restrict who is an administrator.
 
 ## Operator checklist
 
@@ -155,6 +159,7 @@ The full list is in the [go-live checklist](deployment.md#go-live-checklist). Th
 - The dashboard is not public (or is limited by IP), and `/api/health/*` is not reachable from the internet.
 - `MASTER_KEY_FILE` is an absolute path to a 32-byte key with mode `0400`, backed up **apart** from the database.
 - The first administrator was created before the dashboard was exposed; recovery codes are stored offline; a second administrator exists.
+- E-mail servers use a dedicated mailbox with an app password, **Allowed recipients** is set where sending is on, and nobody who reads untrusted mail unattended holds a grant that can send.
 - Every server uses a least-privilege Proxmox token, certificate verification is on (custom CA or pinned fingerprint at worst), and the risk cap is as low as the use case allows.
 - Users' own servers are switched off if you do not need them; private targets for them are not allowed unless every user is trusted with the gateway host's network access; outbound traffic of the gateway host is limited at the firewall where that matters.
 - Unattended agents use **Read only** tokens limited to one server.

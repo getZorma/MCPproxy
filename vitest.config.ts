@@ -6,7 +6,11 @@ if (existsSync('.env')) process.loadEnvFile('.env');
 
 export default defineConfig({
   test: {
-    include: ['packages/**/src/**/*.test.ts', 'apps/web/**/*.test.ts'],
+    include: [
+      'packages/**/src/**/*.test.ts',
+      'apps/web/**/*.test.ts',
+      'deploy/*/test/**/*.test.ts',
+    ],
     exclude: ['**/node_modules/**', '**/.next/**'],
     testTimeout: 30_000,
     hookTimeout: 60_000,

@@ -18,6 +18,11 @@ function fromEnv(name: string): string | null {
   return value && SAFE.test(value) ? value : null;
 }
 
+/** The version of the running image (`ZORMA_VERSION`), when it looks like a plain identifier. */
+export function readBuildVersion(): string | null {
+  return fromEnv('ZORMA_VERSION');
+}
+
 /**
  * Read-only facts about this deployment. Never includes secrets, the database URL or file paths;
  * version and commit are shown only if they look like plain identifiers.
@@ -27,7 +32,7 @@ export async function getDeploymentInfo(): Promise<DeploymentInfo> {
   const current = await isSchemaCurrent(db).catch(() => false);
   return {
     publicBaseUrl: config.publicBaseUrl,
-    version: fromEnv('ZORMA_VERSION'),
+    version: readBuildVersion(),
     commit: fromEnv('ZORMA_COMMIT'),
     schema: { current, latestMigration: LATEST_MIGRATION },
     secureCookies: config.secureCookies,

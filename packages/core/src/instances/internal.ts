@@ -144,18 +144,26 @@ export const TARGET_NOT_ALLOWED_MESSAGE =
 /** Longest the up-front target check waits for the resolver. */
 const TARGET_CHECK_TIMEOUT_MS = 5_000;
 
-function targetRefused(message = TARGET_NOT_ALLOWED_MESSAGE): Result<never, InstanceError> {
+function targetRefused(
+  field: string,
+  message = TARGET_NOT_ALLOWED_MESSAGE,
+): Result<never, InstanceError> {
   return fail(ErrorCode.ValidationFailed, message, {
-    fieldErrors: { 'config.baseUrl': [message] },
+    fieldErrors: { [`config.${field}`]: [message] },
   });
 }
 
+/** Config keys that hold a bare upstream host name (e-mail connector); `baseUrl` holds a URL. */
+const HOST_CONFIG_KEYS = ['imapHost', 'smtpHost'] as const;
+
 /**
- * Early check of a user-supplied base URL against the target-address policy (create, update,
- * connection test before creating): an IP literal must be public, a host name must resolve and
- * every resolved address must be public. Fails with `validation_failed` on `config.baseUrl`. This
- * is feedback for the form, not the enforcement: every connection is checked again where it is
- * opened (`@zorma/connector-sdk`, `address-guard.ts`), with the resolved address pinned.
+ * Early check of the user-supplied upstream addresses of a config against the target-address
+ * policy (create, update, connection test before creating): the host of `baseUrl` and the bare
+ * hosts of connectors that connect over IMAP or SMTP (`imapHost`, `smtpHost`). An IP literal must
+ * be public, a host name must resolve and every resolved address must be public. Fails with
+ * `validation_failed` on the offending field. This is feedback for the form, not the
+ * enforcement: every connection is checked again where it is opened (`@zorma/connector-sdk`,
+ * `address-guard.ts`, and the e-mail connector's TLS policy), with the resolved address pinned.
  *
  * Resolving a name is work the gateway does on a user's behalf, so it counts against the user's
  * `connection_test` budget (`rate_limited` once spent) unless the caller counted already, and it
@@ -168,32 +176,43 @@ export async function checkTarget(
   options: { alreadyCounted?: boolean } = {},
 ): Promise<Result<void, InstanceError>> {
   if ((await targetsFor(deps, access.ownerUserId)) !== 'public') return Result.ok(undefined);
-  const value = config.baseUrl;
-  if (typeof value !== 'string') return Result.ok(undefined);
-  let hostname: string;
-  try {
-    hostname = new URL(value.trim()).hostname;
-  } catch {
-    return targetRefused('Base URL is not a valid absolute URL');
+  const targets: { field: string; hostname: string }[] = [];
+  const baseUrl = config.baseUrl;
+  if (typeof baseUrl === 'string') {
+    try {
+      targets.push({ field: 'baseUrl', hostname: new URL(baseUrl.trim()).hostname });
+    } catch {
+      return targetRefused('baseUrl', 'Base URL is not a valid absolute URL');
+    }
   }
-  const literal = isIP(bareHost(hostname)) !== 0;
-  if (!literal && !options.alreadyCounted) {
-    const rate = await withinUserRate(deps, access, 'connection_test');
-    if (!rate.ok) return rate;
+  for (const key of HOST_CONFIG_KEYS) {
+    const value = config[key];
+    if (typeof value === 'string' && value.trim() !== '') {
+      targets.push({ field: key, hostname: value.trim() });
+    }
   }
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    await Promise.race([
-      resolvePublicAddresses(hostname, deps.resolveHost ? { resolve: deps.resolveHost } : {}),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new AddressNotAllowedError()), TARGET_CHECK_TIMEOUT_MS);
-      }),
-    ]);
-  } catch (error) {
-    if (!isAddressNotAllowed(error)) throw error;
-    return targetRefused();
-  } finally {
-    clearTimeout(timer);
+  let counted = options.alreadyCounted === true;
+  for (const { field, hostname } of targets) {
+    const literal = isIP(bareHost(hostname)) !== 0;
+    if (!literal && !counted) {
+      const rate = await withinUserRate(deps, access, 'connection_test');
+      if (!rate.ok) return rate;
+      counted = true;
+    }
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        resolvePublicAddresses(hostname, deps.resolveHost ? { resolve: deps.resolveHost } : {}),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new AddressNotAllowedError()), TARGET_CHECK_TIMEOUT_MS);
+        }),
+      ]);
+    } catch (error) {
+      if (!isAddressNotAllowed(error)) throw error;
+      return targetRefused(field);
+    } finally {
+      clearTimeout(timer);
+    }
   }
   return Result.ok(undefined);
 }

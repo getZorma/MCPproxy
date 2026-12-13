@@ -1,4 +1,4 @@
-import type { AnyConnectorDefinition } from '@zorma/connector-sdk';
+import { connectorEndpointKeys, type AnyConnectorDefinition } from '@zorma/connector-sdk';
 import { z } from 'zod';
 
 export type FieldKind = 'string' | 'url' | 'number' | 'boolean' | 'enum';
@@ -34,6 +34,11 @@ export interface ConnectorDescription {
   type: string;
   displayName: string;
   version: string;
+  /**
+   * Config keys that decide where the stored secrets are sent; changing one needs re-authentication
+   * and the secrets again (`['baseUrl']` unless the connector declares otherwise).
+   */
+  endpointKeys: string[];
   /** Config fields first, then secret fields, each in schema order. */
   fields: FieldDescriptor[];
 }
@@ -121,6 +126,7 @@ export function describeConnector(def: AnyConnectorDefinition): ConnectorDescrip
     type: def.type,
     displayName: def.displayName,
     version: def.version,
+    endpointKeys: [...connectorEndpointKeys(def)],
     fields: [
       ...describeFields(def.configSchema, false, def.type),
       ...describeFields(def.secretSchema, true, def.type),

@@ -8,6 +8,7 @@ import { getServices } from '@/lib/server/container';
 import { endpointFor, loadServer } from '@/lib/server/server-pages';
 import { requireAdmin } from '@/lib/server/session';
 import { RISK_CAP_TEXT, formatUtc, healthStatus } from '@/lib/ui/server-view';
+import { upstreamSummary } from '@/lib/ui/upstream';
 
 export const metadata = { title: 'Server overview' };
 
@@ -20,7 +21,10 @@ export default async function OverviewPage({ params }: { params: Promise<{ slug:
   const tools = await services.instances.listInstanceTools(actor, server.id);
   const toolList = tools.ok ? tools.value : [];
   const enabledTools = toolList.filter((t) => t.enabled).length;
-  const baseUrl = typeof server.config.baseUrl === 'string' ? server.config.baseUrl : null;
+  const upstream = upstreamSummary(
+    server.config,
+    services.connectors.describe(server.connectorType)?.endpointKeys ?? ['baseUrl'],
+  );
 
   return (
     <div className="space-y-5">
@@ -36,11 +40,11 @@ export default async function OverviewPage({ params }: { params: Promise<{ slug:
             <DescriptionList
               items={[
                 { term: 'Connector', description: server.connectorDisplayName },
-                ...(baseUrl
+                ...(upstream
                   ? [
                       {
                         term: 'Upstream',
-                        description: <code className="font-mono text-xs">{baseUrl}</code>,
+                        description: <code className="font-mono text-xs">{upstream}</code>,
                       },
                     ]
                   : []),

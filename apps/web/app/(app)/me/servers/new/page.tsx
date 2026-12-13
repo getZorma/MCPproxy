@@ -59,6 +59,7 @@ export default async function NewOwnServerPage() {
       toolCount: def.tools.length,
       // The slug prefix is optional here; without one the service derives it from the type.
       suggestedSlug: def.type,
+      endpointKeys: description.endpointKeys,
       ...splitFields(description.fields),
     });
   }

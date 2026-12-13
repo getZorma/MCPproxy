@@ -22,6 +22,7 @@ export default async function NewServerPage() {
       version: def.version,
       toolCount: def.tools.length,
       suggestedSlug: slug.ok ? slug.value : def.type,
+      endpointKeys: description.endpointKeys,
       ...splitFields(description.fields),
     });
   }

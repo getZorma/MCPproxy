@@ -23,6 +23,7 @@ export default async function OwnSettingsPage({ params }: { params: Promise<{ sl
       scope="own"
       connectionHint={targetHint(limits)}
       configFields={config}
+      endpointKeys={description.endpointKeys}
       secretFields={secrets}
       server={{
         id: server.id,

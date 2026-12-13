@@ -4,7 +4,7 @@ This document is the shared contract for everyone working on this repository. If
 
 ## What this is
 
-A self-hosted MCP gateway with a web dashboard. An admin creates MCP server *instances* from *connector types* (first connector: Proxmox VE) by entering a base URL and an API token. Every instance gets its own endpoint `/mcp/<slug>`. Users and groups receive grants per instance; the gateway filters `tools/list` and re-authorizes every `tools/call`. In addition, every user can create instances of their own (*user-owned instances*), which only that user can see, manage and call.
+A self-hosted MCP gateway with a web dashboard. An admin creates MCP server *instances* from *connector types* (Proxmox VE and E-mail) by entering the upstream address and a credential: a base URL and an API token, or for e-mail the IMAP and SMTP servers and a password. Every instance gets its own endpoint `/mcp/<slug>`. Users and groups receive grants per instance; the gateway filters `tools/list` and re-authorizes every `tools/call`. In addition, every user can create instances of their own (*user-owned instances*), which only that user can see, manage and call.
 
 ## Decisions (do not reopen without the owner)
 
@@ -55,6 +55,7 @@ packages/
   shared/            zod schemas and types shared everywhere (Risk, ids, Result, DTOs)
   connector-sdk/     defineConnector, tool and context types, test helpers
   connectors/proxmox/
+  connectors/email/  e-mail connector: IMAP and SMTP clients, tools, in-process fake servers for tests
   db/                Drizzle schema (mysql-core), migrations, migrate script, pool
   auth/              password hashing, TOTP, sessions, token format, SecretBox, policy resolver
   core/              services (instances, user-owned instances, users, groups, grants, tokens, audit, settings) and their interfaces;
@@ -62,10 +63,11 @@ packages/
   gateway/           framework-free MCP request handling: createGateway(deps).handle(req, slug) → Response
   jobs/              in-process scheduler (health checks, purges, last-used flush)
 docker/              Dockerfile, entrypoint, bundled migrate step (migrate.mjs) and operator commands (admin.mjs)
+deploy/updater/      the `updater` service for updates from the dashboard (its own small image, not part of the app)
 compose.yaml         MySQL for development and tests
 ```
 
-Package names are `@zorma/<folder>`; connectors are `@zorma/connector-<folder>` (e.g. `@zorma/connector-proxmox`). Dependency direction: `shared` ← `connector-sdk` ← `connectors/*`; `shared` ← `db` ← `auth` ← `core` ← `gateway` ← `apps/web`. Only `gateway` imports the MCP SDK. Only `db` imports `mysql2`.
+Package names are `@zorma/<folder>`; connectors are `@zorma/connector-<folder>` (e.g. `@zorma/connector-proxmox`, `@zorma/connector-email`). Dependency direction: `shared` ← `connector-sdk` ← `connectors/*`; `shared` ← `db` ← `auth` ← `core` ← `gateway` ← `apps/web`. Only `gateway` imports the MCP SDK. Only `db` imports `mysql2`.
 
 Process-wide singletons (pool, runtime registry, caches, scheduler flag) live on one `globalThis[Symbol.for('zorma.runtime')]` object, because Next.js may evaluate a module more than once.
 
@@ -106,6 +108,8 @@ export interface ConnectorDefinition<Cfg extends z.ZodObject, Sec extends z.ZodO
   type: string; displayName: string; version: string;
   configSchema: Cfg;       // non-secret; rendered as the dashboard form via .meta()
   secretSchema: Sec;       // encrypted; write-only in the dashboard
+  endpointKeys?: readonly string[];   // config keys that decide where the secrets are sent; default ['baseUrl']
+  healthCheckIntervalMs?: number;     // shortest pause between automatic health checks of one instance
   createClient(cfg: z.infer<Cfg>, secrets: z.infer<Sec>, tls: UpstreamTls): Promise<C>;
   disposeClient?(c: C): Promise<void>;
   testConnection(c: C, signal: AbortSignal): Promise<ProbeResult>;
@@ -115,9 +119,19 @@ export interface ConnectorDefinition<Cfg extends z.ZodObject, Sec extends z.ZodO
 
 `UpstreamTls` is a gateway-level setting passed to the connector, not part of the connector's own config schema. A connector talks to its upstream only through `createUpstreamDispatcher(tls)` / `upstreamFetch` from `@zorma/connector-sdk` and hands the `tls` object on unchanged; that is all it has to do for the target-address policy (`targets`) to hold. Connectors are compiled in; there is no runtime plugin loading.
 
+**Endpoint keys.** A connector can declare `endpointKeys`: the config keys that decide where its stored secrets are sent. The default is `['baseUrl']`; the e-mail connector declares `imapHost`, `imapPort`, `smtpHost` and `smtpPort`. Changing any of them in a config update needs re-authentication and the secrets again (`updateInstance` answers `reauth_required`, or asks for the secret), so a config edit can never redirect a stored credential to another server. The dashboard takes the keys from the connector description and says "base URL" when `baseUrl` is the only key, otherwise "server address". Other config keys, such as the e-mail connector's from address, can be changed without that.
+
+**Loosening.** A connector can also declare `configLoosening(before, after)`, which returns a short phrase when a config change widens what the connector may do with the stored credentials. `updateInstance` then answers `reauth_required` unless the caller re-authenticated recently; it does not ask for the secrets, because the credentials do not move. The e-mail connector uses it for `allowedRecipients`: removing the list or adding a domain or address the old list did not cover is loosening, narrowing it is not. A hook that throws counts as loosening.
+
 ## Proxmox connector
 
 Authentication header `Authorization: PVEAPIToken=<user@realm!name>=<secret>`. Tool names follow `pve_<object>_<verb>`; QEMU and LXC are merged into `guest` tools that resolve node and type from the `vmid`. Long-running operations wait up to about 20 seconds for the task and otherwise return the UPID; `pve_task_status` polls. Destructive tools use a two-step confirmation (preview + short-lived confirmation token). Not exposed: guest agent exec/file access, consoles, `/access/*`, node power, storage/Ceph/cluster configuration.
+
+## E-mail connector
+
+Authentication is a username and a password (one login for both servers): IMAP uses SASL PLAIN (or LOGIN), else the IMAP `LOGIN` command; SMTP uses PLAIN, LOGIN or CRAM-MD5. There is no OAuth2. Tool names follow `email_<noun>_<verb>`; messages are addressed by folder path and IMAP UID, and results carry `uid_validity` so a recreated folder is detected. Connections are always encrypted (`tls` or `starttls`, no plaintext mode). The connector applies the instance's `UpstreamTls` policy itself and judges the certificate before it sends any credential (`tls.ts`): it can then show the certificate that was presented and enforce a pin or a custom CA for both connections. IMAP uses one lazily opened connection per client, serialized and closed after 30 seconds without use; SMTP opens a fresh connection per send and per connection test. Recipients and attachments are validated and the message is built by the connector (callers cannot set From or headers); the SMTP envelope never derives from header text.
+
+Sending, replying, forwarding and both delete tools are `destructive` and use the same two-step confirmation as Proxmox (`confirmStep` in `kit.ts`: the SDK's confirmation token bound to principal, instance, tool, arguments and a digest of the upstream state, here the final recipient list and the original message). Everything that comes out of a message passes `content.ts`: invisible and bidirectional characters are removed, HTML is reduced to the text a reader sees, and results that carry message data start with a `notice` that marks them as untrusted. Not exposed: raw IMAP or SMTP commands, arbitrary headers and From, HTML sending, rules and filters, account settings, remote content. Details for operators: [E-mail connector](email.md).
 
 ## Database
 

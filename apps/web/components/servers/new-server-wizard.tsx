@@ -21,8 +21,9 @@ import type { FieldSpec, FormPayload } from '@/lib/ui/schema-form';
 import { slugPrefixFromName, slugPrefixProblem, slugPreview } from '@/lib/ui/own-servers';
 import { scopeView, type ServerScope } from '@/lib/ui/server-scope';
 import { slugFromName, slugProblem } from '@/lib/ui/slug';
-import { hostOf, validateTls, type TlsFormValue } from '@/lib/ui/tls';
+import { validateTls, type TlsFormValue } from '@/lib/ui/tls';
 import { stripFieldPrefixes, toTlsInput } from '@/lib/ui/tls-input';
+import { upstreamHost } from '@/lib/ui/upstream';
 import { useCreateServerActions } from './server-actions';
 
 export interface WizardConnector {
@@ -31,6 +32,8 @@ export interface WizardConnector {
   version: string;
   toolCount: number;
   suggestedSlug: string;
+  /** Config keys that decide where the credentials are sent. */
+  endpointKeys: string[];
   config: FieldSpec[];
   secrets: FieldSpec[];
 }
@@ -218,7 +221,7 @@ export function NewServerWizard({
     }
   }
 
-  const host = hostOf(typeof draft?.config.baseUrl === 'string' ? draft.config.baseUrl : '');
+  const host = connector ? upstreamHost(draft?.config ?? {}, connector.endpointKeys) : '';
 
   return (
     <div className="space-y-6">
@@ -332,7 +335,7 @@ export function NewServerWizard({
                 setTls(value);
                 setTlsErrors({});
               }}
-              host={hostOf(urlFromForm(draft))}
+              host={host}
               errors={tlsErrors}
             />
             {connectionHint ? (
@@ -425,8 +428,4 @@ export function NewServerWizard({
       {gate.dialog}
     </div>
   );
-}
-
-function urlFromForm(draft: Draft | null): string {
-  return typeof draft?.config.baseUrl === 'string' ? draft.config.baseUrl : '';
 }
