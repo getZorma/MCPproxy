@@ -6,12 +6,13 @@ A self-hosted MCP gateway with a web dashboard.
 
 MCP clients such as Claude Code, Cursor or VS Code need credentials for the systems they work with. Handing every user or agent a shared API token for, say, a Proxmox cluster gives them all the same rights and leaves no record of who did what. This gateway sits in between. An administrator enters the upstream credential once. Users get **personal tokens** and **grants**: per server, up to a risk level, or per tool. The gateway shows each client only the tools its token may use, checks every call again, and writes every call to an audit log.
 
-One Next.js app serves the dashboard and the MCP endpoints. MySQL 8.4 stores everything. The first connector is **Proxmox VE**.
+One Next.js app serves the dashboard and the MCP endpoints. MySQL 8.4 stores everything. The connectors are **Proxmox VE** and **E-mail (IMAP/SMTP)**.
 
 ## Features
 
-- **MCP servers from connectors.** An admin creates a server by entering a base URL and an API token. A connection test (DNS/TCP, TLS, authentication, privileges, version) runs before anything is saved. Every server gets its own endpoint `/mcp/<slug>`. The gateway tests each enabled server about once a minute.
+- **MCP servers from connectors.** An admin creates a server by entering the upstream address and a credential (for Proxmox a base URL and an API token, for e-mail the IMAP and SMTP servers and a password). A connection test (DNS/TCP, TLS, authentication, privileges, version) runs before anything is saved. Every server gets its own endpoint `/mcp/<slug>`. The gateway tests each enabled server about once a minute.
 - **Proxmox VE connector.** 32 tools: 19 read, 9 write, 4 destructive. Works with both virtual machines (KVM/QEMU) and containers (LXC), including creating them. Destructive tools use a two-step confirmation (preview, then a short-lived token). See [docs/proxmox.md](docs/proxmox.md).
+- **E-mail connector.** 15 tools: 5 read, 5 write, 5 destructive. Reads and organises one mailbox over IMAP (folders, messages, attachments, flags, move, copy, drafts) and optionally sends over SMTP. Both connections are always encrypted. Sending, replying, forwarding and deleting use the two-step confirmation, and everything that comes out of a message is labelled as untrusted content. See [docs/email.md](docs/email.md).
 - **Grants and caps.** Users and groups get grants per server: the whole server, every tool up to a risk level (`read` < `write` < `destructive`), or single tools, with an optional expiry. Per server there is a risk cap and a switch for every tool. Access is denied by default; caps win over grants.
 - **Personal access tokens.** Bearer tokens with a mandatory expiry, an optional risk limit and an optional restriction to chosen servers. Shown once, stored as a hash, revocable and rotatable (rotation keeps the expiry). Administrators create the tokens of service accounts.
 - **Roles.** `admin` manages the dashboard and has no MCP access by itself; `user`. Accounts are people or service accounts (no sign-in; tokens for automation).
@@ -110,6 +111,7 @@ packages/
   shared/                 types, schemas, configuration parsing
   connector-sdk/          what a connector implements; upstream HTTP with TLS modes
   connectors/proxmox/     the Proxmox VE connector (tools, privilege mapping, test fake)
+  connectors/email/       the e-mail connector (IMAP and SMTP, tools, test fakes)
   db/                     Drizzle schema, migrations, migrate script
   auth/                   passwords, TOTP, sessions, tokens, secret encryption, policy
   core/                   services: servers, users, groups, grants, audit, settings
@@ -148,6 +150,7 @@ compose.release.yaml      the stack setup.sh installs (embedded into the release
 | [docs/admin-guide.md](docs/admin-guide.md)   | Administrators: first run, servers, users, groups, permissions, audit, troubleshooting    |
 | [docs/user-guide.md](docs/user-guide.md)     | Users: invite, tokens, connecting Claude Code, Cursor, VS Code, Claude Desktop            |
 | [docs/proxmox.md](docs/proxmox.md)           | Preparing Proxmox VE, TLS options, and the tool reference                                 |
+| [docs/email.md](docs/email.md)               | Preparing a mailbox, settings, TLS, the tool reference and the risks of reading mail      |
 | [docs/security.md](docs/security.md)         | Threat model, token and two-factor advice, what is logged                                 |
 | [docs/deployment.md](docs/deployment.md)     | Operators: Docker Compose, reverse proxy requirements, backup, upgrade, go-live checklist |
 | [docs/architecture.md](docs/architecture.md) | Contributors: decisions, request handling, repository conventions                         |
@@ -156,9 +159,10 @@ compose.release.yaml      the stack setup.sh installs (embedded into the release
 
 - **Single replica.** One application instance only. Rate limits, confirmation tokens and caches live in the process.
 - **Bearer tokens only.** There is no OAuth yet. A personal access token is a long-lived secret that works from anywhere until it expires or is revoked.
-- **One connector.** Proxmox VE. Connectors are compiled in; there is no plugin loading.
+- **Two connectors.** Proxmox VE and E-mail (IMAP/SMTP). Connectors are compiled in; there is no plugin loading.
 - **Proxmox VE 9.x is the target;** 8.x is best effort. The connector has been tested against a fake of the Proxmox API that is checked against the official API schema, **not yet against a real Proxmox cluster**.
-- **Shared upstream credential.** All users of a server act through one API token. The gateway is the only authorization boundary. Use a least-privilege token. See [docs/security.md](docs/security.md).
+- **E-mail connector tested against fakes only.** It has been tested against in-process fake IMAP and SMTP servers, **not yet against real mail providers**. It signs in with a password (an app password where the provider has them); OAuth2 is not supported. Sending is plain text only. See [docs/email.md](docs/email.md#known-limitations).
+- **Shared upstream credential.** All users of a server act through one API token (or, for e-mail, one mailbox login). The gateway is the only authorization boundary. Use a least-privilege token or a dedicated mailbox. See [docs/security.md](docs/security.md).
 - **No master key rotation.** Replacing the key makes stored secrets and authenticators unreadable, so the app refuses to start with a key that does not fit the data.
 - **MySQL 8.4 only.** No MariaDB, no other database.
 - **Recovering the only administrator needs the host.** There is no self-service recovery in the dashboard; the operator runs `admin-recover <username>` on the host and hands over a one-time link. Keep a second administrator. See the [administrator guide](docs/admin-guide.md#lost-password-or-authenticator-of-the-only-administrator).

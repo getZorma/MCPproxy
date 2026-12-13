@@ -2,7 +2,7 @@
 
 This page is for operators. It says what the gateway protects, what it cannot protect, and what you have to do yourself. Read it before you give agents access to anything that can change state.
 
-Related: [Deployment](deployment.md) (proxy requirements, master key, backups, go-live checklist) · [Architecture](architecture.md) · [Administrator guide](admin-guide.md) · [Proxmox connector](proxmox.md)
+Related: [Deployment](deployment.md) (proxy requirements, master key, backups, go-live checklist) · [Architecture](architecture.md) · [Administrator guide](admin-guide.md) · [Proxmox connector](proxmox.md) · [E-mail connector](email.md)
 
 ## Summary
 
@@ -32,24 +32,27 @@ Related: [Deployment](deployment.md) (proxy requirements, master key, backups, g
 
 An MCP client hands tool output to a language model, and the model decides what to call next. Text that reaches the model can contain instructions. In Proxmox, any person who can name or describe a guest, write a note, set a tag, or produce a task log can put text into the results of read tools such as `pve_guest_list`, `pve_guest_config` or `pve_task_log`. If the model obeys that text, it acts with the **user's** permissions.
 
+E-mail is the clearest case. Anyone in the world who can send a message to the mailbox can put text in front of the model: the subject, the sender's name, the body, an attachment. The e-mail connector labels every result that contains message data as untrusted (a `notice` field), removes invisible and bidirectional characters, drops hidden HTML and shows addresses as structured data, but it cannot stop a model from obeying a message, and a model that can send, reply or forward can be talked into leaking mail to a stranger. Sending, replying, forwarding and permanent deletion are destructive tools with the two-step confirmation, so an "up to write" grant never reaches them. Read [E-mail connector: Security notes](email.md#security-notes) before you give anyone access to a mailbox.
+
 The gateway checks permissions, not intentions. It cannot tell a legitimate call from an injected one. What you can do:
 
 1. **Give less.** Grant the lowest risk level that does the job. Set the server's **risk cap** to **Up to write** (or **Read only**) unless destructive tools are really needed.
-2. **Use read-only tokens for unattended agents.** A token with the **Read only** limit, restricted to one server and with a short expiry, cannot change anything even if the agent is fully compromised. Pair it with a Proxmox token that is read-only as well.
+2. **Use read-only tokens for unattended agents.** A token with the **Read only** limit, restricted to one server and with a short expiry, cannot change anything even if the agent is fully compromised. Pair it with a Proxmox token that is read-only as well. An agent that reads mail on its own should never hold a grant that can send.
 3. **Switch off tools you never want.** **Tools → Disable all destructive** removes them for everyone.
-4. **Keep the two-step confirmation meaningful.** Destructive Proxmox tools return a preview first and act only on a second call with a token. That helps only if a human reads the preview. A model that is allowed to confirm on its own can confirm an injected request too. Run destructive work only in clients that ask the user, and never in unattended agents.
-5. **Use protection in Proxmox.** The `protection` flag makes the four destructive tools refuse that guest.
+4. **Keep the two-step confirmation meaningful.** Destructive Proxmox tools, and the e-mail tools that send, reply, forward or delete, return a preview first and act only on a second call with a token. That helps only if a human reads the preview. A model that is allowed to confirm on its own can confirm an injected request too. Run destructive work only in clients that ask the user, and never in unattended agents.
+5. **Use protection in Proxmox.** The `protection` flag makes the four destructive tools refuse that guest. For e-mail, set **Allowed recipients** on the server so that a successful injection can only send to addresses you named.
 6. **Watch the audit log.** Unexpected tools, unusual arguments, or calls outside working hours are visible there.
 7. **Mind other tools in the same client.** Anything a model can read through the gateway it can also send somewhere else if the client has a web or email tool. Do not combine access to sensitive systems with tools that send data out in one agent.
 
 ### The upstream credential is shared
 
-Every user of a server reaches Proxmox with the same API token. Proxmox sees only that token: its own task log and audit cannot tell your users apart. The gateway's audit log is the record of who did what.
+Every user of a server reaches Proxmox with the same API token. Proxmox sees only that token: its own task log and audit cannot tell your users apart. The gateway's audit log is the record of who did what. The same holds for an e-mail server: every user acts as the one mailbox, the mail server sees a single login, and sent messages all come from the one configured address.
 
 Consequences:
 
 - The gateway is the **only** authorization boundary. Anyone who reaches the stored credential (a database dump together with the master key, a compromised gateway host, an administrator who rotates the credential to one they control) has everything the token can do, without limits from grants.
 - Create a **dedicated Proxmox user and a privilege-separated token** with only the privileges the enabled tools need, and nothing else. See [Proxmox connector](proxmox.md#prepare-proxmox). The connection test warns about `root@pam` tokens and about privileges the gateway never needs (`Permissions.Modify`, `User.Modify`, `Sys.Console`, guest-agent exec rights).
+- For e-mail, use a **dedicated mailbox** for the assistant and an app password where the provider offers them, not a person's main mailbox, and set **Allowed recipients** if the server may send. See [E-mail connector: Prepare a mailbox](email.md#prepare-a-mailbox).
 - Several servers on the same cluster with different tokens give you real separation (for example one read-only server for monitoring, one operations server for the team). Proxmox's own privileges cannot separate "write" from "destructive" for most tools, so the gateway's risk cap and grants are what keep them apart.
 - Rotate the token when someone who could read it leaves, and on a schedule. Rotation tests the new secret before it replaces the old one.
 
@@ -106,7 +109,7 @@ For operators:
 
 **Application log** (standard output, JSON lines): start-up, configuration problems, job results and errors. It does not contain tokens, passwords, `Authorization` headers or API credentials. Keep it that way in your proxy: do not log request headers or bodies.
 
-The audit log holds personal data (usernames, addresses, client names, tool arguments that may name hosts and people). Set the retention period to what your policy allows, treat CSV exports as sensitive, and restrict who is an administrator.
+The audit log holds personal data (usernames, addresses, client names, tool arguments that may name hosts and people). For e-mail servers the arguments of a send or a draft are recorded, within the 4 KB cap, so recipients, subject and the beginning of the body are in the log; message content that read tools return is not stored (see [E-mail connector: Security notes](email.md#what-the-audit-log-holds)). Set the retention period to what your policy allows, treat CSV exports as sensitive, and restrict who is an administrator.
 
 ## Operator checklist
 
@@ -116,6 +119,7 @@ The full list is in the [go-live checklist](deployment.md#go-live-checklist). Th
 - The dashboard is not public (or is limited by IP), and `/api/health/*` is not reachable from the internet.
 - `MASTER_KEY_FILE` is an absolute path to a 32-byte key with mode `0400`, backed up **apart** from the database.
 - The first administrator was created before the dashboard was exposed; recovery codes are stored offline; a second administrator exists.
+- E-mail servers use a dedicated mailbox with an app password, **Allowed recipients** is set where sending is on, and nobody who reads untrusted mail unattended holds a grant that can send.
 - Every server uses a least-privilege Proxmox token, certificate verification is on (custom CA or pinned fingerprint at worst), and the risk cap is as low as the use case allows.
 - Unattended agents use **Read only** tokens limited to one server.
 
