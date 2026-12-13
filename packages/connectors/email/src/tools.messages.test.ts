@@ -1015,6 +1015,17 @@ describe('email_thread_get', () => {
     expect(data.thread).toEqual({ root_message_id: SEED.plain.messageId, count: 1 });
   });
 
+  it('skips a reference too long to search for and still finds the thread', async () => {
+    const long = `<${'r'.repeat(400)}@example.org>`;
+    const stored = fake.store.addMessage(
+      'INBOX',
+      `From: carol@example.com\r\nTo: assistant@example.test\r\nSubject: Re: Project Alpha kickoff\r\nMessage-ID: <long-ref-1@example.com>\r\nIn-Reply-To: ${SEED.threadRoot.messageId}\r\nReferences: ${long} ${SEED.threadRoot.messageId}\r\nDate: Mon, 17 Mar 2025 10:00:00 +0000\r\n\r\nhello\r\n`,
+    );
+    const data = await okTool(threadGet, client, { folder: 'INBOX', uid: stored.uid });
+    expect(refs(data)).toContain('INBOX#6');
+    expect(refs(data)).toContain(`INBOX#${stored.uid}`);
+  });
+
   it('returns just the message when it has no Message-ID at all', async () => {
     const stored = fake.store.addMessage(
       'INBOX',

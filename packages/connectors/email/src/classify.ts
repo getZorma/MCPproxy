@@ -48,7 +48,11 @@ const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u20
 export function serverText(value: unknown, secrets?: Secrets): string {
   if (typeof value !== 'string') return '';
   const firstLine = value.split(/\r?\n/)[0] ?? '';
-  const cleaned = scrubSecrets(firstLine, secrets).replace(UNSAFE, '').trim();
+  // Scrubbed again after the invisible characters are gone: they could split a secret in two.
+  const cleaned = scrubSecrets(
+    scrubSecrets(firstLine, secrets).replace(UNSAFE, ''),
+    secrets,
+  ).trim();
   return cleaned.length > 300 ? `${cleaned.slice(0, 299)}…` : cleaned;
 }
 

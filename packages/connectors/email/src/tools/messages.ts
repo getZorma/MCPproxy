@@ -551,8 +551,9 @@ export const threadGet = emailTool({
       [
         ...new Set(
           [...message.references, message.in_reply_to, message.message_id].flatMap((id) => {
+            // An id too long for a header search cannot be looked up; the rest of the thread can.
             const valid = validMessageId(id);
-            return valid ? [valid] : [];
+            return valid && valid.length <= MAX_SEARCH_TEXT_CHARS ? [valid] : [];
           }),
         ),
       ],

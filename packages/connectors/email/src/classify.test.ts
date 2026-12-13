@@ -36,6 +36,13 @@ describe('server text and secrets', () => {
     expect(serverText(undefined)).toBe('');
   });
 
+  it('removes a password that the server split with invisible characters', () => {
+    const secrets = { username: 'user@example.test', password: 'p4ss-w0rd-secret' };
+    const echoed = `Invalid login for p4ss-\u200bw0rd-\u2060secret`;
+    expect(serverText(echoed, secrets)).not.toContain('p4ss-w0rd-secret');
+    expect(serverText(echoed, secrets)).toContain('***');
+  });
+
   it('removes the password in plain and encoded forms', () => {
     const forms = [
       secrets.password,
