@@ -210,8 +210,41 @@ export function createGateway(deps: GatewayDeps): Gateway {
     }
   }
 
-  function auditArgs(args: unknown): Pick<ToolCallEvent, 'argsRedacted' | 'argsSha256'> {
-    return { argsRedacted: redactArgs(args), argsSha256: sha256(canonicalJson(args)) };
+  function auditArgs(
+    args: unknown,
+    tool?: AnyTool,
+  ): Pick<ToolCallEvent, 'argsRedacted' | 'argsSha256'> {
+    return {
+      argsRedacted: redactArgs(tool?.redactForAudit ? auditView(tool, args) : args),
+      argsSha256: sha256(canonicalJson(args)),
+    };
+  }
+
+  /**
+   * The tool's own audit view of the arguments (`ToolDefinition.redactForAudit`). Arguments that
+   * do not pass the tool's schema, or a hook that throws, never fall back to the raw arguments:
+   * only their top-level keys are kept.
+   */
+  function auditView(tool: AnyTool, args: unknown): unknown {
+    const parsed = tool.input.safeParse(args);
+    const keys =
+      args && typeof args === 'object' && !Array.isArray(args)
+        ? Object.keys(args).slice(0, 50)
+        : [];
+    if (!parsed.success) return { redactForAudit: 'unvalidated', keys };
+    try {
+      return tool.redactForAudit!(parsed.data);
+    } catch {
+      return { redactForAudit: 'failed', keys };
+    }
+  }
+
+  /** A tool of the instance's connector, for its audit view on paths that refuse a call early. */
+  function toolOf(
+    instance: Pick<GatewayInstance, 'connectorType'>,
+    name: string,
+  ): AnyTool | undefined {
+    return deps.connectors.get(instance.connectorType)?.tools.find((t) => t.name === name);
   }
 
   /** Audits a `tools/call` refused before it reached the MCP server (401/404/429 paths). */
@@ -221,7 +254,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     ip: string | null,
     denyReason: DenyReason,
     principal: Principal | null,
-    instance: Pick<GatewayInstance, 'id' | 'slug' | 'ownerUserId'> | null,
+    instance: Pick<GatewayInstance, 'id' | 'slug' | 'ownerUserId' | 'connectorType'> | null,
     requestedSlug: string | null,
   ): Promise<void> {
     await record({
@@ -239,7 +272,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       decision: 'deny',
       denyReason,
       matchedGrantIds: [],
-      ...auditArgs(call.args),
+      ...auditArgs(call.args, instance && call.name ? toolOf(instance, call.name) : undefined),
       outcome: 'not_executed',
       upstreamStatus: null,
       durationMs: null,
@@ -321,6 +354,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
     // max_risk → grant (all in the policy, which is the single authority for them).
     const tool: AnyTool | undefined = rc.connector.tools.find((t) => t.name === name);
     if (!tool) return deny('unknown_tool', null);
+    // From here on the tool is known: its own audit view replaces the generic one.
+    if (tool.redactForAudit) Object.assign(base, auditArgs(args, tool));
     const risk = toolRisk(tool);
     const decision = rc.policy.decide({ name: tool.name, risk });
     if (!decision.allowed) return deny(decision.denyReason ?? 'no_grant', risk);

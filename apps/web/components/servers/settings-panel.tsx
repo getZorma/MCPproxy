@@ -211,7 +211,9 @@ function ConfigSection({
     hint: string | null;
   }) {
   const noun = endpointNoun(endpointKeys);
-  const gate = useReauthRetry(`Changing the ${noun} needs a fresh confirmation.`);
+  const gate = useReauthRetry(
+    `Changing the ${noun}, or widening what the server can reach, needs a fresh confirmation.`,
+  );
 
   async function onSubmit(payload: FormPayload): Promise<ActionResult<null>> {
     const urlChanged = endpointChanged(server.config, payload.config, endpointKeys);

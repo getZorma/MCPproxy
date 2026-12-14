@@ -27,6 +27,8 @@ export interface TestCertificateOptions {
   leafCommonName?: string;
   /** Validity in days from now (default 30). */
   days?: number;
+  /** Key type of the leaf (default `ec`, P-256). `rsa` (2048 bit) e.g. for client credentials. */
+  leafKey?: 'ec' | 'rsa';
 }
 
 function length(n: number): Buffer {
@@ -172,7 +174,10 @@ export function createTestCertificates(options: TestCertificateOptions = {}): Te
   const caCn = options.caCommonName ?? 'Zorma Test Root CA';
   const leafCn = options.leafCommonName ?? hosts[0] ?? 'localhost';
   const caKeys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const leafKeys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const leafKeys =
+    options.leafKey === 'rsa'
+      ? generateKeyPairSync('rsa', { modulusLength: 2048 })
+      : generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const caPem = buildCertificate({
     subject: caCn,
     issuer: caCn,

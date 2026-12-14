@@ -2,7 +2,7 @@
 
 This guide is for the people who run the gateway's dashboard: first-run setup, MCP servers, users, groups, access, audit and settings. Installing the gateway and its reverse proxy is covered in [Deployment](deployment.md). Design decisions are in [Architecture](architecture.md).
 
-Related: [User guide](user-guide.md) · [Proxmox connector](proxmox.md) · [E-mail connector](email.md) · [Paperless-ngx connector](paperless.md) · [Remote MCP server connector](remote-mcp.md) · [Security](security.md)
+Related: [User guide](user-guide.md) · [Proxmox connector](proxmox.md) · [E-mail connector](email.md) · [Paperless-ngx connector](paperless.md) · [Microsoft 365 Mail connector](m365-mail.md) · [Remote MCP server connector](remote-mcp.md) · [Security](security.md)
 
 Contents: [Concepts](#concepts) · [First run](#first-run) · [Create a server](#create-a-server) · [Server pages](#server-pages) · [Remote MCP servers](#remote-mcp-servers) · [User-owned servers](#user-owned-servers) · [Users](#users) · [Groups](#groups) · [Permissions](#permissions) · [Re-authentication](#re-authentication) · [Audit log](#audit-log) · [Settings](#settings) · [Proxy diagnostics](#proxy-diagnostics) · [Troubleshooting](#troubleshooting)
 
@@ -59,7 +59,7 @@ Store the recovery codes offline, and make a second administrator account soon. 
 
 ### 1. Connector
 
-Choose a connector. There are four: **Proxmox VE** (33 tools), **E-mail (IMAP/SMTP)** (15 tools), **Paperless-ngx** (13 tools) and **Remote MCP server** (an MCP server that exists already; no tool list of its own). Before you continue, prepare what the connector signs in with: an API token in Proxmox (see [Proxmox connector](proxmox.md#prepare-proxmox)), a mailbox with an app password (see [E-mail connector](email.md#prepare-a-mailbox)), or an API token of a dedicated Paperless-ngx user (see [Paperless-ngx connector](paperless.md#prepare-paperless-ngx)). For the remote MCP server see [Remote MCP servers](#remote-mcp-servers).
+Choose a connector. There are five: **Proxmox VE** (33 tools), **E-mail (IMAP/SMTP)** (15 tools), **Paperless-ngx** (13 tools), **Microsoft 365 Mail** (17 tools) and **Remote MCP server** (an MCP server that exists already; no tool list of its own). Before you continue, prepare what the connector signs in with: an API token in Proxmox (see [Proxmox connector](proxmox.md#prepare-proxmox)), a mailbox with an app password (see [E-mail connector](email.md#prepare-a-mailbox)), an API token of a dedicated Paperless-ngx user (see [Paperless-ngx connector](paperless.md#prepare-paperless-ngx)), or an app registration with Exchange permissions (see [Microsoft 365 Mail connector](m365-mail.md#prepare-microsoft-365)). For the remote MCP server see [Remote MCP servers](#remote-mcp-servers).
 
 ### 2. Configure
 

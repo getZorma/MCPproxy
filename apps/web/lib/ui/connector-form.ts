@@ -13,6 +13,7 @@ export function toFieldSpec(field: FieldDescriptor): FieldSpec {
   if (field.description !== undefined) spec.description = field.description;
   if (field.placeholder !== undefined) spec.placeholder = field.placeholder;
   if (field.defaultValue !== undefined) spec.default = field.defaultValue;
+  if (field.multiline) spec.multiline = true;
   if (field.options) spec.options = field.options.map((value) => ({ value, label: value }));
   return spec;
 }

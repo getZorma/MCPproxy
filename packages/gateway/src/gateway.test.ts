@@ -322,6 +322,7 @@ describe('tools/list', () => {
       'demo_echo',
       'demo_error',
       'demo_failure',
+      'demo_note',
       'demo_slow',
       'demo_throw',
       'demo_update',
@@ -400,7 +401,7 @@ describe('tools/list', () => {
 
   it('reflects revocation on the next request', async () => {
     const h = await setup();
-    expect((await listTools(h)).length).toBe(7);
+    expect((await listTools(h)).length).toBe(8);
     h.policyEngine.revokeAll(h.alice.userId);
     const res = await h.gateway.handle(post(rpc('tools/list'), bearer(h.aliceToken)), 'demo-main');
     expect(res.status).toBe(404);
@@ -505,6 +506,47 @@ describe('tools/call execution', () => {
     expect(event!.argsSha256).toHaveLength(32);
     expect(event!.durationMs).toBeGreaterThanOrEqual(0);
     expect(event!.resultBytes).toBeGreaterThan(0);
+  });
+
+  it("writes the tool's own audit view of the arguments and hashes the full arguments", async () => {
+    const h = await setup();
+    await callTool(h, 'demo_note', { to: 'bob', body: 'private text' });
+    await callTool(h, 'demo_note', { to: 'bob', body: 'x'.repeat(200) });
+    await callTool(h, 'demo_note', { to: 'boom', body: 'private text' });
+    h.policyEngine.disabledTools.set(h.instance.id, new Set(['demo_note']));
+    await callTool(h, 'demo_note', { to: 'bob', body: 'private text' });
+    h.policyEngine.disabledTools.delete(h.instance.id);
+    h.authenticator.add('zt_nogrant', testPrincipal());
+    await h.gateway.handle(
+      post(
+        rpc('tools/call', { name: 'demo_note', arguments: { to: 'bob', body: 'private text' } }),
+        bearer('zt_nogrant'),
+      ),
+      'demo-main',
+    );
+
+    const [ok, invalid, failed, disabled, early] = h.audit.toolCalls;
+    expect(ok).toMatchObject({ outcome: 'ok', argsRedacted: { to: 'bob', body: '12 chars' } });
+    expect(invalid).toMatchObject({
+      outcome: 'tool_error',
+      argsRedacted: { redactForAudit: 'unvalidated', keys: ['to', 'body'] },
+    });
+    expect(failed).toMatchObject({
+      outcome: 'ok',
+      argsRedacted: { redactForAudit: 'failed', keys: ['to', 'body'] },
+    });
+    expect(disabled).toMatchObject({
+      denyReason: 'tool_disabled',
+      argsRedacted: { to: 'bob', body: '12 chars' },
+    });
+    expect(early).toMatchObject({
+      denyReason: 'no_grant',
+      argsRedacted: { to: 'bob', body: '12 chars' },
+    });
+    expect(JSON.stringify(h.audit.toolCalls)).not.toContain('private text');
+    // the hash is over the full arguments, so equal views of different bodies hash differently
+    expect(ok!.argsSha256!.equals(disabled!.argsSha256!)).toBe(true);
+    expect(ok!.argsSha256!.equals(invalid!.argsSha256!)).toBe(false);
   });
 
   it('hashes canonical arguments independent of key order', async () => {
