@@ -60,12 +60,13 @@ export default async function ConnectPage({
         </EmptyState>
       ) : (
         <ConnectWizard
-          servers={servers.map(({ id, slug, name, endpoint, owned }) => ({
+          servers={servers.map(({ id, slug, name, endpoint, owned, passthrough }) => ({
             instanceId: id,
             slug,
             name,
             endpoint,
             owned,
+            ...(passthrough && { passthrough: true }),
           }))}
           {...(firstParam(query, 'server') && {
             initialSlug: firstParam(query, 'server') as string,

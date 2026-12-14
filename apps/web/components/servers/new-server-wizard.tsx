@@ -1,6 +1,6 @@
 'use client';
 
-import { Alert, Button, FieldError, Input, Label, TextField } from '@heroui/react';
+import { Alert, Button, FieldError, Form, Input, Label, TextField } from '@heroui/react';
 import { ArrowLeft, Server } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -12,6 +12,7 @@ import { SchemaForm } from '@/components/forms/schema-form';
 import { ProbeChecklist, type ProbeStep } from '@/components/probe-checklist';
 import { useReauthRetry } from '@/components/dialogs/use-reauth-retry';
 import { ProbeResult } from '@/components/servers/probe-result';
+import { RemoteMcpFields } from '@/components/servers/remote-mcp-fields';
 import { cn } from '@/components/ui/cn';
 import { Panel } from '@/components/ui/section';
 import { WizardStepper } from '@/components/wizard-stepper';
@@ -19,9 +20,18 @@ import type { ActionResult } from '@/lib/actions/action';
 import type { ProbeView } from '@/lib/ui/probe';
 import type { FieldSpec, FormPayload } from '@/lib/ui/schema-form';
 import { slugPrefixFromName, slugPrefixProblem, slugPreview } from '@/lib/ui/own-servers';
+import {
+  EMPTY_REMOTE_MCP,
+  REMOTE_MCP_TYPE,
+  remoteMcpErrorsFrom,
+  toRemoteMcpPayload,
+  validateRemoteMcp,
+  type RemoteMcpErrors,
+  type RemoteMcpFormValue,
+} from '@/lib/ui/remote-mcp';
 import { scopeView, type ServerScope } from '@/lib/ui/server-scope';
 import { slugFromName, slugProblem } from '@/lib/ui/slug';
-import { validateTls, type TlsFormValue } from '@/lib/ui/tls';
+import { hostOf, validateTls, type TlsFormValue } from '@/lib/ui/tls';
 import { stripFieldPrefixes, toTlsInput } from '@/lib/ui/tls-input';
 import { upstreamHost } from '@/lib/ui/upstream';
 import { useCreateServerActions } from './server-actions';
@@ -31,6 +41,8 @@ export interface WizardConnector {
   displayName: string;
   version: string;
   toolCount: number;
+  /** A remote MCP server the gateway only proxies: no tool catalogue, so no tool count. */
+  passthrough?: boolean;
   suggestedSlug: string;
   /** Config keys that decide where the credentials are sent. */
   endpointKeys: string[];
@@ -63,12 +75,15 @@ export interface NewServerWizardProps {
   scope?: ServerScope;
   /** Shown under the connection form, e.g. which target addresses are allowed. */
   connectionHint?: string | null;
+  /** The address a remote MCP server's OAuth provider must allow (`…/oauth/upstream/callback`). */
+  redirectUri?: string;
 }
 
 export function NewServerWizard({
   connectors,
   scope = 'admin',
   connectionHint = null,
+  redirectUri = '',
 }: NewServerWizardProps) {
   const router = useRouter();
   const actions = useCreateServerActions(scope);
@@ -90,6 +105,9 @@ export function NewServerWizard({
   const [tls, setTls] = useState<TlsFormValue>(DEFAULT_TLS_VALUE);
   const [tlsErrors, setTlsErrors] = useState<Record<string, string>>({});
   const [draft, setDraft] = useState<Draft | null>(null);
+  // The remote MCP server has its own form; its values stay here when the user steps back.
+  const [remote, setRemote] = useState<RemoteMcpFormValue>(EMPTY_REMOTE_MCP);
+  const [remoteErrors, setRemoteErrors] = useState<RemoteMcpErrors>({});
 
   const [probing, setProbing] = useState(false);
   const [probe, setProbe] = useState<ProbeView | null>(null);
@@ -100,6 +118,7 @@ export function NewServerWizard({
 
   // Own servers: an empty prefix is fine, the service then derives one from the connector type.
   const effectiveSlug = own ? slug : slug || connector?.suggestedSlug || '';
+  const isRemote = connector?.type === REMOTE_MCP_TYPE;
 
   function chooseConnector(type: string) {
     setConnectorType(type);
@@ -113,8 +132,8 @@ export function NewServerWizard({
     setIdentityErrors(({ displayName: _removed, ...rest }) => rest);
   }
 
-  /** Step 2 → 3: validate what the form cannot, keep the values, move on. */
-  async function onConfigure(payload: FormPayload): Promise<ActionResult<null>> {
+  /** Name, slug and certificate settings: what every connector's form shares. */
+  function validateShell(): boolean {
     const identity: { displayName?: string; slug?: string } = {};
     if (displayName.trim() === '') identity.displayName = 'Name is required.';
     const problem = own ? slugPrefixProblem(effectiveSlug) : slugProblem(effectiveSlug);
@@ -122,16 +141,36 @@ export function NewServerWizard({
     const tlsProblems = validateTls(tls);
     setIdentityErrors(identity);
     setTlsErrors(tlsProblems);
-    if (Object.keys(identity).length > 0 || Object.keys(tlsProblems).length > 0) {
-      return { ok: false, code: 'validation_failed', message: 'Check the highlighted fields.' };
-    }
-    setDraft({ config: payload.config, secrets: { ...draft?.secrets, ...payload.secrets } });
+    return Object.keys(identity).length === 0 && Object.keys(tlsProblems).length === 0;
+  }
+
+  function keepDraft(next: Draft) {
+    setDraft(next);
     setSlug(effectiveSlug);
     setProbe(null);
     setProbeError(null);
     setCreateError(null);
     autoRun.current = false;
+  }
+
+  /** Step 2 → 3: validate what the form cannot, keep the values, move on. */
+  async function onConfigure(payload: FormPayload): Promise<ActionResult<null>> {
+    if (!validateShell()) {
+      return { ok: false, code: 'validation_failed', message: 'Check the highlighted fields.' };
+    }
+    keepDraft({ config: payload.config, secrets: { ...draft?.secrets, ...payload.secrets } });
     return { ok: true, data: null };
+  }
+
+  /** The same step for a remote MCP server, which has its own fields. */
+  function onConfigureRemote() {
+    const shellOk = validateShell();
+    const problems = validateRemoteMcp(remote, { requireToken: true });
+    setRemoteErrors(problems);
+    if (!shellOk || Object.keys(problems).length > 0) return;
+    const payload = toRemoteMcpPayload(remote);
+    keepDraft({ config: payload.config, secrets: payload.secrets });
+    setStep('test');
   }
 
   const runProbe = useCallback(
@@ -148,7 +187,13 @@ export function NewServerWizard({
           tls: toTlsInput(tlsValue),
         });
         if (result.ok) setProbe(result.data);
-        else setProbeError(result.message);
+        else if (connector.type === REMOTE_MCP_TYPE && result.fieldErrors) {
+          const { fields } = remoteMcpErrorsFrom(result.fieldErrors);
+          if (Object.keys(fields).length > 0) {
+            setRemoteErrors(fields);
+            setStep('configure');
+          } else setProbeError(result.message);
+        } else setProbeError(result.message);
       } catch {
         setProbeError('Something went wrong. Please try again.');
       } finally {
@@ -200,6 +245,20 @@ export function NewServerWizard({
         return;
       }
       const fields = stripFieldPrefixes(result.fieldErrors);
+      if (isRemote) {
+        const { fields: remoteFields } = remoteMcpErrorsFrom(result.fieldErrors);
+        if (Object.keys(remoteFields).length > 0) setRemoteErrors(remoteFields);
+        if (fields.slug || fields.displayName) {
+          setIdentityErrors({
+            ...(fields.slug ? { slug: fields.slug } : {}),
+            ...(fields.displayName ? { displayName: fields.displayName } : {}),
+          });
+        }
+        if (Object.keys(remoteFields).length > 0 || fields.slug || fields.displayName) {
+          setStep('configure');
+          return;
+        }
+      }
       // A refused target address comes back on `config.baseUrl`: show it in the form.
       if (own && fields.baseUrl && !fields.slug && !fields.displayName) {
         setCreateError(`Base URL: ${fields.baseUrl}`);
@@ -222,6 +281,26 @@ export function NewServerWizard({
   }
 
   const host = connector ? upstreamHost(draft?.config ?? {}, connector.endpointKeys) : '';
+  const oauthRemote = isRemote && remote.auth === 'oauth';
+
+  const tlsFieldset = (
+    <>
+      <ConnectionSecurityFieldset
+        value={tls}
+        onChange={(value) => {
+          setTls(value);
+          setTlsErrors({});
+        }}
+        host={isRemote ? hostOf(remote.baseUrl) : host}
+        errors={tlsErrors}
+      />
+      {connectionHint ? (
+        <p className="text-sm text-muted" data-testid="connection-hint">
+          {connectionHint}
+        </p>
+      ) : null}
+    </>
+  );
 
   return (
     <div className="space-y-6">
@@ -255,7 +334,8 @@ export function NewServerWizard({
                       {c.displayName}
                     </span>
                     <span className="block text-xs text-muted">
-                      {c.toolCount} tools · connector v{c.version}
+                      {c.passthrough ? 'Passed through, no tool list' : `${c.toolCount} tools`} ·
+                      connector v{c.version}
                     </span>
                   </span>
                 </button>
@@ -273,6 +353,13 @@ export function NewServerWizard({
           <h2 id="configure-heading" className="text-base font-semibold">
             Configure {connector.displayName}
           </h2>
+          {isRemote ? (
+            <p className="text-sm text-muted">
+              Registers an MCP server that already exists. The gateway forwards requests to it and
+              only swaps the credentials: its tools are not listed, switched or classified here, so
+              users need full access to the server.
+            </p>
+          ) : null}
 
           <Panel className="space-y-4">
             <TextField
@@ -321,29 +408,44 @@ export function NewServerWizard({
             </TextField>
           </Panel>
 
-          <SchemaForm
-            fields={[...connector.config, ...connector.secrets]}
-            {...(draft ? { initial: draft.config } : {})}
-            secretsSet={draft ? Object.keys(draft.secrets) : []}
-            submitLabel="Continue to connection test"
-            onSubmit={onConfigure}
-            onSuccess={() => setStep('test')}
-          >
-            <ConnectionSecurityFieldset
-              value={tls}
-              onChange={(value) => {
-                setTls(value);
-                setTlsErrors({});
+          {isRemote ? (
+            <Form
+              className="flex flex-col gap-5"
+              validationBehavior="aria"
+              onSubmit={(event) => {
+                event.preventDefault();
+                onConfigureRemote();
               }}
-              host={host}
-              errors={tlsErrors}
-            />
-            {connectionHint ? (
-              <p className="text-sm text-muted" data-testid="connection-hint">
-                {connectionHint}
-              </p>
-            ) : null}
-          </SchemaForm>
+            >
+              <RemoteMcpFields
+                value={remote}
+                onChange={(next) => {
+                  setRemote(next);
+                  setRemoteErrors({});
+                }}
+                errors={remoteErrors}
+                redirectUri={redirectUri}
+                showToken
+                showClientSecret
+                authorizeNote="You authorize the gateway at the server right after creating it. Until then the server cannot be used."
+              />
+              {tlsFieldset}
+              <div>
+                <Button type="submit">Continue to connection test</Button>
+              </div>
+            </Form>
+          ) : (
+            <SchemaForm
+              fields={[...connector.config, ...connector.secrets]}
+              {...(draft ? { initial: draft.config } : {})}
+              secretsSet={draft ? Object.keys(draft.secrets) : []}
+              submitLabel="Continue to connection test"
+              onSubmit={onConfigure}
+              onSuccess={() => setStep('test')}
+            >
+              {tlsFieldset}
+            </SchemaForm>
+          )}
 
           <Button variant="tertiary" onPress={() => setStep('connector')}>
             <ArrowLeft className="size-4" aria-hidden /> Back
@@ -359,6 +461,9 @@ export function NewServerWizard({
           <p className="text-sm text-muted">
             The gateway connects to {host || 'the server'} with the settings you entered. Nothing is
             saved yet.
+            {oauthRemote
+              ? ' With OAuth it can only check that the server is reachable: it signs in once you authorize it after creating the server.'
+              : ''}
           </p>
 
           {probing ? <ProbeChecklist steps={RUNNING} /> : null}

@@ -10,7 +10,12 @@ import {
   type UserId,
 } from '@zorma/shared';
 import { systemClock, type Clock } from './clock.ts';
-import type { PolicyDecision, ToolPolicy, ToolRef } from './policy.ts';
+import {
+  FULL_ACCESS_TOOL_NAME,
+  type PolicyDecision,
+  type ToolPolicy,
+  type ToolRef,
+} from './policy.ts';
 
 /** How a grant reaches the user: directly, or through membership in a group. */
 export type GrantVia = { kind: 'direct' } | { kind: 'group'; groupId: GroupId };
@@ -96,7 +101,8 @@ export function grantCoversTool(
     case 'risk':
       return riskWithin(tool.risk, scope.maxRisk);
     case 'tool':
-      return scope.toolName === tool.name;
+      // A named grant covers exactly one real tool, never the full-access sentinel.
+      return tool.name !== FULL_ACCESS_TOOL_NAME && scope.toolName === tool.name;
   }
 }
 
@@ -168,7 +174,10 @@ export function resolvePolicy(input: PolicyInput): PolicyDecision {
     return deny(DenyReason.TokenInstanceNotAllowed);
   }
   const tool = { name: input.tool.name, risk: normalizeRisk(input.tool.risk) };
-  if (toolOverrides.get(tool.name) === false) return deny(DenyReason.ToolDisabled);
+  // Tool switches name real tools; the full-access sentinel is never switched on or off.
+  if (tool.name !== FULL_ACCESS_TOOL_NAME && toolOverrides.get(tool.name) === false) {
+    return deny(DenyReason.ToolDisabled);
+  }
   if (!riskWithin(tool.risk, instance.maxRisk)) return deny(DenyReason.InstanceMaxRisk);
   if (!riskWithin(tool.risk, token.maxRisk)) return deny(DenyReason.TokenMaxRisk);
   if (ownership === 'owner') return { allowed: true, matchedGrantIds: [] };

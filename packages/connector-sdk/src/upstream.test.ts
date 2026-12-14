@@ -10,6 +10,7 @@ import {
   inspectPeerCertificate,
   normalizeFingerprint,
   upstreamFetch,
+  upstreamStream,
   UpstreamError,
   validateUpstreamTls,
 } from './upstream.ts';
@@ -19,6 +20,7 @@ import type { UpstreamTls } from './types.ts';
 const certs = createTestCertificates();
 let server: Server;
 let base: string;
+let foreverClosed = 0;
 
 beforeAll(async () => {
   server = createServer({ cert: certs.leaf.certPem, key: certs.leaf.keyPem }, (req, res) => {
@@ -29,6 +31,33 @@ beforeAll(async () => {
       res.end('x'.repeat(10_000));
     } else if (req.url === '/slow') {
       setTimeout(() => res.end('late'), 2_000).unref();
+    } else if (req.url === '/stream') {
+      // Three chunks with quiet gaps, like an event stream.
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: 1\n\n');
+      const t1 = setTimeout(() => res.write('data: 2\n\n'), 150);
+      const t2 = setTimeout(() => res.end('data: 3\n\n'), 300);
+      res.on('close', () => {
+        clearTimeout(t1);
+        clearTimeout(t2);
+      });
+    } else if (req.url === '/forever') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(': open\n\n');
+      const ping = setInterval(() => res.write(': ping\n\n'), 50);
+      res.on('close', () => {
+        clearInterval(ping);
+        foreverClosed++;
+      });
+    } else if (req.url === '/echo-body') {
+      const parts: Buffer[] = [];
+      req.on('data', (c: Buffer) => parts.push(c));
+      req.on('end', () => {
+        res.writeHead(201, { 'content-type': 'application/octet-stream', 'x-seen': req.method! });
+        res.end(Buffer.concat(parts));
+      });
+    } else if (req.url === '/empty') {
+      res.writeHead(204).end();
     } else {
       res.writeHead(200, { 'content-type': 'text/plain' }).end(`hello ${req.method}`);
     }
@@ -210,6 +239,141 @@ describe('upstreamFetch', () => {
       const err = await failure(upstreamFetch(d, { url: 'https://127.0.0.1:1/', method: 'GET' }));
       expect(err.kind).toBe('network');
       expect(err.code).toBe('ECONNREFUSED');
+    });
+  });
+});
+
+async function readAll(stream: ReadableStream<Uint8Array> | null): Promise<string> {
+  if (!stream) return '';
+  return new Response(stream).text();
+}
+
+describe('upstreamStream', () => {
+  const tls: UpstreamTls = { mode: 'custom_ca', caPem: certs.ca.certPem };
+
+  it('streams the body chunk by chunk, without a body deadline', async () => {
+    await withDispatcher(tls, async (d) => {
+      const res = await upstreamStream(d, {
+        url: `${base}/stream`,
+        method: 'GET',
+        headersTimeoutMs: 1_000,
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers['content-type']).toBe('text/event-stream');
+      const reader = res.body!.getReader();
+      const first = await reader.read();
+      expect(new TextDecoder().decode(first.value)).toBe('data: 1\n\n');
+      let rest = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        rest += new TextDecoder().decode(value);
+      }
+      expect(rest).toBe('data: 2\n\ndata: 3\n\n');
+    });
+  });
+
+  it('sends the body unchanged and returns error statuses as answers', async () => {
+    await withDispatcher(tls, async (d) => {
+      const bytes = new TextEncoder().encode('{"a":  1 }');
+      const res = await upstreamStream(d, {
+        url: `${base}/echo-body`,
+        method: 'POST',
+        body: bytes,
+      });
+      expect(res.status).toBe(201);
+      expect(res.headers['x-seen']).toBe('POST');
+      expect(await readAll(res.body)).toBe('{"a":  1 }');
+      const empty = await upstreamStream(d, { url: `${base}/empty`, method: 'DELETE' });
+      expect(empty.status).toBe(204);
+      expect(empty.body).toBeNull();
+    });
+  });
+
+  it('releases the upstream connection when the consumer cancels', async () => {
+    await withDispatcher(tls, async (d) => {
+      const before = foreverClosed;
+      const res = await upstreamStream(d, { url: `${base}/forever`, method: 'GET' });
+      const reader = res.body!.getReader();
+      await reader.read();
+      await reader.cancel();
+      await expect.poll(() => foreverClosed, { timeout: 2_000 }).toBe(before + 1);
+    });
+  });
+
+  it('aborts a running stream through the signal', async () => {
+    await withDispatcher(tls, async (d) => {
+      const before = foreverClosed;
+      const ac = new AbortController();
+      const res = await upstreamStream(d, {
+        url: `${base}/forever`,
+        method: 'GET',
+        signal: ac.signal,
+      });
+      const reader = res.body!.getReader();
+      await reader.read();
+      ac.abort();
+      const err = await failure(
+        (async () => {
+          for (;;) if ((await reader.read()).done) return;
+        })(),
+      );
+      expect(err.kind).toBe('aborted');
+      await expect.poll(() => foreverClosed, { timeout: 2_000 }).toBe(before + 1);
+      const pre = new AbortController();
+      pre.abort();
+      const early = await failure(
+        upstreamStream(d, { url: `${base}/`, method: 'GET', signal: pre.signal }),
+      );
+      expect(early.kind).toBe('aborted');
+    });
+  });
+
+  it('times out when the headers do not arrive in time', async () => {
+    await withDispatcher(tls, async (d) => {
+      const err = await failure(
+        upstreamStream(d, { url: `${base}/slow`, method: 'GET', headersTimeoutMs: 100 }),
+      );
+      expect(err.kind).toBe('timeout');
+    });
+  });
+
+  it('refuses redirects, plain http and unreachable upstreams', async () => {
+    await withDispatcher(tls, async (d) => {
+      expect(
+        (await failure(upstreamStream(d, { url: `${base}/redirect`, method: 'GET' }))).kind,
+      ).toBe('redirect');
+      expect(
+        (await failure(upstreamStream(d, { url: 'http://127.0.0.1:1/', method: 'GET' }))).kind,
+      ).toBe('invalid_url');
+      const refused = await failure(
+        upstreamStream(d, { url: 'https://127.0.0.1:1/', method: 'GET' }),
+      );
+      expect(refused.kind).toBe('network');
+      expect(refused.code).toBe('ECONNREFUSED');
+    });
+  });
+
+  it('enforces the TLS mode of the dispatcher', async () => {
+    await withDispatcher({ mode: 'system' }, async (d) => {
+      const err = await failure(upstreamStream(d, { url: `${base}/`, method: 'GET' }));
+      expect(err.kind).toBe('tls');
+      expect(err.certificate?.fingerprintSha256).toBe(certs.leaf.fingerprintSha256);
+    });
+    await withDispatcher(
+      { mode: 'pinned', fingerprintSha256: certs.ca.fingerprintSha256 },
+      async (d) => {
+        const err = await failure(upstreamStream(d, { url: `${base}/`, method: 'GET' }));
+        expect(err.kind).toBe('pin_mismatch');
+      },
+    );
+  });
+
+  it('refuses a private target under the public-only policy', async () => {
+    await withDispatcher({ ...tls, targets: 'public' }, async (d) => {
+      const err = await failure(upstreamStream(d, { url: `${base}/`, method: 'GET' }));
+      expect(err.kind).toBe('network');
+      expect(err.code).toBe('ADDRESS_NOT_ALLOWED');
     });
   });
 });

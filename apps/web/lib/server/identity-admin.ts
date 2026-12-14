@@ -74,6 +74,19 @@ export async function membershipAccess(
   const listed = await services.grants.listGrantsForSubject(actor, { kind: 'group', groupId });
   if (!listed.ok) return listed;
   const impacts: GrantImpact[] = [];
+  // A passed-through server has no tools to count: whether a grant gives anything there depends
+  // on its scope alone, so the summary needs to know which grants sit on such a server.
+  const passthroughByInstance = new Map<string, boolean>();
+  const isPassthrough = async (instanceId: string): Promise<boolean> => {
+    const known = passthroughByInstance.get(instanceId);
+    if (known !== undefined) return known;
+    const instance = await services.instances.getInstance(actor, instanceId);
+    const passthrough =
+      instance.ok &&
+      services.connectors.describe(instance.value.connectorType)?.passthrough === true;
+    passthroughByInstance.set(instanceId, passthrough);
+    return passthrough;
+  };
   for (const grant of listed.value) {
     if (grant.expired) continue;
     const preview = await services.grants.previewGrant(actor, {
@@ -92,6 +105,7 @@ export async function membershipAccess(
       instanceName: grant.instanceName,
       scope: grant.scope,
       toolsByRisk: preview.value.toolsByRisk,
+      ...((await isPassthrough(grant.instanceId)) && { passthrough: true }),
     });
   }
   return Result.ok(summarizeMembership(impacts));

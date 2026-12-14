@@ -132,7 +132,13 @@ function startJobs(services: Services): Jobs {
     flushTokenUsage: async () => {
       await flushTokenUsage(services.db);
     },
-    checkInstanceHealth: (signal) => services.checkInstanceHealth(signal),
+    checkInstanceHealth: async (signal) => {
+      await services.checkInstanceHealth(signal);
+      // Pending upstream OAuth requests live ten minutes; the jobs package has no hook of its own
+      // for them yet, so they are purged with the (cluster-locked, per-minute) health check.
+      const purged = await services.upstreamOAuth.purgeExpiredFlows();
+      if (purged > 0) jobLog.debug('expired upstream OAuth requests purged', { purged });
+    },
     // Shutdown is coordinated below (jobs, gateway, pool), not by the jobs package alone.
     handleSigterm: false,
     logger: {

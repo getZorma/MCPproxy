@@ -1,6 +1,7 @@
 import { notFound } from 'next/navigation';
 import { PageHeader } from '@/components/ui/page-header';
 import { getServices } from '@/lib/server/container';
+import { upstreamRedirectUri } from '@/lib/server/server-pages';
 import { requireAdmin } from '@/lib/server/session';
 import { splitFields } from '@/lib/ui/connector-form';
 import { NewServerWizard, type WizardConnector } from '@/components/servers/new-server-wizard';
@@ -21,6 +22,7 @@ export default async function NewServerPage() {
       displayName: def.displayName,
       version: def.version,
       toolCount: def.tools.length,
+      passthrough: description.passthrough,
       suggestedSlug: slug.ok ? slug.value : def.type,
       endpointKeys: description.endpointKeys,
       ...splitFields(description.fields),
@@ -34,7 +36,7 @@ export default async function NewServerPage() {
         title="Create an MCP server"
         description="Connect a system once; every user then reaches it through its own endpoint, with the grants you give."
       />
-      <NewServerWizard connectors={connectors} />
+      <NewServerWizard connectors={connectors} redirectUri={await upstreamRedirectUri()} />
     </div>
   );
 }

@@ -6,9 +6,10 @@ import {
   totpSecretAad,
   type SecretBox,
 } from '@zorma/auth';
-import { instances, userTotp, type Database } from '@zorma/db';
+import { instanceOauth, instances, userTotp, type Database } from '@zorma/db';
 import { and, isNotNull, isNull } from 'drizzle-orm';
 import { instanceSecretAad } from './instances/internal.ts';
+import { instanceOauthAad } from './upstream-oauth/store.ts';
 
 export type MasterKeyCheck =
   | { ok: true }
@@ -17,12 +18,12 @@ export type MasterKeyCheck =
       /** Non-secret id of the key the stored value was sealed with (`k1-…`). */
       storedKeyId: string;
       /** Where the value that could not be opened lives. */
-      table: 'user_totp' | 'instances';
+      table: 'user_totp' | 'instances' | 'instance_oauth';
     };
 
 /**
  * Checks that the loaded master key is the one the stored secrets were sealed with, by opening one
- * TOTP seed and one instance secret. Only a ciphertext sealed with a key that is not loaded counts
+ * TOTP seed, one instance secret and one stored upstream OAuth authorization. Only a ciphertext sealed with a key that is not loaded counts
  * (`unknown_key`): a single damaged row must not stop the whole gateway, a wrong key file must,
  * before anyone signs in or anything new is sealed with it. An empty database passes.
  */
@@ -63,6 +64,25 @@ export async function checkMasterKey(db: Database, secretBox: SecretBox): Promis
     );
     if (failed) return { ok: false, storedKeyId: instance.keyId, table: 'instances' };
   }
+
+  const [oauth] = await db
+    .select({
+      id: instanceOauth.instanceId,
+      keyId: instanceOauth.secretsKeyId,
+      ciphertext: instanceOauth.secretsCiphertext,
+    })
+    .from(instanceOauth)
+    .where(isNotNull(instanceOauth.secretsCiphertext))
+    .limit(1);
+  if (oauth?.keyId && oauth.ciphertext) {
+    const failed = await unknownKey(
+      secretBox,
+      oauth.keyId,
+      oauth.ciphertext,
+      instanceOauthAad(oauth.id),
+    );
+    if (failed) return { ok: false, storedKeyId: oauth.keyId, table: 'instance_oauth' };
+  }
   return { ok: true };
 }
 
@@ -82,8 +102,10 @@ async function unknownKey(
 
 /**
  * Distinct ids of the keys that sealed something in this database (TOTP seeds, including
- * unconfirmed enrollments, and instance secrets). Empty means nothing sealed is stored: only then
- * is it safe to start with a new master key.
+ * unconfirmed enrollments, instance secrets and upstream OAuth tokens). Empty means nothing sealed
+ * is stored: only then is it safe to start with a new master key. Pending OAuth authorization
+ * requests are left out on purpose: they live ten minutes, and losing one costs a new click, not
+ * data.
  */
 export async function sealedKeyIds(db: Database): Promise<string[]> {
   const totp = await db.selectDistinct({ keyId: userTotp.secretKeyId }).from(userTotp).limit(10);
@@ -92,8 +114,13 @@ export async function sealedKeyIds(db: Database): Promise<string[]> {
     .from(instances)
     .where(and(isNotNull(instances.secretsCiphertext), isNotNull(instances.secretsKeyId)))
     .limit(10);
+  const oauth = await db
+    .selectDistinct({ keyId: instanceOauth.secretsKeyId })
+    .from(instanceOauth)
+    .where(isNotNull(instanceOauth.secretsKeyId))
+    .limit(10);
   const ids = new Set<string>();
-  for (const row of [...totp, ...secrets]) if (row.keyId) ids.add(row.keyId);
+  for (const row of [...totp, ...secrets, ...oauth]) if (row.keyId) ids.add(row.keyId);
   return [...ids].sort();
 }
 

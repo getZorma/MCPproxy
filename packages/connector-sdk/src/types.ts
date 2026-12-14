@@ -1,5 +1,6 @@
 import type { Risk, TlsMode } from '@zorma/shared';
 import type { z } from 'zod';
+import type { ClientRuntime } from './credentials.ts';
 import type { Logger } from './logger.ts';
 import type { ToolResult } from './tool-result.ts';
 
@@ -144,12 +145,80 @@ export interface ConnectorDefinition<Cfg extends z.ZodObject, Sec extends z.ZodO
    * the test on saving are not affected.
    */
   healthCheckIntervalMs?: number;
-  createClient(cfg: z.infer<Cfg>, secrets: z.infer<Sec>, tls: UpstreamTls): Promise<C>;
+  /**
+   * Cross-field rules that the two schemas cannot express on their own (for example "a token is
+   * required when `auth` is `token`"). Called by the instance services with values that already
+   * passed both schemas, wherever config and secrets are known together: create, connection test
+   * before creating, an update that changes the config and a secret rotation (the stored
+   * counterpart is opened for those two). Returns messages per field, keyed like form errors
+   * (`config.<field>`, `secrets.<field>`), or `null` when everything is consistent.
+   */
+  checkInput?(cfg: z.infer<Cfg>, secrets: z.infer<Sec>): Record<string, string[]> | null;
+  /**
+   * `runtime` carries what is not part of the stored config and secrets (see `ClientRuntime`);
+   * connectors that do not need it ignore the parameter.
+   */
+  createClient(
+    cfg: z.infer<Cfg>,
+    secrets: z.infer<Sec>,
+    tls: UpstreamTls,
+    runtime?: ClientRuntime,
+  ): Promise<C>;
   disposeClient?(c: C): Promise<void>;
   testConnection(c: C, signal: AbortSignal): Promise<ProbeResult>;
+  /**
+   * Passthrough connector: the upstream is itself an MCP server, and the gateway forwards MCP
+   * requests to it instead of serving tools. `tools` must then be empty, and the client must
+   * implement {@link PassthroughClient}. Access to such an instance is all-or-nothing (see
+   * `decideFullAccess` in `@zorma/auth`).
+   */
+  passthrough?: boolean;
   // Tool inputs differ per tool, so the list is heterogeneous by design.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   tools: ToolDefinition<C, any>[];
+}
+
+/** HTTP methods of the MCP Streamable HTTP transport that a passthrough connector forwards. */
+export type PassthroughMethod = 'GET' | 'POST' | 'DELETE';
+
+/** One MCP HTTP request the gateway hands to a passthrough client. */
+export interface PassthroughRequest {
+  method: PassthroughMethod;
+  /**
+   * Request headers of the caller, already reduced to the forwarding allow-list
+   * (`passthroughRequestHeaders`), lower-case names. The client filters them once more and sets
+   * its own credential header last, so a caller can never supply or replace it.
+   */
+  headers: Record<string, string>;
+  /** Request body, forwarded byte for byte (POST only). Buffered, so a retry can resend it. */
+  body?: Uint8Array;
+  /** Aborts the upstream request, including a response body that is still streaming. */
+  signal: AbortSignal;
+  /** Time until the upstream's response headers must have arrived. */
+  headersTimeoutMs?: number;
+}
+
+/** The upstream's answer to a {@link PassthroughRequest}. */
+export interface PassthroughResponse {
+  status: number;
+  /** All response headers of the upstream, lower-case names; the gateway applies its allow-list. */
+  headers: Record<string, string>;
+  /**
+   * The response body as it arrives, never buffered as a whole. The consumer must read it to the
+   * end or cancel it; cancelling releases the upstream connection.
+   */
+  body: ReadableStream<Uint8Array> | null;
+}
+
+/**
+ * Client contract of a passthrough connector (`ConnectorDefinition.passthrough`). `forward` sends
+ * one request to the upstream MCP endpoint with the instance's credential. It throws an
+ * `UpstreamError` when the upstream cannot be reached (TLS, refused address, timeout, redirect) and
+ * an `UpstreamAuthorizationRequiredError` when no upstream authorization is available; every HTTP
+ * answer, error statuses included, is returned.
+ */
+export interface PassthroughClient {
+  forward(request: PassthroughRequest): Promise<PassthroughResponse>;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

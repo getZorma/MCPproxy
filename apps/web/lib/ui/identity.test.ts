@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   accessRows,
   countAllowedTools,
+  countFullAccessServers,
+  isPassthroughInstance,
   filterUsers,
   friendlyFailure,
   friendlyResult,
@@ -195,5 +197,63 @@ describe('friendlyFailure', () => {
 
   it('leaves other messages alone', () => {
     expect(friendlyFailure('Username is already taken')).toBe('Username is already taken');
+  });
+});
+
+describe('passed-through servers in the effective access', () => {
+  const remote = (overrides: Partial<ExplainInstance> = {}): ExplainInstance =>
+    instance({
+      slug: 'notes',
+      connectorType: 'remote-mcp',
+      fullAccess: { allowed: true },
+      tools: [],
+      ...overrides,
+    });
+  const types = new Set(['remote-mcp']);
+
+  it('recognises them by connector type', () => {
+    expect(isPassthroughInstance(remote(), types)).toBe(true);
+    expect(isPassthroughInstance(instance(), types)).toBe(false);
+    expect(isPassthroughInstance(remote(), new Set())).toBe(false);
+  });
+
+  it('counts full access on switched-on servers only', () => {
+    expect(countFullAccessServers([remote(), instance()], types)).toBe(1);
+    expect(countFullAccessServers([remote({ enabled: false })], types)).toBe(0);
+    expect(
+      countFullAccessServers(
+        [remote({ fullAccess: { allowed: false, denyReason: 'no_grant' } })],
+        types,
+      ),
+    ).toBe(0);
+  });
+
+  it('has no tool rows for them', () => {
+    expect(accessRows(remote())).toEqual([]);
+  });
+});
+
+describe('membership of a group with a grant on a passed-through server', () => {
+  const remoteImpact = (scope: GrantImpact['scope'], passthrough = true): GrantImpact => ({
+    grantId: 'g',
+    instanceSlug: 'notes',
+    instanceName: 'Notes',
+    scope,
+    toolsByRisk: { read: 0, write: 0, destructive: 0 },
+    passthrough,
+  });
+
+  it('counts a whole-server grant as destructive access that needs a confirmation', () => {
+    expect(summarizeMembership([remoteImpact({ kind: 'instance' })])).toMatchObject({
+      maxRisk: 'destructive',
+      needsReauth: true,
+    });
+  });
+
+  it('counts a narrower grant as nothing', () => {
+    expect(
+      summarizeMembership([remoteImpact({ kind: 'risk', maxRisk: 'write' })]).maxRisk,
+    ).toBeNull();
+    expect(summarizeMembership([remoteImpact({ kind: 'tool', toolName: 'x' })]).maxRisk).toBeNull();
   });
 });

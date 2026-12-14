@@ -1,11 +1,13 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { ServerTabs } from '@/components/servers/server-tabs';
+import { PassthroughBadge, StatusBadge } from '@/components/servers/upstream-status';
 import { CopyButton } from '@/components/ui/copy-button';
 import { PageHeader } from '@/components/ui/page-header';
 import { StatusDot } from '@/components/ui/status-dot';
 import { TlsBadge } from '@/components/ui/tls-badge';
 import { getServices } from '@/lib/server/container';
+import { isPassthroughType, loadUpstreamOAuth } from '@/lib/server/server-pages';
 import { requireUser } from '@/lib/server/session';
 import { endpointUrl } from '@/lib/ui/my-servers';
 import { healthStatus } from '@/lib/ui/server-view';
@@ -19,10 +21,12 @@ export default async function OwnServerLayout({
   params: Promise<{ slug: string }>;
 }) {
   // Layouts and pages render in parallel: every page loads and checks for itself as well.
-  await requireUser();
+  const { actor } = await requireUser();
   const { slug } = await params;
   const server = await loadOwnServer(slug);
   const endpoint = endpointUrl((await getServices()).config.publicBaseUrl, server.slug);
+  const passthrough = await isPassthroughType(server.connectorType);
+  const oauth = passthrough ? await loadUpstreamOAuth(actor, server) : null;
 
   return (
     <div className="space-y-4">
@@ -42,6 +46,8 @@ export default async function OwnServerLayout({
               </span>
             )}
             <TlsBadge mode={server.tls.mode} />
+            {passthrough ? <PassthroughBadge /> : null}
+            {oauth && oauth.status !== 'authorized' ? <StatusBadge status={oauth.status} /> : null}
           </span>
         }
         description={

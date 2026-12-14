@@ -1,4 +1,5 @@
 import type { Services, UserActor } from '@/lib/server/services';
+import { passthroughTypesOf } from '@/lib/server/server-pages';
 import { toMyServers } from '@/lib/ui/my-servers';
 import { mergeTokenServers, type TokenServer } from './token-servers';
 
@@ -8,17 +9,20 @@ import { mergeTokenServers, type TokenServer } from './token-servers';
  * to own servers, and nobody else ever sees them here.
  */
 export async function loadTokenServers(
-  services: Pick<Services, 'explainAccess' | 'userInstances' | 'config'>,
+  services: Pick<Services, 'explainAccess' | 'userInstances' | 'config' | 'connectors'>,
   actor: UserActor,
 ): Promise<TokenServer[]> {
   const [explained, own] = await Promise.all([
     services.explainAccess(actor.userId),
     services.userInstances.list(actor),
   ]);
+  const passthroughTypes = passthroughTypesOf(services.connectors);
   return mergeTokenServers(
-    toMyServers(explained, services.config.publicBaseUrl),
+    // A passed-through server is only listed while a whole-server grant reaches it.
+    toMyServers(explained, services.config.publicBaseUrl, passthroughTypes),
     own.ok ? own.value : [],
     services.config.publicBaseUrl,
+    passthroughTypes,
   );
 }
 

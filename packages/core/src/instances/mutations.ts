@@ -20,16 +20,20 @@ import { createHash } from 'node:crypto';
 import { and, count, eq, isNull, sql } from 'drizzle-orm';
 import type { MySqlUpdateSetSource } from 'drizzle-orm/mysql-core';
 import type { Actor } from '../actor.ts';
+import { isOAuthInstance, oauthBindingChanged } from '../upstream-oauth/config.ts';
+import { wipeUpstreamOAuth } from '../upstream-oauth/store.ts';
 import { abort, fail, invalid, isDuplicateKey, notFound, reauthRequired } from './errors.ts';
 import {
   accessFor,
   checkBaseUrl,
+  checkCrossField,
   checkTarget,
   inTransaction,
   loadDto,
   loadInAccess,
   locate,
   lockLive,
+  openSecrets,
   parseWithSchema,
   recordInstanceEvent,
   rowTls,
@@ -68,11 +72,12 @@ export interface UpdateInstanceInput {
   /** Replaces the whole config. */
   config?: unknown;
   /**
-   * Required exactly when an endpoint key of the connector changes (`baseUrl` unless the
-   * connector declares `endpointKeys`); replaces the stored secrets.
+   * Required when an endpoint key of the connector changes (`baseUrl` unless the connector
+   * declares `endpointKeys`); replaces the stored secrets. A connector with cross-field rules
+   * (`checkInput`) also takes them with any other config change; otherwise they are refused.
    */
   secrets?: unknown;
-  /** Required when an endpoint key changes. */
+  /** Required when an endpoint key changes and whenever secrets are passed. */
   reauthenticated: boolean;
 }
 
@@ -203,6 +208,8 @@ export function createMutations(deps: InstanceServiceDeps, mode: AccessMode = 'a
     if (urlProblem) return invalid('config.baseUrl', urlProblem);
     const secrets = parseWithSchema(def.secretSchema, input.secrets, 'secrets');
     if (!secrets.ok) return secrets;
+    const consistent = checkCrossField(def, config.value, secrets.value);
+    if (!consistent.ok) return consistent;
     const tls = normalizeTls(input.tls ?? { mode: 'system' });
     if (!tls.ok) {
       return fail(ErrorCode.ValidationFailed, 'Invalid TLS settings', { fieldErrors: tls.error });
@@ -372,6 +379,7 @@ export function createMutations(deps: InstanceServiceDeps, mode: AccessMode = 'a
       const address =
         endpointKeys.length === 1 && endpointKeys[0] === 'baseUrl' ? 'base URL' : 'server address';
       let secretsReplaced = false;
+      let newConfig: Record<string, unknown> | undefined;
       let addressChanged = false;
       if (input.config !== undefined) {
         const config = parseWithSchema(def.configSchema, input.config, 'config');
@@ -393,18 +401,42 @@ export function createMutations(deps: InstanceServiceDeps, mode: AccessMode = 'a
         }
         if (configChanged) {
           set.config = config.value;
+          newConfig = config.value;
           before.config = diff.before;
           after.config = diff.after;
         }
       }
 
+      let newSecrets: Record<string, unknown> | undefined;
       if (input.secrets !== undefined) {
-        if (!addressChanged) {
+        // New secrets come with a config change only (a change of the credential alone is a
+        // rotation, which tests the new secret first): required with a new server address. A
+        // connector with cross-field rules also takes them with any other config change, e.g. a
+        // switch of the authentication mode that needs another secret.
+        if (!addressChanged && !(def.checkInput && newConfig)) {
           abort(invalid('secrets', 'Use secret rotation to replace the secret'));
         }
+        if (!input.reauthenticated) abort(reauthRequired('change the credential'));
         const secrets = parseWithSchema(def.secretSchema, input.secrets, 'secrets');
         if (!secrets.ok) abort(secrets);
-        const sealed = await seal(deps, id, secrets.value);
+        newSecrets = secrets.value;
+      }
+
+      // Config and secrets must fit together after the change (the connector's cross-field
+      // rules), whichever of the two changed; the stored side is opened for the check.
+      if (def.checkInput && newConfig) {
+        let secretsAfter = newSecrets;
+        if (!secretsAfter) {
+          const stored = await openSecrets(deps, def, row);
+          if (!stored.ok) abort(stored);
+          secretsAfter = stored.value;
+        }
+        const consistent = checkCrossField(def, newConfig, secretsAfter);
+        if (!consistent.ok) abort(consistent);
+      }
+
+      if (newSecrets) {
+        const sealed = await seal(deps, id, newSecrets);
         set.secretsCiphertext = sealed.ciphertext;
         set.secretsKeyId = sealed.keyId;
         set.secretsRotatedAt = sql`CURRENT_TIMESTAMP(3)`;
@@ -422,6 +454,11 @@ export function createMutations(deps: InstanceServiceDeps, mode: AccessMode = 'a
       }
       await tx.update(instances).set(set).where(eq(instances.id, id));
       if (set.config || secretsReplaced) await bumpInstanceRevision(tx, id);
+      // An upstream authorization belongs to one server and one client: a token issued for the
+      // old base URL, auth mode or client must never be sent anywhere else.
+      if (secretsReplaced || (newConfig && oauthBindingChanged(row.config, newConfig))) {
+        await wipeUpstreamOAuth(tx, id);
+      }
       await recordInstanceEvent(deps, tx, actor, 'update', row, { before, after });
       return loadDto(tx, id);
     });
@@ -446,17 +483,25 @@ export function createMutations(deps: InstanceServiceDeps, mode: AccessMode = 'a
     if (!secrets.ok) return secrets;
     const config = parseWithSchema(def.configSchema, row.config, 'config');
     if (!config.ok) return fail(ErrorCode.Internal, 'The stored configuration is invalid');
+    const consistent = checkCrossField(def, config.value, secrets.value);
+    if (!consistent.ok) return consistent;
 
-    const rate = await withinUserRate(deps, access, 'connection_test');
-    if (!rate.ok) return rate;
-    const tls = rowTls(row, await targetsFor(deps, row.ownerUserId));
-    const probe = await runProbe(def, config.value, secrets.value, tls, timeoutMs);
-    if (!probe.ok) {
-      return fail(
-        probe.kind === 'timeout' ? ErrorCode.UpstreamTimeout : ErrorCode.UpstreamError,
-        `The new secret was not accepted: ${probe.message}`,
-        { probe },
-      );
+    // An instance with upstream OAuth has no secret a connection test could check on its own
+    // (the client secret is only used in an authorization, and the stored tokens go with the
+    // rotation), so it is not tested here; the next authorization uses the new secret.
+    const oauth = isOAuthInstance(row);
+    if (!oauth) {
+      const rate = await withinUserRate(deps, access, 'connection_test');
+      if (!rate.ok) return rate;
+      const tls = rowTls(row, await targetsFor(deps, row.ownerUserId));
+      const probe = await runProbe(def, config.value, secrets.value, tls, timeoutMs);
+      if (!probe.ok) {
+        return fail(
+          probe.kind === 'timeout' ? ErrorCode.UpstreamTimeout : ErrorCode.UpstreamError,
+          `The new secret was not accepted: ${probe.message}`,
+          { probe },
+        );
+      }
     }
     const sealed = await seal(deps, id, secrets.value);
 
@@ -471,12 +516,14 @@ export function createMutations(deps: InstanceServiceDeps, mode: AccessMode = 'a
           secretsCiphertext: sealed.ciphertext,
           secretsKeyId: sealed.keyId,
           secretsRotatedAt: sql`CURRENT_TIMESTAMP(3)`,
-          lastTestAt: sql`CURRENT_TIMESTAMP(3)`,
-          lastTestOk: true,
-          lastTestError: null,
+          ...(oauth
+            ? { lastTestAt: null, lastTestOk: null, lastTestError: null }
+            : { lastTestAt: sql`CURRENT_TIMESTAMP(3)`, lastTestOk: true, lastTestError: null }),
         })
         .where(eq(instances.id, id));
       await bumpInstanceRevision(tx, id);
+      // Tokens obtained with the old client secret go with it.
+      await wipeUpstreamOAuth(tx, id);
       await recordInstanceEvent(deps, tx, actor, 'rotate_secrets', current, {
         after: { secrets: 'rotated' },
       });
@@ -614,6 +661,8 @@ export function createMutations(deps: InstanceServiceDeps, mode: AccessMode = 'a
         .where(eq(instances.id, id));
       await bumpInstanceRevision(tx, id);
       await bumpPolicyEpoch(tx);
+      // Upstream OAuth tokens are secrets as well: they go with the instance.
+      await wipeUpstreamOAuth(tx, id);
       await recordInstanceEvent(deps, tx, actor, 'delete', row, {
         before: { enabled: row.enabled, secretSet: true },
         after: { deleted: true, enabled: false, secretSet: false },

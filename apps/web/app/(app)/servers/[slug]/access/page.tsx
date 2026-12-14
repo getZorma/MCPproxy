@@ -6,8 +6,11 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { RiskBadge } from '@/components/ui/risk-badge';
 import { getServices } from '@/lib/server/container';
+import { isPassthroughType } from '@/lib/server/server-pages';
 import { requireAdmin } from '@/lib/server/session';
 import { coverage, scopeText, toDateInput, type StoredScope } from '@/lib/ui/access';
+import { PASSTHROUGH_RULE, passthroughGrantEffect, type GrantEffect } from '@/lib/ui/passthrough';
+import { RISK_CAP_TEXT } from '@/lib/ui/server-view';
 import { firstParam, type SearchParams } from '@/lib/ui/search-params';
 import type { GrantSubject, GrantTool } from '@/lib/ui/grants';
 import { AccessEditor, AddGrantButton, GrantRowActions, type GrantRow } from './access-editor';
@@ -18,6 +21,8 @@ interface TableRow extends GrantRow {
   scopeLabel: string;
   tools: { count: number; total: number };
   highest: ReturnType<typeof coverage>['highest'];
+  /** What the grant is worth on a passed-through server; `null` on a server with tools. */
+  effect: GrantEffect | null;
   expired: boolean;
   detail: string | null;
   disabledUser: boolean;
@@ -38,6 +43,7 @@ export default async function AccessPage({
   const instance = await services.instances.getInstance(actor, slug);
   if (!instance.ok || instance.value.deletedAt !== null) notFound();
   const server = instance.value;
+  const passthrough = await isPassthroughType(server.connectorType);
 
   const [catalogue, grants, users, groups] = await Promise.all([
     services.instances.listInstanceTools(actor, server.id),
@@ -81,6 +87,7 @@ export default async function AccessPage({
   const rows: TableRow[] = grants.value.map((grant) => {
     const scope: StoredScope = grant.scope;
     const covered = coverage(tools, server.maxRisk, scope);
+    const effect = passthrough ? passthroughGrantEffect(scope) : null;
     const subject: GrantSubject =
       grant.subject.kind === 'user'
         ? { kind: 'user', id: grant.subject.userId, label: grant.subject.username }
@@ -93,6 +100,7 @@ export default async function AccessPage({
       scopeLabel: scopeText(scope),
       tools: { count: covered.count, total: covered.total },
       highest: covered.highest,
+      effect,
       expired: grant.expired,
       detail:
         grant.subject.kind === 'group'
@@ -134,20 +142,36 @@ export default async function AccessPage({
     },
     {
       id: 'tools',
-      header: 'Tools',
+      header: passthrough ? 'Effect' : 'Tools',
       hideBelow: 'sm',
-      cell: (row) => (
-        <span className="tabular-nums">
-          {row.tools.count} <span className="text-muted">of {row.tools.total}</span>
-        </span>
-      ),
+      cell: (row) =>
+        row.effect ? (
+          <div className="min-w-0">
+            <p className={row.effect.effective ? undefined : 'text-warning'}>{row.effect.text}</p>
+            {row.effect.reason ? <p className="text-xs text-muted">{row.effect.reason}</p> : null}
+          </div>
+        ) : (
+          <span className="tabular-nums">
+            {row.tools.count} <span className="text-muted">of {row.tools.total}</span>
+          </span>
+        ),
     },
     {
       id: 'risk',
       header: 'Highest risk',
       hideBelow: 'sm',
       cell: (row) =>
-        row.highest ? <RiskBadge risk={row.highest} /> : <span className="text-muted">None</span>,
+        row.effect ? (
+          row.effect.effective ? (
+            <RiskBadge risk="destructive" />
+          ) : (
+            <span className="text-muted">None</span>
+          )
+        ) : row.highest ? (
+          <RiskBadge risk={row.highest} />
+        ) : (
+          <span className="text-muted">None</span>
+        ),
     },
     {
       id: 'expires',
@@ -185,6 +209,7 @@ export default async function AccessPage({
       serverName={server.displayName}
       subjects={subjects}
       tools={tools}
+      passthrough={passthrough}
       grants={rows.map(({ id, subject, scope, expiresOn }) => ({ id, subject, scope, expiresOn }))}
       self={self}
       startOpen={firstParam(query, 'new') === '1'}
@@ -195,9 +220,48 @@ export default async function AccessPage({
           as="h2"
           className="pb-0"
           title="Access"
-          description="Who may use this server and which of its tools. Grants add up; a user gets everything their own grants and their groups' grants allow."
+          description={
+            passthrough
+              ? 'Who may use this server. A remote MCP server is all or nothing: only a whole-server grant gives access, and it covers every tool the remote server offers.'
+              : "Who may use this server and which of its tools. Grants add up; a user gets everything their own grants and their groups' grants allow."
+          }
           actions={<AddGrantButton />}
         />
+
+        {passthrough ? (
+          <Alert status="default" data-testid="passthrough-access-note">
+            <Alert.Indicator />
+            <Alert.Content>
+              <Alert.Title>Access to a passed-through server is all or nothing</Alert.Title>
+              <Alert.Description>{PASSTHROUGH_RULE}</Alert.Description>
+            </Alert.Content>
+          </Alert>
+        ) : null}
+        {passthrough && server.maxRisk !== 'destructive' ? (
+          <Alert status="danger" data-testid="cap-blocks-all">
+            <Alert.Indicator />
+            <Alert.Content>
+              <Alert.Title>
+                The risk cap is “{RISK_CAP_TEXT[server.maxRisk].label}”: no grant works
+              </Alert.Title>
+              <Alert.Description>
+                Reset the cap on the Tools tab to open this server again.
+              </Alert.Description>
+            </Alert.Content>
+          </Alert>
+        ) : null}
+        {passthrough && rows.some((row) => row.effect && !row.effect.effective) ? (
+          <Alert status="warning" data-testid="ineffective-grants">
+            <Alert.Indicator />
+            <Alert.Content>
+              <Alert.Title>Some grants give no access</Alert.Title>
+              <Alert.Description>
+                Grants marked “No effect” are below the whole server. Edit one to turn it into a
+                whole-server grant, or remove it.
+              </Alert.Description>
+            </Alert.Content>
+          </Alert>
+        ) : null}
 
         {rows.length === 0 ? (
           <Alert status="warning">

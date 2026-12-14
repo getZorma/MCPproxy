@@ -12,6 +12,10 @@ export function defineConnector<Cfg extends z.ZodObject, Sec extends z.ZodObject
   def: ConnectorDefinition<Cfg, Sec, C>,
 ): ConnectorDefinition<Cfg, Sec, C> {
   if (!TYPE_RE.test(def.type)) throw new Error(`Invalid connector type "${def.type}"`);
+  if (def.passthrough === true && def.tools.length > 0) {
+    // The gateway forwards everything to a passthrough upstream and never serves these tools.
+    throw new Error(`Passthrough connector "${def.type}" must not declare tools`);
+  }
   const seen = new Set<string>();
   for (const tool of def.tools) {
     if (!TOOL_NAME_RE.test(tool.name)) {

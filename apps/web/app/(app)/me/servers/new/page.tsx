@@ -5,6 +5,7 @@ import { notFound } from 'next/navigation';
 import { NewServerWizard, type WizardConnector } from '@/components/servers/new-server-wizard';
 import { PageHeader } from '@/components/ui/page-header';
 import { getServices } from '@/lib/server/container';
+import { upstreamRedirectUri } from '@/lib/server/server-pages';
 import { requireUser } from '@/lib/server/session';
 import { splitFields } from '@/lib/ui/connector-form';
 import { creationState, targetHint } from '@/lib/ui/own-servers';
@@ -57,6 +58,7 @@ export default async function NewOwnServerPage() {
       displayName: def.displayName,
       version: def.version,
       toolCount: def.tools.length,
+      passthrough: description.passthrough,
       // The slug prefix is optional here; without one the service derives it from the type.
       suggestedSlug: def.type,
       endpointKeys: description.endpointKeys,
@@ -71,7 +73,12 @@ export default async function NewOwnServerPage() {
       <p className="text-sm text-muted" data-testid="quota">
         {creation.summary}
       </p>
-      <NewServerWizard scope="own" connectors={connectors} connectionHint={targetHint(limits)} />
+      <NewServerWizard
+        scope="own"
+        connectors={connectors}
+        connectionHint={targetHint(limits)}
+        redirectUri={await upstreamRedirectUri()}
+      />
     </div>
   );
 }

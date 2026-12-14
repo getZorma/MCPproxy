@@ -3,7 +3,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSecretBox, masterKeyId, totpSecretAad } from '@zorma/auth';
-import { instances, userTotp, users } from '@zorma/db';
+import { instanceOauth, instances, userTotp, users } from '@zorma/db';
 import { createTestDatabase, hasTestDatabase, type TestDatabase } from '@zorma/db/testing';
 import { newId, type InstanceId, type UserId } from '@zorma/shared';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -16,6 +16,7 @@ import {
   sealedKeyIds,
 } from './master-key.ts';
 import { createFakeConnector } from './testing.ts';
+import { instanceOauthAad } from './upstream-oauth/store.ts';
 
 describe.skipIf(!hasTestDatabase())('checkMasterKey (MySQL)', () => {
   let t: TestDatabase;
@@ -44,6 +45,38 @@ describe.skipIf(!hasTestDatabase())('checkMasterKey (MySQL)', () => {
     await t.db
       .insert(userTotp)
       .values({ userId, secretCiphertext: sealed.ciphertext, secretKeyId: sealed.keyId });
+  }
+
+  /**
+   * The only sealed value is an upstream OAuth authorization (the instance row is soft-deleted so
+   * it carries no secret of its own; the check must find the token blob by itself).
+   */
+  async function addOauthOnlyInstance(box = original) {
+    const id = newId<InstanceId>();
+    await t.db.insert(instances).values({
+      id,
+      slug: `oauth-${id.slice(-8)}`,
+      connectorTypeId: fake.connector.type,
+      displayName: 'OAuth',
+      config: {},
+      deletedAt: new Date(),
+    });
+    const sealed = await box.seal(Buffer.from('{"accessToken":"x"}'), instanceOauthAad(id));
+    await t.db.insert(instanceOauth).values({
+      instanceId: id,
+      status: 'authorized',
+      metadata: {
+        issuer: 'https://as.example.test',
+        authorizationEndpoint: 'https://as.example.test/authorize',
+        tokenEndpoint: 'https://as.example.test/token',
+        tokenEndpointAuthMethod: 'none',
+        resource: 'https://mcp.example.test/mcp',
+        clientId: 'client',
+        clientSource: 'configured',
+      },
+      secretsCiphertext: sealed.ciphertext,
+      secretsKeyId: sealed.keyId,
+    });
   }
 
   async function addInstance() {
@@ -84,6 +117,17 @@ describe.skipIf(!hasTestDatabase())('checkMasterKey (MySQL)', () => {
       ok: false,
       storedKeyId: original.keyId,
       table: 'instances',
+    });
+  });
+
+  it('checks stored upstream OAuth tokens and counts them as sealed data', async () => {
+    await addOauthOnlyInstance();
+    expect(await sealedKeyIds(t.db)).toEqual([original.keyId]);
+    expect(await checkMasterKey(t.db, original)).toEqual({ ok: true });
+    expect(await checkMasterKey(t.db, other)).toEqual({
+      ok: false,
+      storedKeyId: original.keyId,
+      table: 'instance_oauth',
     });
   });
 

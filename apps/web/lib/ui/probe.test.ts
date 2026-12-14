@@ -120,3 +120,69 @@ describe('toProbeView', () => {
     expect(view.steps[1]?.message).toBe('Not verified (insecure mode)');
   });
 });
+
+describe('toProbeView for a remote MCP server', () => {
+  it('reads the handshake as a pass: facts, no privilege row', () => {
+    const view = toProbeView({
+      ok: true,
+      version: '1.4.0',
+      message: 'Connected to Notes 1.4.0 (MCP 2025-11-25); it offers 12 tools.',
+      steps: [
+        { name: 'initialize', status: 'ok' },
+        { name: 'tools', status: 'ok' },
+      ],
+      facts: {
+        auth: 'token',
+        server_name: 'Notes',
+        server_version: '1.4.0',
+        protocol_version: '2025-11-25',
+        tools: 12,
+      },
+    });
+    expect(view.steps.map((s) => s.status)).toEqual(['ok', 'ok', 'ok', 'skipped', 'ok']);
+    expect(view.steps.find((s) => s.id === 'version')?.message).toBe('Notes 1.4.0');
+    expect(view.steps.find((s) => s.id === 'privileges')?.message).toContain('remote server');
+    expect(view.facts).toEqual([
+      { label: 'Authentication', value: 'Access token' },
+      { label: 'Server', value: 'Notes' },
+      { label: 'Version', value: '1.4.0' },
+      { label: 'MCP protocol', value: '2025-11-25' },
+      { label: 'Tools offered', value: '12' },
+    ]);
+  });
+
+  it('leaves the credential rows open while an OAuth server waits for its authorization', () => {
+    const view = toProbeView({
+      ok: true,
+      message: 'The MCP endpoint is reachable; authorize after creating the server.',
+      steps: [
+        { name: 'reachability', status: 'ok' },
+        { name: 'tools', status: 'skipped' },
+      ],
+      warnings: [{ code: 'authorization_pending', message: 'Authorize after creating.' }],
+      facts: { auth: 'oauth', authorization: 'required' },
+    });
+    expect(view.ok).toBe(true);
+    expect(view.steps.map((s) => s.status)).toEqual(['ok', 'ok', 'skipped', 'skipped', 'skipped']);
+    expect(view.steps.find((s) => s.id === 'auth')?.message).toContain('authorized');
+    expect(view.facts).toEqual([
+      { label: 'Authentication', value: 'OAuth 2' },
+      { label: 'Authorization', value: 'Required by the server' },
+    ]);
+    expect(view.warnings.map((w) => w.code)).toEqual(['authorization_pending']);
+  });
+
+  it('fails the authentication row when the server rejects the credential', () => {
+    expect(
+      statuses({
+        ok: false,
+        kind: 'auth',
+        message: 'The server rejected the credential (HTTP 401).',
+        steps: [
+          { name: 'initialize', status: 'failed' },
+          { name: 'tools', status: 'skipped' },
+        ],
+      }),
+    ).toEqual(['ok', 'ok', 'failed', 'skipped', 'skipped']);
+  });
+});

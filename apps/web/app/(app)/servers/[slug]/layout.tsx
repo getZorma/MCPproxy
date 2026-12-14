@@ -1,14 +1,21 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { ServerTabs } from '@/components/servers/server-tabs';
+import { PassthroughBadge, StatusBadge } from '@/components/servers/upstream-status';
 import { AccessChip } from '@/components/ui/access-chip';
 import { CopyButton } from '@/components/ui/copy-button';
 import { PageHeader } from '@/components/ui/page-header';
 import { StatusDot } from '@/components/ui/status-dot';
 import { TlsBadge } from '@/components/ui/tls-badge';
-import { endpointFor, loadOwnAccess, loadServer } from '@/lib/server/server-pages';
+import {
+  endpointFor,
+  isPassthroughType,
+  loadServer,
+  loadUpstreamOAuth,
+  ownAccessTo,
+} from '@/lib/server/server-pages';
 import { requireAdmin } from '@/lib/server/session';
-import { healthStatus, NO_ACCESS } from '@/lib/ui/server-view';
+import { healthStatus } from '@/lib/ui/server-view';
 
 export default async function ServerLayout({
   children,
@@ -18,11 +25,13 @@ export default async function ServerLayout({
   params: Promise<{ slug: string }>;
 }) {
   // Layouts and pages render in parallel: every page loads and checks for itself as well.
-  await requireAdmin();
+  const { actor } = await requireAdmin();
   const { slug } = await params;
   const server = await loadServer(slug);
   const endpoint = await endpointFor(server.slug);
-  const access = (await loadOwnAccess()).get(server.id) ?? NO_ACCESS;
+  const access = await ownAccessTo(server.id);
+  const passthrough = await isPassthroughType(server.connectorType);
+  const oauth = passthrough ? await loadUpstreamOAuth(actor, server) : null;
 
   return (
     <div className="space-y-4">
@@ -42,6 +51,8 @@ export default async function ServerLayout({
               </span>
             )}
             <TlsBadge mode={server.tls.mode} />
+            {passthrough ? <PassthroughBadge /> : null}
+            {oauth && oauth.status !== 'authorized' ? <StatusBadge status={oauth.status} /> : null}
           </span>
         }
         description={
@@ -51,7 +62,7 @@ export default async function ServerLayout({
               <code className="font-mono text-xs">{endpoint}</code>
               <CopyButton value={endpoint} label="Copy endpoint" />
             </span>
-            <AccessChip access={access} />
+            <AccessChip access={access.summary} full={access.full} />
           </span>
         }
       />

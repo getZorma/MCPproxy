@@ -2,15 +2,18 @@ import { Alert } from '@heroui/react';
 import { buttonVariants } from '@heroui/styles';
 import { Plug, Plus, Server, ServerOff } from 'lucide-react';
 import Link from 'next/link';
-import { GrantedServers } from '@/components/servers/granted-servers';
+import { BlockedServers, GrantedServers } from '@/components/servers/granted-servers';
 import { OwnServersTable } from '@/components/servers/own-servers-table';
+import { OAuthNotice } from '@/components/servers/upstream-authorization';
 import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { getServices } from '@/lib/server/container';
+import { loadOAuthStates, passthroughTypesOf } from '@/lib/server/server-pages';
 import { requireUser } from '@/lib/server/session';
-import { toMyServers } from '@/lib/ui/my-servers';
+import { toBlockedServers, toMyServers } from '@/lib/ui/my-servers';
 import { creationState } from '@/lib/ui/own-servers';
 import type { SearchParams } from '@/lib/ui/search-params';
+import { parseOAuthMarker } from '@/lib/ui/upstream-oauth';
 import { loadOwnLimits } from './loaders';
 
 export const metadata = { title: 'My servers' };
@@ -23,7 +26,9 @@ export default async function MyServersPage({
   searchParams: Promise<SearchParams>;
 }) {
   const { user, actor } = await requireUser();
+  const query = await searchParams;
   const services = await getServices();
+  const passthroughTypes = passthroughTypesOf(services.connectors);
   const [ownResult, limits, explained] = await Promise.all([
     services.userInstances.list(actor),
     loadOwnLimits(),
@@ -32,10 +37,12 @@ export default async function MyServersPage({
   const own = ownResult.ok ? ownResult.value : [];
   const ownIds = new Set<string>(own.map((s) => s.id));
   // Own servers need no grant and are listed above; this part is about what admins shared.
-  const granted = toMyServers(
-    explained.filter((e) => !ownIds.has(e.instanceId)),
-    services.config.publicBaseUrl,
-  );
+  const shared = explained.filter((e) => !ownIds.has(e.instanceId));
+  const granted = toMyServers(shared, services.config.publicBaseUrl, passthroughTypes);
+  const blocked = toBlockedServers(shared, services.config.publicBaseUrl, passthroughTypes);
+  const oauthStates = await loadOAuthStates(actor, own);
+  // The callback sends the browser here when it could not tell which server was meant.
+  const oauthFailed = parseOAuthMarker(query.oauth) === 'failed';
   const creation = creationState(limits);
   const isAdmin = user.role === 'admin';
   const createLink = (
@@ -50,7 +57,7 @@ export default async function MyServersPage({
         title="My servers"
         description="MCP servers you created yourself and servers an administrator shared with you."
         actions={
-          own.length > 0 || granted.length > 0 ? (
+          own.length > 0 || granted.length > 0 || blocked.length > 0 ? (
             <Link href="/me/connect" className={buttonVariants({ variant: 'secondary' })}>
               <Plug className="size-4" aria-hidden />
               Connect a client
@@ -58,6 +65,8 @@ export default async function MyServersPage({
           ) : null
         }
       />
+
+      {oauthFailed ? <OAuthNotice marker="failed" place="list" /> : null}
 
       <section aria-label="Your own servers" className="space-y-4" data-testid="own-servers">
         <PageHeader
@@ -92,7 +101,9 @@ export default async function MyServersPage({
           <OwnServersTable
             servers={own}
             publicBaseUrl={services.config.publicBaseUrl}
-            searchParams={await searchParams}
+            searchParams={query}
+            passthroughTypes={passthroughTypes}
+            oauthStates={oauthStates}
             empty={
               <EmptyState
                 icon={Server}
@@ -118,7 +129,7 @@ export default async function MyServersPage({
             </>
           }
         />
-        {granted.length === 0 ? (
+        {granted.length === 0 && blocked.length === 0 ? (
           <EmptyState
             icon={ServerOff}
             title="No server has been shared with you"
@@ -134,7 +145,10 @@ export default async function MyServersPage({
             }
           />
         ) : (
-          <GrantedServers servers={granted} />
+          <>
+            {granted.length > 0 ? <GrantedServers servers={granted} /> : null}
+            <BlockedServers servers={blocked} />
+          </>
         )}
       </section>
     </div>

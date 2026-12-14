@@ -1,4 +1,5 @@
 import { allSnippets, type SnippetInput } from '@/lib/snippets';
+import { GATEWAY_TOKEN_NOTE } from '@/lib/ui/passthrough';
 import { ClientSnippetTabs } from './client-snippet-tabs';
 import { CodeSnippet } from './ui/code-snippet';
 
@@ -19,5 +20,14 @@ export function ClientSnippets(props: ClientSnippetsProps) {
       </div>
     ),
   }));
-  return <ClientSnippetTabs tabs={tabs} />;
+  return (
+    <div className="space-y-3">
+      {props.passthrough ? (
+        <p className="text-sm text-muted" data-testid="gateway-token-note">
+          {GATEWAY_TOKEN_NOTE}
+        </p>
+      ) : null}
+      <ClientSnippetTabs tabs={tabs} />
+    </div>
+  );
 }

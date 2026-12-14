@@ -2,7 +2,7 @@
 
 This guide covers the Paperless-ngx connector: how to prepare Paperless-ngx, which TLS option to pick, and what each tool does. Tool names, risk levels and permissions are taken from the connector source (`packages/connectors/paperless/src`).
 
-Related: [Administrator guide](admin-guide.md) · [Security](security.md) · [User guide](user-guide.md) · [Proxmox connector](proxmox.md)
+Related: [Administrator guide](admin-guide.md) · [Security](security.md) · [User guide](user-guide.md) · [Proxmox connector](proxmox.md) · [Remote MCP server connector](remote-mcp.md)
 
 ## What the connector does
 

@@ -63,6 +63,25 @@ describe.skipIf(!hasTestDatabase())('syncConnectorCatalogue', () => {
     expect((await tools()).every((r) => r.removedAt === null)).toBe(true);
   });
 
+  it('syncs a passthrough connector without tools, and the compiled-in set', async () => {
+    const { connector } = createFakeConnector('notools');
+    await syncConnectorCatalogue(t.db, [connector]);
+    // A connector that loses every tool (or never had any) keeps its type row, tools removed.
+    const result = await syncConnectorCatalogue(t.db, [{ ...connector, tools: [] }]);
+    expect(result).toEqual({ types: 1, toolsUpserted: 0, toolsRemoved: 4 });
+    await syncConnectorCatalogue(t.db);
+    const [remote] = await t.db
+      .select()
+      .from(connectorTypes)
+      .where(eq(connectorTypes.id, 'remote-mcp'));
+    expect(remote).toMatchObject({ displayName: 'Remote MCP server', enabled: true });
+    const remoteTools = await t.db
+      .select()
+      .from(connectorTools)
+      .where(eq(connectorTools.connectorTypeId, 'remote-mcp'));
+    expect(remoteTools).toEqual([]);
+  });
+
   it('marks the tools of connector types that are no longer compiled in as removed', async () => {
     const { connector } = createFakeConnector('gone');
     await syncConnectorCatalogue(t.db, [connector]);

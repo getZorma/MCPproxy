@@ -1,6 +1,7 @@
 import {
   withUpstreamTargets,
   type AnyConnectorDefinition,
+  type ClientRuntime,
   type ProbeResult,
   type UpstreamTls,
 } from '@zorma/connector-sdk';
@@ -34,7 +35,8 @@ function redactResult(result: ProbeResult, secrets: Record<string, unknown>): Pr
 /**
  * Builds a client, tests the connection and always disposes the client. Never throws: every
  * failure, including a thrown error or a timeout, becomes a failed `ProbeResult`. `tls.targets`
- * carries the target-address policy of the instance.
+ * carries the target-address policy of the instance; `runtime` what a stored instance has beyond
+ * config and secrets (gateway-managed access tokens).
  */
 export async function runProbe(
   def: AnyConnectorDefinition,
@@ -42,6 +44,7 @@ export async function runProbe(
   secrets: Record<string, unknown>,
   tls: UpstreamTls,
   timeoutMs: number = DEFAULT_PROBE_TIMEOUT_MS,
+  runtime?: ClientRuntime,
 ): Promise<ProbeResult> {
   const controller = new AbortController();
   let timedOut = false;
@@ -63,7 +66,9 @@ export async function runProbe(
     let client: unknown;
     let created = false;
     try {
-      client = await def.createClient(config, secrets, tls);
+      client = await (runtime
+        ? def.createClient(config, secrets, tls, runtime)
+        : def.createClient(config, secrets, tls));
       created = true;
       return await def.testConnection(client, controller.signal);
     } finally {

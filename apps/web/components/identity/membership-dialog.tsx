@@ -5,6 +5,7 @@ import { Plus } from 'lucide-react';
 import { useEffect, useState, type Key } from 'react';
 import { addMemberAction, previewMembershipAction } from '@/app/(app)/groups/actions';
 import { formatToolCounts, scopeDescription, type MembershipAccess } from '@/lib/ui/identity';
+import { grantReachesPassthrough } from '@/lib/ui/passthrough';
 import { useWithCsrf } from '../csrf';
 import { RiskBadge } from '../ui/risk-badge';
 import { useReauthRetry } from '@/components/dialogs/use-reauth-retry';
@@ -229,12 +230,29 @@ function MembershipPreview({ preview }: { preview: Preview }) {
                 <code className="font-mono text-xs text-muted">{impact.instanceSlug}</code>
                 <span className="text-muted">{scopeDescription(impact.scope)}</span>
                 <span className="ml-auto flex items-center gap-2">
-                  {(['read', 'write', 'destructive'] as const).map((risk) =>
-                    impact.toolsByRisk[risk] > 0 ? (
-                      <RiskBadge key={risk} risk={risk} compact />
-                    ) : null,
+                  {impact.passthrough ? (
+                    grantReachesPassthrough(impact.scope) ? (
+                      <>
+                        <RiskBadge risk="destructive" compact />
+                        <span className="text-xs text-muted">full access, passed through</span>
+                      </>
+                    ) : (
+                      <span className="text-xs text-warning">
+                        no effect on a passed-through server
+                      </span>
+                    )
+                  ) : (
+                    <>
+                      {(['read', 'write', 'destructive'] as const).map((risk) =>
+                        impact.toolsByRisk[risk] > 0 ? (
+                          <RiskBadge key={risk} risk={risk} compact />
+                        ) : null,
+                      )}
+                      <span className="text-xs text-muted">
+                        {formatToolCounts(impact.toolsByRisk)}
+                      </span>
+                    </>
                   )}
-                  <span className="text-xs text-muted">{formatToolCounts(impact.toolsByRisk)}</span>
                 </span>
               </li>
             ))}

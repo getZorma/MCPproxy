@@ -547,14 +547,126 @@ export async function upstreamFetch(
     const s = state();
     throw classify(err, s.timedOut, s.aborted);
   }
-  const headers: Record<string, string> = {};
-  for (const [k, v] of Object.entries(res.headers)) {
-    if (v !== undefined) headers[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : v;
-  }
   return {
     status: res.statusCode,
     statusText: res.statusText,
-    headers,
+    headers: flattenHeaders(res.headers),
     body: Buffer.concat(chunks).toString('utf8'),
   };
+}
+
+export interface UpstreamStreamRequest {
+  url: string | URL;
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  headers?: Record<string, string>;
+  /** Request body, sent as given. */
+  body?: string | Uint8Array;
+  /** Aborts the request, and the response body while it is still streaming. */
+  signal?: AbortSignal;
+  /** Time until the response headers must have arrived (default 30 s). The body has no deadline. */
+  headersTimeoutMs?: number;
+}
+
+export interface UpstreamStreamResponse {
+  status: number;
+  statusText: string;
+  /** Lower-case header names. */
+  headers: Record<string, string>;
+  /**
+   * The body as it arrives, pulled from the socket only as fast as the consumer reads (`null` for
+   * statuses without a body). Read it to the end or cancel it: cancelling releases the upstream
+   * connection. A failure while streaming errors the stream with an `UpstreamError`.
+   */
+  body: ReadableStream<Uint8Array> | null;
+}
+
+function flattenHeaders(raw: Dispatcher.ResponseData['headers']): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v !== undefined) headers[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : v;
+  }
+  return headers;
+}
+
+/**
+ * The streaming sibling of {@link upstreamFetch}, for responses that may be long-lived (MCP
+ * server-sent event streams) or must not be buffered. Same dispatcher, so the TLS mode and the
+ * target-address policy apply unchanged; https only; redirects are never followed (a 3xx is an
+ * error). Only the wait for the response headers has a deadline: there is no overall deadline, no
+ * idle timeout between body chunks (undici's default would end a quiet event stream) and no size
+ * cap. The caller bounds the exchange through `signal`.
+ */
+export async function upstreamStream(
+  upstream: UpstreamDispatcher,
+  req: UpstreamStreamRequest,
+): Promise<UpstreamStreamResponse> {
+  const url = assertHttpsUrl(req.url);
+  if (req.signal?.aborted) throw new UpstreamError('aborted', 'Request was aborted');
+  const headersTimeoutMs = req.headersTimeoutMs ?? 30_000;
+  const headerDeadline = new AbortController();
+  const timer = setTimeout(
+    () => headerDeadline.abort(new DOMException('upstream headers timeout', 'TimeoutError')),
+    headersTimeoutMs,
+  );
+  const signal = req.signal
+    ? AbortSignal.any([req.signal, headerDeadline.signal])
+    : headerDeadline.signal;
+
+  let res: Dispatcher.ResponseData;
+  try {
+    res = await upstream.dispatcher.request({
+      origin: url.origin,
+      path: `${url.pathname}${url.search}`,
+      method: req.method,
+      headers: req.headers,
+      body: req.body,
+      signal,
+      // The own timer above is authoritative; undici's must not fire first.
+      headersTimeout: headersTimeoutMs + 1_000,
+      bodyTimeout: 0,
+    });
+  } catch (err) {
+    throw classify(
+      err,
+      headerDeadline.signal.aborted && !req.signal?.aborted,
+      req.signal?.aborted === true,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const source = res.body;
+  if (res.statusCode >= 300 && res.statusCode < 400) {
+    source.destroy();
+    throw new UpstreamError(
+      'redirect',
+      `Upstream answered with a redirect (${res.statusCode}); redirects are not followed`,
+    );
+  }
+  const headers = flattenHeaders(res.headers);
+  if (res.statusCode === 204 || res.statusCode === 304) {
+    source.destroy();
+    return { status: res.statusCode, statusText: res.statusText, headers, body: null };
+  }
+
+  const chunks = source[Symbol.asyncIterator]();
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          const { done, value } = (await chunks.next()) as IteratorResult<Uint8Array>;
+          if (done) controller.close();
+          else controller.enqueue(value);
+        } catch (err) {
+          controller.error(classify(err, false, req.signal?.aborted === true));
+        }
+      },
+      cancel() {
+        source.destroy();
+      },
+    },
+    // Pull only on demand: a slow consumer leaves the data in the socket (TCP backpressure).
+    { highWaterMark: 0 },
+  );
+  return { status: res.statusCode, statusText: res.statusText, headers, body };
 }

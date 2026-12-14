@@ -1,0 +1,20 @@
+{
+  "name": "@zorma/connector-remote-mcp",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@zorma/connector-sdk": "workspace:*",
+    "@zorma/shared": "workspace:*",
+    "undici": "8.14.1",
+    "zod": "4.6.7"
+  }
+}

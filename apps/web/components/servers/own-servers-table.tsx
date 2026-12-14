@@ -2,11 +2,13 @@ import { CopyButton } from '@/components/ui/copy-button';
 import { DataTable, type Column } from '@/components/data-table/data-table';
 import { StatusDot } from '@/components/ui/status-dot';
 import { TlsBadge } from '@/components/ui/tls-badge';
+import { ServerKindLine } from './upstream-status';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { endpointUrl } from '@/lib/ui/my-servers';
 import type { SearchParams } from '@/lib/ui/search-params';
 import { formatUtc, healthStatus } from '@/lib/ui/server-view';
+import type { UpstreamOAuthState } from '@/lib/ui/upstream-oauth';
 import type { InstanceHealth } from '@zorma/core';
 import type { TlsMode } from '@zorma/shared';
 
@@ -15,7 +17,9 @@ export interface OwnServerRow {
   id: string;
   slug: string;
   displayName: string;
+  connectorType: string;
   connectorDisplayName: string;
+  config: Record<string, unknown>;
   enabled: boolean;
   health: InstanceHealth;
   tls: { mode: TlsMode };
@@ -28,6 +32,10 @@ export interface OwnServersTableProps {
   publicBaseUrl: string;
   searchParams: SearchParams;
   empty: ReactNode;
+  /** Connector types of remote MCP servers: they show "passed through" instead of tool counts. */
+  passthroughTypes?: ReadonlySet<string>;
+  /** OAuth state per server id, for the servers that use OAuth. */
+  oauthStates?: ReadonlyMap<string, UpstreamOAuthState>;
 }
 
 /** The signed-in user's own MCP servers: health, endpoint and state per server. */
@@ -36,6 +44,8 @@ export function OwnServersTable({
   publicBaseUrl,
   searchParams,
   empty,
+  passthroughTypes = new Set(),
+  oauthStates = new Map(),
 }: OwnServersTableProps) {
   const columns: Column<OwnServerRow>[] = [
     {
@@ -52,7 +62,12 @@ export function OwnServersTable({
             </Link>
             <TlsBadge mode={s.tls.mode} />
           </div>
-          <p className="text-xs text-muted">{s.connectorDisplayName}</p>
+          <ServerKindLine
+            connectorDisplayName={s.connectorDisplayName}
+            passthrough={passthroughTypes.has(s.connectorType)}
+            config={s.config}
+            oauthState={oauthStates.get(s.id)}
+          />
         </div>
       ),
     },
@@ -96,13 +111,16 @@ export function OwnServersTable({
     {
       id: 'tools',
       header: 'Tools',
-      cell: (s) => (
-        <span className="tabular-nums">
-          {s.toolCounts.enabled}
-          <span className="text-muted"> / {s.toolCounts.total}</span>
-          <span className="sr-only"> tools enabled</span>
-        </span>
-      ),
+      cell: (s) =>
+        passthroughTypes.has(s.connectorType) ? (
+          <span className="text-muted">Passed through</span>
+        ) : (
+          <span className="tabular-nums">
+            {s.toolCounts.enabled}
+            <span className="text-muted"> / {s.toolCounts.total}</span>
+            <span className="sr-only"> tools enabled</span>
+          </span>
+        ),
       hideBelow: 'lg',
     },
   ];

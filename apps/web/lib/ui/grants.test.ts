@@ -4,7 +4,9 @@ import {
   applyShortcut,
   countByRisk,
   filterTools,
+  formatPassthroughPreview,
   formatPreview,
+  needsDestructiveConfirmation,
   groupToolsByRisk,
   toolsInScope,
   type GrantTool,
@@ -82,5 +84,27 @@ describe('grant scopes', () => {
         { kind: 'tools', tools: ['pve_guest_reset'] },
       ),
     ).toBe(false);
+  });
+});
+
+describe('grants on a passed-through server', () => {
+  it('asks for the slug when a whole-server grant is new, never for one that exists', () => {
+    expect(needsDestructiveConfirmation([], null, { kind: 'full' }, true)).toBe(true);
+    expect(needsDestructiveConfirmation([], { kind: 'full' }, { kind: 'full' }, true)).toBe(false);
+    expect(needsDestructiveConfirmation([], null, { kind: 'tools', tools: [] }, true)).toBe(false);
+  });
+
+  it('keeps the tool-based rule for an ordinary server', () => {
+    expect(needsDestructiveConfirmation(tools, null, { kind: 'full' })).toBe(
+      addsDestructive(tools, null, { kind: 'full' }),
+    );
+    expect(needsDestructiveConfirmation(tools, null, { kind: 'risk', risk: 'write' })).toBe(false);
+  });
+
+  it('previews full access instead of tool counts', () => {
+    expect(formatPassthroughPreview({ affectedUsers: 1 })).toBe(
+      'Full access to every tool of the remote server → affects 1 user',
+    );
+    expect(formatPassthroughPreview({ affectedUsers: 5 })).toContain('affects 5 users');
   });
 });

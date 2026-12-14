@@ -2,7 +2,7 @@
 
 This guide covers the Proxmox VE connector: how to prepare Proxmox, which TLS option to pick, and what each tool does. The tool tables are generated from the connector source (`packages/connectors/proxmox/src`), so names and risk levels are exact.
 
-Related: [Administrator guide](admin-guide.md) · [Security](security.md) · [User guide](user-guide.md) · [E-mail connector](email.md)
+Related: [Administrator guide](admin-guide.md) · [Security](security.md) · [User guide](user-guide.md) · [E-mail connector](email.md) · [Paperless-ngx connector](paperless.md) · [Remote MCP server connector](remote-mcp.md)
 
 ## What the connector does
 

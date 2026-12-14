@@ -1,16 +1,26 @@
 export type BodyReadResult =
-  { ok: true; text: string } | { ok: false; reason: 'too_large' | 'unreadable' };
+  | {
+      ok: true;
+      /** The body decoded as UTF-8 (a leading byte order mark is dropped by the decoder). */
+      text: string;
+      /** The body exactly as received (forwarded unchanged by the passthrough path). */
+      bytes: Uint8Array;
+      /** `bytes` starts with a UTF-8 byte order mark that `text` no longer shows. */
+      bom: boolean;
+    }
+  | { ok: false; reason: 'too_large' | 'unreadable' };
 
 /**
  * Reads the request body as UTF-8, stopping as soon as more than `maxBytes` have arrived. A
- * `Content-Length` above the limit is rejected without reading anything.
+ * `Content-Length` above the limit is rejected without reading anything. Bytes that are not valid
+ * UTF-8 are `unreadable`, so `text` is exactly what `bytes` says.
  */
 export async function readBodyCapped(req: Request, maxBytes: number): Promise<BodyReadResult> {
   const declared = req.headers.get('content-length');
   if (declared !== null && /^\d+$/.test(declared) && Number(declared) > maxBytes) {
     return { ok: false, reason: 'too_large' };
   }
-  if (req.body === null) return { ok: true, text: '' };
+  if (req.body === null) return { ok: true, text: '', bytes: new Uint8Array(0), bom: false };
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -29,9 +39,12 @@ export async function readBodyCapped(req: Request, maxBytes: number): Promise<Bo
     return { ok: false, reason: 'unreadable' };
   }
   try {
+    const bytes = concat(chunks, total);
     return {
       ok: true,
-      text: new TextDecoder('utf-8', { fatal: true }).decode(concat(chunks, total)),
+      text: new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+      bytes,
+      bom: bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf,
     };
   } catch {
     return { ok: false, reason: 'unreadable' };

@@ -10,3 +10,4 @@ export * from './grants/index.ts';
 export * from './master-key.ts';
 export * from './user-instances/index.ts';
 export * from './update/index.ts';
+export * from './upstream-oauth/index.ts';

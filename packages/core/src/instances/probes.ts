@@ -1,4 +1,4 @@
-import type { ProbeResult } from '@zorma/connector-sdk';
+import type { ProbeResult, UpstreamTokenBinding } from '@zorma/connector-sdk';
 import { instances } from '@zorma/db';
 import { ErrorCode, Result, type InstanceId } from '@zorma/shared';
 import { and, eq, isNull, sql } from 'drizzle-orm';
@@ -7,6 +7,7 @@ import { fail, invalid, notFound } from './errors.ts';
 import {
   accessFor,
   checkBaseUrl,
+  checkCrossField,
   checkTarget,
   loadInAccess,
   loadRow,
@@ -31,6 +32,11 @@ export interface ProbeInstanceInput {
   secrets: unknown;
   /** Default `{ mode: 'system' }`. */
   tls?: TlsInput;
+}
+
+/** The base URL of the configuration a client is built from, for binding its access tokens. */
+function bindingOf(config: Record<string, unknown>): UpstreamTokenBinding {
+  return typeof config.baseUrl === 'string' ? { baseUrl: config.baseUrl } : {};
 }
 
 export function createProbes(deps: InstanceServiceDeps, mode: AccessMode = 'admin') {
@@ -61,6 +67,8 @@ export function createProbes(deps: InstanceServiceDeps, mode: AccessMode = 'admi
     if (urlProblem) return invalid('config.baseUrl', urlProblem);
     const secrets = parseWithSchema(def.secretSchema, input.secrets, 'secrets');
     if (!secrets.ok) return secrets;
+    const consistent = checkCrossField(def, config.value, secrets.value);
+    if (!consistent.ok) return consistent;
     const tls = normalizeTls(input.tls ?? { mode: 'system' });
     if (!tls.ok) {
       return fail(ErrorCode.ValidationFailed, 'Invalid TLS settings', { fieldErrors: tls.error });
@@ -90,7 +98,16 @@ export function createProbes(deps: InstanceServiceDeps, mode: AccessMode = 'admi
     if (!secrets.ok) return secrets;
 
     const tls = rowTls(row, await targetsFor(deps, row.ownerUserId));
-    const result = await runProbe(def, config.value, secrets.value, tls, timeoutMs);
+    const result = await runProbe(
+      def,
+      config.value,
+      secrets.value,
+      tls,
+      timeoutMs,
+      deps.accessTokens
+        ? { accessTokens: deps.accessTokens(row.id, bindingOf(config.value)) }
+        : undefined,
+    );
     // Skip the write if the instance changed meanwhile: the result describes the old settings.
     await db
       .update(instances)

@@ -13,6 +13,7 @@ export interface GatewayWiringOptions {
 /**
  * The real gateway dependencies: DB authenticator and policy engine, the master-key SecretBox,
  * the DB audit sink, the instance service's gateway view, the compiled-in connectors, the
+ * upstream OAuth token sources, the
  * `@zorma/shared` HTTP trust helpers (from the validated config) and both rate limiters.
  */
 export function createGatewayDeps(services: Services, options: GatewayWiringOptions): GatewayDeps {
@@ -32,7 +33,12 @@ export function createGatewayDeps(services: Services, options: GatewayWiringOpti
     rateLimiter: {
       takeAuthFailure: async (ip) => (await rateLimits.authFailures.takeAuthFailure(ip)).allowed,
       takeCall: (tokenId, risk) => rateLimits.calls.takeCall(tokenId, risk).allowed,
+      // Every request forwarded to a remote MCP server instance, whatever it contains.
+      takeRequest: (tokenId) => rateLimits.requests.takeCall(tokenId, 'read').allowed,
     },
+    // Upstream OAuth access tokens; the token source reads the database on every call, so a
+    // disconnect or a refresh is seen by the next request.
+    accessTokens: (instanceId, binding) => services.upstreamOAuth.tokenSource(instanceId, binding),
     log: options.log,
     ...(options.config && { config: options.config }),
     ...(options.clientCache && { clientCache: options.clientCache }),

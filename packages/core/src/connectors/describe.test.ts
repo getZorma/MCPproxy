@@ -49,6 +49,13 @@ describe('describeConnector', () => {
     expect(describeConnector(createFakeEndpointConnector()).endpointKeys).toEqual(['host', 'port']);
   });
 
+  it('marks passthrough connectors', () => {
+    expect(description.passthrough).toBe(false);
+    expect(describeConnector({ ...connector, passthrough: true, tools: [] }).passthrough).toBe(
+      true,
+    );
+  });
+
   it('is plain JSON', () => {
     expect(JSON.parse(JSON.stringify(description))).toEqual(description);
   });

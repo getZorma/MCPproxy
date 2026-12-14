@@ -1,5 +1,6 @@
 import type { Risk } from '@zorma/shared';
 import { Ban, Eye, Flame, Pencil } from 'lucide-react';
+import { FULL_ACCESS_TEXT } from '@/lib/ui/passthrough';
 import { accessText, highestAccess, type AccessSummary } from '@/lib/ui/server-view';
 import { cn } from './cn';
 
@@ -13,6 +14,11 @@ const ACCESS = {
 export interface AccessChipProps {
   /** Tools per risk level the signed-in user may use on this server. */
   access: AccessSummary;
+  /**
+   * Set for a passthrough server: it has no tools to count, so the chip says "full access,
+   * passed through" or "none".
+   */
+  full?: { allowed: boolean } | null;
   className?: string;
 }
 
@@ -20,8 +26,10 @@ export interface AccessChipProps {
  * "Your MCP access: 19 read · 0 write · 1 destructive" (or "none"). The colour follows the
  * highest level with at least one tool; the text says how many tools of each level that is.
  */
-export function AccessChip({ access, className }: AccessChipProps) {
-  const { icon: Icon, className: tone } = ACCESS[highestAccess(access) ?? 'none'];
+export function AccessChip({ access, full = null, className }: AccessChipProps) {
+  const level = full ? (full.allowed ? 'destructive' : 'none') : (highestAccess(access) ?? 'none');
+  const { icon: Icon, className: tone } = ACCESS[level];
+  const text = full ? (full.allowed ? FULL_ACCESS_TEXT : 'none') : accessText(access);
   return (
     <span
       className={cn(
@@ -32,7 +40,7 @@ export function AccessChip({ access, className }: AccessChipProps) {
     >
       <Icon className="size-3.5 shrink-0" aria-hidden />
       <span>
-        Your MCP access: <strong className="font-semibold">{accessText(access)}</strong>
+        Your MCP access: <strong className="font-semibold">{text}</strong>
       </span>
     </span>
   );

@@ -80,6 +80,15 @@ describe('client snippets', () => {
     expect(code).toContain('"method":"tools/list"');
   });
 
+  it('sends the gateway token to a passed-through server too, and explains failures for it', () => {
+    const remote = { ...input, passthrough: true };
+    expect(claudeCodeSnippet(remote).code).toBe(claudeCodeSnippet(input).code);
+    expect(curlSnippet(remote).code).toBe(curlSnippet(input).code);
+    expect(curlSnippet(remote).hint).toContain('remote server');
+    expect(curlSnippet(remote).hint).toContain('gateway token');
+    expect(curlSnippet(input).hint).not.toContain('remote server');
+  });
+
   it('lists all five clients', () => {
     expect(allSnippets(input).map((s) => s.id)).toEqual([
       'claude-code',

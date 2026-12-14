@@ -60,4 +60,43 @@ describe('mergeTokenServers', () => {
     expect(result).toHaveLength(1);
     expect(result[0]?.owned).toBe(true);
   });
+
+  it('marks passed-through servers, granted and own', () => {
+    const result = mergeTokenServers(
+      [
+        { ...granted[0]!, passthrough: false },
+        {
+          instanceId: 'g2',
+          slug: 'notes',
+          name: 'Notes',
+          endpoint: 'https://gateway.example.com/mcp/notes',
+          passthrough: true,
+        },
+      ],
+      [
+        {
+          id: 'o1',
+          slug: 'mine-ab12cd34',
+          displayName: 'Mine',
+          enabled: true,
+          connectorType: 'remote-mcp',
+        },
+        {
+          id: 'o2',
+          slug: 'pve-ab12cd34',
+          displayName: 'PVE',
+          enabled: true,
+          connectorType: 'proxmox',
+        },
+      ],
+      BASE,
+      new Set(['remote-mcp']),
+    );
+    expect(result.map((s) => [s.id, s.passthrough])).toEqual([
+      ['o1', true],
+      ['o2', undefined],
+      ['g1', undefined],
+      ['g2', true],
+    ]);
+  });
 });

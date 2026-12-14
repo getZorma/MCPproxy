@@ -6,3 +6,4 @@ export * from './tokens.ts';
 export * from './sessions.ts';
 export * from './audit.ts';
 export * from './system.ts';
+export * from './oauth.ts';

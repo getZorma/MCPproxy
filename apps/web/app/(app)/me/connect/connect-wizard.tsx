@@ -18,6 +18,7 @@ import { useReauthRetry } from '@/components/dialogs/use-reauth-retry';
 import { PlainCode } from '@/components/ui/plain-code';
 import { Section } from '@/components/ui/section';
 import { allSnippets, TOKEN_PLACEHOLDER, type SnippetClientId } from '@/lib/snippets';
+import { GATEWAY_TOKEN_NOTE, PASSTHROUGH_TOKEN_TEXT } from '@/lib/ui/passthrough';
 import type { ExpiryChoice } from '@/lib/ui/token-time';
 import { createTokenAction } from '../tokens/actions';
 
@@ -28,6 +29,8 @@ export interface ConnectServer {
   endpoint: string;
   /** The user's own server rather than one a grant gives access to. */
   owned?: boolean;
+  /** A remote MCP server the gateway only proxies. */
+  passthrough?: boolean;
 }
 
 export interface ConnectWizardProps {
@@ -76,6 +79,7 @@ export function ConnectWizard({
     name: server.slug,
     url: server.endpoint,
     ...(token && { token }),
+    ...(server.passthrough && { passthrough: true }),
   });
 
   async function createToken(event: FormEvent) {
@@ -124,6 +128,11 @@ export function ConnectWizard({
                     Yours
                   </span>
                 ) : null}
+                {s.passthrough ? (
+                  <span className="rounded-full bg-default px-2 py-0.5 text-xs text-muted">
+                    Passed through
+                  </span>
+                ) : null}
               </Radio.Content>
               <Description className="ml-6 font-mono break-all">{s.endpoint}</Description>
             </Radio>
@@ -135,6 +144,12 @@ export function ConnectWizard({
         title="2. Get a token"
         description="Your client sends a personal access token with every request. The token only works for this server."
       >
+        {server.passthrough ? (
+          <div className="mb-4 space-y-1 text-sm text-muted" data-testid="passthrough-token-note">
+            <p>{GATEWAY_TOKEN_NOTE}</p>
+            <p>{PASSTHROUGH_TOKEN_TEXT}</p>
+          </div>
+        ) : null}
         {token ? (
           <Alert status="warning">
             <Alert.Indicator />
@@ -193,6 +208,12 @@ export function ConnectWizard({
       </Section>
 
       <Section title="3. Configure your client">
+        {server.passthrough ? (
+          <p className="mb-3 text-sm text-muted">
+            Your client talks to the remote server through the gateway and sees the tools the remote
+            server offers.
+          </p>
+        ) : null}
         <Tabs selectedKey={client} onSelectionChange={(key) => setClient(key as SnippetClientId)}>
           <Tabs.ListContainer>
             <Tabs.List aria-label="MCP client">

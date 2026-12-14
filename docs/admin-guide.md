@@ -2,16 +2,16 @@
 
 This guide is for the people who run the gateway's dashboard: first-run setup, MCP servers, users, groups, access, audit and settings. Installing the gateway and its reverse proxy is covered in [Deployment](deployment.md). Design decisions are in [Architecture](architecture.md).
 
-Related: [User guide](user-guide.md) · [Proxmox connector](proxmox.md) · [E-mail connector](email.md) · [Paperless-ngx connector](paperless.md) · [Security](security.md)
+Related: [User guide](user-guide.md) · [Proxmox connector](proxmox.md) · [E-mail connector](email.md) · [Paperless-ngx connector](paperless.md) · [Remote MCP server connector](remote-mcp.md) · [Security](security.md)
 
-Contents: [Concepts](#concepts) · [First run](#first-run) · [Create a server](#create-a-server) · [Server pages](#server-pages) · [User-owned servers](#user-owned-servers) · [Users](#users) · [Groups](#groups) · [Permissions](#permissions) · [Re-authentication](#re-authentication) · [Audit log](#audit-log) · [Settings](#settings) · [Proxy diagnostics](#proxy-diagnostics) · [Troubleshooting](#troubleshooting)
+Contents: [Concepts](#concepts) · [First run](#first-run) · [Create a server](#create-a-server) · [Server pages](#server-pages) · [Remote MCP servers](#remote-mcp-servers) · [User-owned servers](#user-owned-servers) · [Users](#users) · [Groups](#groups) · [Permissions](#permissions) · [Re-authentication](#re-authentication) · [Audit log](#audit-log) · [Settings](#settings) · [Proxy diagnostics](#proxy-diagnostics) · [Troubleshooting](#troubleshooting)
 
 Examples use `gateway.example.com` (the gateway) and `pve.example.com` (a Proxmox node).
 
 ## Concepts
 
-- **Server.** One connection to one upstream system, for example a Proxmox VE cluster or one mailbox. You create it from a **connector** by entering the upstream address and a credential: a base URL and an API token for Proxmox VE, the IMAP and SMTP servers and a password for e-mail. Every server has its own endpoint `https://gateway.example.com/mcp/<slug>`.
-- **Tool.** One operation the connector offers, for example `pve_guest_start`. Each tool has a **risk level**: `read` < `write` < `destructive`. A tool without a declared risk counts as `destructive`.
+- **Server.** One connection to one upstream system, for example a Proxmox VE cluster or one mailbox. You create it from a **connector** by entering the upstream address and a credential: a base URL and an API token for Proxmox VE, the IMAP and SMTP servers and a password for e-mail, a URL and a token or an OAuth sign-in for a remote MCP server. Every server has its own endpoint `https://gateway.example.com/mcp/<slug>`.
+- **Tool.** One operation the connector offers, for example `pve_guest_start`. Each tool has a **risk level**: `read` < `write` < `destructive`. A tool without a declared risk counts as `destructive`. A **Remote MCP server** has no tool list of its own: the gateway passes requests to an MCP server that already exists, cannot classify its tools, and so treats all of them as `destructive` (see [Remote MCP servers](#remote-mcp-servers)).
 - **Grant.** Gives a user or a group access to a server: the whole server, every tool up to a risk level, or single tools. Access is denied unless a grant allows it.
 - **Caps.** The server's **risk cap**, the per-tool **switches**, and a token's **risk limit** and **server restriction**. Caps always win over grants.
 - **Token.** A personal access token that a user creates (for a service account, an administrator creates it). Clients send it as `Authorization: Bearer <token>`. It never grants more than its account's own access.
@@ -59,7 +59,7 @@ Store the recovery codes offline, and make a second administrator account soon. 
 
 ### 1. Connector
 
-Choose a connector. There are three: **Proxmox VE** (33 tools), **E-mail (IMAP/SMTP)** (15 tools) and **Paperless-ngx** (13 tools). Before you continue, prepare what the connector signs in with: an API token in Proxmox (see [Proxmox connector](proxmox.md#prepare-proxmox)), a mailbox with an app password (see [E-mail connector](email.md#prepare-a-mailbox)), or an API token of a dedicated Paperless-ngx user (see [Paperless-ngx connector](paperless.md#prepare-paperless-ngx)).
+Choose a connector. There are four: **Proxmox VE** (33 tools), **E-mail (IMAP/SMTP)** (15 tools), **Paperless-ngx** (13 tools) and **Remote MCP server** (an MCP server that exists already; no tool list of its own). Before you continue, prepare what the connector signs in with: an API token in Proxmox (see [Proxmox connector](proxmox.md#prepare-proxmox)), a mailbox with an app password (see [E-mail connector](email.md#prepare-a-mailbox)), or an API token of a dedicated Paperless-ngx user (see [Paperless-ngx connector](paperless.md#prepare-paperless-ngx)). For the remote MCP server see [Remote MCP servers](#remote-mcp-servers).
 
 ### 2. Configure
 
@@ -178,6 +178,58 @@ A summary of the last 24 hours (**Allowed**, **Denied**, **Errors**), the latest
 - **Availability.** **Disable server** is the emergency stop. From the next request the endpoint answers `404` to everyone, including holders of valid grants. Nothing is deleted: grants and tokens stay, and **Enable server** brings it back (after a fresh confirmation, because every grant works again at once). Disabled servers also disappear from users' **My servers**.
 - **Delete server.** Wipes the stored credentials and stops the endpoint for good. The slug stays reserved forever, so no client can end up on a different system under the same address. The audit history is kept. You must type the slug and confirm your identity.
 
+## Remote MCP servers
+
+The **Remote MCP server** connector registers an MCP server that already exists. The gateway passes requests to it one to one and swaps the credentials: the caller's gateway token is checked and removed, the server's own credential is added. The full reference, with every limit and error, is in the [Remote MCP server connector](remote-mcp.md) page; this section is the administrator's task list. Read [Security](security.md#remote-mcp-servers-passthrough) first.
+
+### Add one
+
+**Servers → New server → Remote MCP server → Continue.** Enter **Name**, **Slug** and the **MCP endpoint URL** (the full `https://` address including the path), then choose how the gateway authenticates:
+
+- **Access token.** Paste the **Token**. Open **Advanced: header name and scheme** only if the server does not expect `Authorization: Bearer <token>`.
+- **OAuth 2.** Optionally enter **Client ID**, **Client secret** and **Scopes**. Leave the client ID empty to let the gateway register itself (dynamic client registration); otherwise register a client at the provider and allow the **Redirect URI** the form shows (**Copy redirect URI**): `<PUBLIC_BASE_URL>/oauth/upstream/callback`.
+
+**Continue to connection test**, then **Create server**. The test reads the server's name, version, MCP protocol version and tool count with the stored credential (for OAuth, before the server exists, it only checks that the endpoint is reachable).
+
+### Authorize (OAuth only)
+
+The done page shows **Authorize**. Press it, confirm your password and code, and sign in at the remote server. You are sent back to the server's **Settings** page. **The server cannot be used until it is authorized**: requests get `503`.
+
+- One authorization per server, shared by all its users. An administrator authorizes a shared server; nobody else can see or touch it. Use an account at the remote server that is meant for this, with the least privilege that works.
+- The **Upstream authorization** card on **Settings** shows **Not authorized**, **Authorized** or **Authorization required again**, with issuer, client, scope, who authorized and when, token expiry, last refresh and last error. **Authorize again** replaces the authorization; **Disconnect** removes it (everybody loses access until it is authorized again; no fresh confirmation needed).
+- The browser of the person who authorizes must be allowed to reach `/oauth/upstream/callback`. It is a dashboard path, subject to `ADMIN_ALLOWED_CIDRS` and your proxy rules.
+- **Authorization required again** means the remote server refused to renew the access token. Authorize again.
+
+### Grant access
+
+On the **Access** tab only **Whole server** grants are offered. A user reaches a remote server only if **all** of these hold:
+
+- the user has a whole-server grant (or a grant up to destructive), directly or through a group;
+- the server is enabled and its risk cap is **No cap (up to destructive)**;
+- the token in use has no risk limit and is not restricted to other servers.
+
+Anything less is the same `404` as for an unknown server. Read and write grants, single-tool grants and tool switches give nothing here: the **Effect** column of the table says "Full access, passed through" or "No effect", with the reason, and **Edit** turns a narrower grant into a whole-server one. A grant needs a fresh confirmation and asks you to type the slug. Treat it like destructive access: the person acts at the remote server with the shared credential and the gateway cannot restrict what they call.
+
+The **Tools** tab has no tool list, no switches and no risk cap. **Check the remote server** shows the server's name, version, protocol and number of tools. If the cap is below destructive, a warning says nobody can use the server and offers a button to reset it.
+
+### What users see
+
+**My servers** shows the server as "full access, passed through", or in a "no access" card with the reason (grant too narrow, risk cap, server switched off). Tokens limited to **Read only** or **Up to write** cannot use it; the token dialog says so. The **Connect** page tells users to use their gateway token, never the remote credential.
+
+### Change it
+
+- **Settings → Connection** changes the endpoint, the authentication mode and the OAuth settings. A change of the endpoint, the authentication mode or the client ID **discards the stored authorization**: the page warns "Saving discards the stored authorization" and asks for confirmation. Scope and TLS changes keep it.
+- **Settings → Credentials**: **Rotate token…** (token servers; the new token is tested first) or **Replace client secret…** (OAuth; not tested, and the authorization is discarded). Both need a fresh confirmation. A stored client secret cannot be removed on its own: change the client ID or the authentication mode.
+- TLS: the mode applies to all hosts of the connection; `pinned` applies to the MCP server only, so with **Custom CA** an authorization server on a public CA needs that CA in the bundle too.
+
+### Offboarding and re-authorizing
+
+All users act through one upstream identity (the token, or the account that authorized last). When the person who authorized leaves, **Disconnect** and **Authorize** again with an account that is meant for this. Disabling their gateway account does not end the authorization. To take access away from a user, remove their grants or disable the account; open streams end within about a minute, and at the latest after 30 minutes.
+
+### Reading the activity log
+
+**Activity** and **Audit log → Tool calls** list every `tools/call` on a remote server with the risk **Unclassified**. The outcome is **OK** for every `2xx` answer, also when the tool reported an error inside it: the gateway does not read answers. Other MCP methods (resources, prompts, `tools/list`) pass through unaudited. Authorizing and disconnecting appear in **Admin events** as `instance.oauth_authorize` and `instance.oauth_disconnect`.
+
 ## User-owned servers
 
 Besides the shared servers you manage, every person can create MCP servers of their own under **My servers → Create my own server**, with the same connectors, wizard and caps (see the [User guide](user-guide.md#your-own-servers)). You decide in **Settings → User-owned servers** whether they may, and how many.
@@ -191,6 +243,8 @@ Such a server belongs to its owner alone:
 - **Deleting the user deletes their servers** for good, with their credentials and configuration. Disabling the user stops their tokens and therefore every use of their servers.
 
 What you can still do: switch the feature off, lower the limit, keep private network targets blocked, disable or delete the user, and revoke the user's tokens on their user page. A token restricted to a user-owned server shows only "1 other" in its restrictions.
+
+Users can add a **Remote MCP server** of their own as well. Then the gateway sends that user's requests (JSON of their choosing, within their token's request budget) to a public host they name, and an OAuth sign-in contacts the hosts the server's metadata names; the public-address rule covers all of these requests. Restrict outbound traffic of the gateway host at your firewall if that matters to you. A user's own remote server needs no grant, but the same caps apply: risk cap **destructive**, and a token without a lower risk limit.
 
 ### Private network targets
 
@@ -271,6 +325,8 @@ For every `tools/call` the gateway checks, in this order, and stops at the first
 5. The tool's risk is within the **server's risk cap**.
 6. The tool's risk is within the **token's risk limit**.
 7. At least one unexpired grant (direct or through a group) covers the tool.
+
+For a **remote MCP server** the gateway has no tool to look at: access is decided as for one unnamed destructive tool, which only a whole-server grant, a grant up to destructive, a server cap of destructive and a token without a lower limit satisfy (see [Remote MCP servers](#remote-mcp-servers)). A caller that fails it gets the same `404` as for an unknown server.
 
 `tools/list` shows exactly the tools that pass. A refused call is answered like an unknown tool ("Unknown tool") so that a client cannot discover what exists. The audit log records the real reason (see below).
 
@@ -356,7 +412,7 @@ The reason: these actions widen access, change which server receives a credentia
 
 | Area            | Needs a fresh confirmation                                                                                                                                                                   |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Servers         | Creating a server in insecure TLS mode; changing the server address (the base URL, or an IMAP or SMTP host or port); rotating credentials; changing any TLS setting; deleting a server; raising the risk cap; switching a write or destructive tool back on (one or in bulk); enabling a disabled server. |
+| Servers         | Creating a server in insecure TLS mode; changing the server address (the base URL, or an IMAP or SMTP host or port); rotating credentials; saving secrets together with a change of the connection settings; changing any TLS setting; deleting a server; raising the risk cap; switching a write or destructive tool back on (one or in bulk); enabling a disabled server; starting an OAuth authorization of a remote MCP server (**Authorize**). Disconnecting an authorization needs none. |
 | Access          | Adding or extending a grant at write level or above (a grant that includes destructive tools also needs the slug typed); adding a member to a group whose grants reach write level or above. |
 | Users           | Creating an administrator; changing anyone's role; disabling or enabling an administrator; resetting an administrator's password; deleting a user; resetting two-factor; creating a token for a service account. |
 | Settings        | Lowering the audit retention; allowing service-account tokens that never expire; allowing private network targets for user-owned servers.                                                   |
@@ -374,10 +430,11 @@ No confirmation is needed to take access away or to stop things: removing a gran
 - `tools/list` is not recorded.
 - Arguments are stored redacted: values under keys that look secret (`password`, `token`, `secret`, `authorization`, `key` and similar) and values that look like credentials are replaced by `[REDACTED]`. A SHA-256 of the full arguments is kept. Stored JSON is capped at 4 KB.
 - Results are not stored, only their size.
+- On a remote MCP server (see [Remote MCP servers](#remote-mcp-servers)) the risk is **Unclassified**, and only `tools/call` is recorded, when the exchange ends. The outcome is **OK** for every `2xx` answer; a tool result with an error inside a `200` is still **OK**. The risk filter has no "Unclassified" option, so filter by server.
 - Outcomes: **OK**, **Tool error** (the upstream answered, and the answer concerns this call: invalid arguments, not found, not permitted for this object, conflict), **Upstream error** (the server could not be reached, refused the stored credential, failed the TLS check, or answered with an unexpected error), **Timed out**, **Not executed** (denied, rate limited), **Cancelled**. **Upstream status** is the HTTP status the upstream answered with, when there was an answer.
 - A flood of invalid tokens from one address is rate limited and not recorded, so it cannot fill the log.
 
-**Admin events.** Every change made in the dashboard: who (actor), what (action), the target, and the change (before and after, never secrets). Examples: `instance.create`, `instance.set_tls`, `grant.create`, `grant.self_granted`, `user.set_role`, `user.reset_totp`, `user.admin_recovery` (the `admin-recover` command; actor `operator (admin-recover)`), `token.create`, `token.rotate`, `token.revoke` (all three with the token's name as the target and its id in the details), `user.sessions_revoke_all` (signed-in sessions and unfinished sign-ins counted separately), `settings.update`, `system.update` (an update started from the dashboard), `audit.export`. Sign-ins and failed sign-ins are not part of the log. The event is written in the same transaction as the change: if the event cannot be written, the change does not happen.
+**Admin events.** Every change made in the dashboard: who (actor), what (action), the target, and the change (before and after, never secrets). Examples: `instance.create`, `instance.set_tls`, `grant.create`, `grant.self_granted`, `user.set_role`, `user.reset_totp`, `instance.oauth_authorize` and `instance.oauth_disconnect` (upstream OAuth of a remote MCP server), `user.admin_recovery` (the `admin-recover` command; actor `operator (admin-recover)`), `token.create`, `token.rotate`, `token.revoke` (all three with the token's name as the target and its id in the details), `user.sessions_revoke_all` (signed-in sessions and unfinished sign-ins counted separately), `settings.update`, `system.update` (an update started from the dashboard), `audit.export`. Sign-ins and failed sign-ins are not part of the log. The event is written in the same transaction as the change: if the event cannot be written, the change does not happen.
 
 **Filters.** Tool calls: **User** (exact name), **Server**, **Tool** (exact name), **Risk**, **Decision** (allow or deny), **Outcome**, **Time range** (last hour, 24 hours, 7 days, 30 days, or custom **From** and **To**). Admin events: **Actor**, **Action** (exact), **Time range**. Filters are in the URL, so you can bookmark or share a filtered view.
 
@@ -439,11 +496,12 @@ The gateway answers the same way for every token failure and for every reason a 
 | Response                                                    | Possible reasons                                                                                                                                              |
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `401` with `WWW-Authenticate: Bearer error="invalid_token"` | No `Authorization: Bearer` header, a mistyped or truncated token, an unknown, expired or revoked token, or a disabled user.                                   |
-| `404`                                                       | The slug does not exist (or has a typo), the server is disabled or deleted, the token is restricted to other servers, the user has no grant on the server, or the server is someone else's own server. |
+| `404`                                                       | The slug does not exist (or has a typo), the server is disabled or deleted, the token is restricted to other servers, the user has no grant on the server, or the server is someone else's own server. On a remote MCP server also: the user's grant is narrower than the whole server, the server's risk cap is below destructive, or the token's risk limit is below destructive. |
 | `403`                                                       | The `Host` does not match `PUBLIC_BASE_URL`, or a browser `Origin` is not in `MCP_ALLOWED_ORIGINS`.                                                           |
-| `405`                                                       | The client sent `GET` or `DELETE`. Only `POST` works.                                                                                                         |
+| `405`                                                       | The client sent `GET` or `DELETE` to a server of a built-in connector. Only `POST` works there. (Remote MCP servers forward `GET` and `DELETE`.)             |
 | `413`, `415`                                                | Body over 1 MiB, or the `Content-Type` is not `application/json`.                                                                                             |
-| `429`                                                       | Too many invalid tokens from one address.                                                                                                                     |
+| `429`                                                       | Too many invalid tokens from one address; or, on a remote MCP server, the token's call or request budget or the cap on open requests is reached (`Retry-After` says how long). |
+| `502`, `503`, `504` on a remote MCP server                  | The gateway could not get a usable answer: `502` the remote server rejected the gateway's credential, could not be reached, redirected, or answered in a form that cannot be passed on; `503` an OAuth server is not authorized (authorize it again); `504` no answer headers within 120 seconds. See [Remote MCP server connector](remote-mcp.md#troubleshooting). |
 
 Authentication is checked first, so a wrong token gives `401` even for a slug that does not exist. Find the real reason in **Audit log → Tool calls**: filter by user, and read **Decision**, the deny reason and the token in the row details. Only `tools/call` requests are recorded. Quick checks: the user's **Effective access** panel, the token's restrictions under **My tokens** (or on the user page), and whether the server is enabled.
 

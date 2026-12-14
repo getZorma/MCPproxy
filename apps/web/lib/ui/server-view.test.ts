@@ -8,6 +8,8 @@ import {
   formatUtc,
   groupToolsByRisk,
   healthStatus,
+  NO_ACCESS,
+  serverAccessOf,
 } from './server-view.ts';
 
 const tool = (name: string, risk: InstanceToolDto['risk']): InstanceToolDto => ({
@@ -75,5 +77,38 @@ describe('blockedByCap', () => {
 describe('formatUtc', () => {
   it('formats to the minute in UTC', () => {
     expect(formatUtc(new Date('2026-12-11T20:04:59.999Z'))).toBe('2026-12-11 20:04 UTC');
+  });
+});
+
+describe('serverAccessOf', () => {
+  const tools = [
+    { risk: 'read' as const, allowed: true },
+    { risk: 'write' as const, allowed: false },
+  ];
+
+  it('counts tools of an ordinary server', () => {
+    expect(serverAccessOf({ connectorType: 'proxmox', tools }, new Set(['remote-mcp']))).toEqual({
+      summary: { read: 1, write: 0, destructive: 0 },
+      full: null,
+    });
+  });
+
+  it('reports full access or none for a passed-through server', () => {
+    const types = new Set(['remote-mcp']);
+    expect(
+      serverAccessOf(
+        { connectorType: 'remote-mcp', fullAccess: { allowed: true }, tools: [] },
+        types,
+      ),
+    ).toEqual({ summary: NO_ACCESS, full: { allowed: true } });
+    expect(
+      serverAccessOf(
+        { connectorType: 'remote-mcp', fullAccess: { allowed: false }, tools: [] },
+        types,
+      ).full,
+    ).toEqual({ allowed: false });
+    expect(serverAccessOf({ connectorType: 'remote-mcp', tools: [] }, types).full).toEqual({
+      allowed: false,
+    });
   });
 });

@@ -119,9 +119,11 @@ test.describe('/mcp edge behaviour', () => {
     expect(response.headers()['www-authenticate']).toMatch(/^Bearer\b/);
   });
 
-  test('GET is 405', async ({ request }) => {
+  test('GET without a token is 401 (GET is served for passthrough instances only)', async ({
+    request,
+  }) => {
     const response = await request.get(`${DIRECT}/mcp/x`, { headers: proxied() });
-    expect(response.status()).toBe(405);
+    expect(response.status()).toBe(401);
   });
 });
 

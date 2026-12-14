@@ -15,9 +15,11 @@ import { DescriptionList, Section } from '@/components/ui/section';
 import { StatusDot } from '@/components/ui/status-dot';
 import { getServices } from '@/lib/server/container';
 import { groupIdsOfUser, pageValue } from '@/lib/server/identity-admin';
+import { loadPassthroughTypes } from '@/lib/server/server-pages';
 import { requireAdmin } from '@/lib/server/session';
 import { formatTimestamp } from '@/lib/ui/identity';
 import { firstParam, type SearchParams } from '@/lib/ui/search-params';
+import { blockedPassthroughNames } from '@/lib/ui/token-reach';
 import { expiryChoice } from '@/lib/ui/token-time';
 
 export const metadata = { title: 'User' };
@@ -35,15 +37,23 @@ export default async function UserPage({
   const services = await getServices();
 
   const user = pageValue(await services.users.getUser(actor, id));
-  const [groupList, memberOf, tokenResult, instanceResult, explainedAll, expirySettings] =
-    await Promise.all([
-      services.groups.listGroups(actor),
-      groupIdsOfUser(services, user.id),
-      services.tokens.list(actor, { userId: user.id as UserId, includeRevoked: true }),
-      services.instances.listInstances(actor),
-      services.explainAccess(user.id),
-      services.tokens.expirySettings(),
-    ]);
+  const [
+    groupList,
+    memberOf,
+    tokenResult,
+    instanceResult,
+    explainedAll,
+    expirySettings,
+    passthroughTypes,
+  ] = await Promise.all([
+    services.groups.listGroups(actor),
+    groupIdsOfUser(services, user.id),
+    services.tokens.list(actor, { userId: user.id as UserId, includeRevoked: true }),
+    services.instances.listInstances(actor),
+    services.explainAccess(user.id),
+    services.tokens.expirySettings(),
+    loadPassthroughTypes(),
+  ]);
   const isService = user.kind === 'service';
   const groups = pageValue(groupList);
   const tokens = tokenResult.ok ? tokenResult.value : [];
@@ -52,6 +62,14 @@ export default async function UserPage({
   const visibleInstances = instanceResult.ok ? instanceResult.value : [];
   const slugById = new Map(visibleInstances.map((i) => [i.id as string, i.slug]));
   const explained = explainedAll.filter((e) => slugById.has(e.instanceId));
+  // Servers the user holds grants on, for what a token's risk limit shuts out.
+  const reachServers = visibleInstances
+    .filter((i) => explained.some((e) => e.instanceId === i.id))
+    .map((i) => ({
+      id: i.id as string,
+      name: i.displayName,
+      passthrough: passthroughTypes.has(i.connectorType),
+    }));
   const joined = groups.filter((g) => memberOf.has(g.id));
   const available = groups.filter((g) => !memberOf.has(g.id));
   const isSelf = user.id === me.id;
@@ -116,11 +134,16 @@ export default async function UserPage({
         const known = (token.instanceIds ?? []).flatMap((i) => slugById.get(i) ?? []);
         const others =
           (token.instanceIds?.length ?? 0) - known.length + (token.hiddenInstanceCount ?? 0);
+        const blocked = blockedPassthroughNames(
+          { maxRisk: token.maxRisk, instanceIds: token.instanceIds },
+          reachServers,
+        );
         const parts = [
           token.maxRisk ? `up to ${token.maxRisk}` : null,
           token.instanceIds
             ? `servers: ${[...known, ...(others > 0 ? [`${others} other`] : [])].join(', ')}`
             : null,
+          blocked.length > 0 ? `cannot use ${blocked.join(', ')} (passed through)` : null,
         ].filter(Boolean);
         return parts.length > 0 ? parts.join(' · ') : <span className="text-muted">None</span>;
       },
@@ -285,7 +308,12 @@ export default async function UserPage({
               username={user.username}
               servers={visibleInstances
                 .filter((i) => explained.some((e) => e.instanceId === i.id))
-                .map((i) => ({ id: i.id, name: i.displayName, slug: i.slug }))}
+                .map((i) => ({
+                  id: i.id,
+                  name: i.displayName,
+                  slug: i.slug,
+                  ...(passthroughTypes.has(i.connectorType) && { passthrough: true }),
+                }))}
               expiry={expiryChoice(expirySettings, new Date())}
               maxLifetimeDays={expirySettings.maxLifetimeDays}
               allowNoExpiry={expirySettings.serviceAccountNoExpiry}
@@ -324,6 +352,7 @@ export default async function UserPage({
           pathname={pathname}
           searchParams={query}
           destructiveOnly={firstParam(query, 'access') === 'destructive'}
+          passthroughTypes={passthroughTypes}
         />
       </Section>
 
