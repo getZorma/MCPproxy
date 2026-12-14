@@ -1,0 +1,21 @@
+{
+  "name": "@zorma/connector-m365-mail",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@zorma/connector-sdk": "workspace:*",
+    "@zorma/shared": "workspace:*",
+    "fflate": "0.8.4",
+    "unpdf": "3.1.0",
+    "zod": "4.6.7"
+  }
+}

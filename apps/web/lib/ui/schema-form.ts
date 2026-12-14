@@ -19,6 +19,8 @@ export interface FieldSpec {
   secret: boolean;
   options?: FieldOption[];
   default?: string | number | boolean;
+  /** `string` only: a multi-line input (lists, PEM blocks). Line breaks are kept. */
+  multiline?: boolean;
 }
 
 /** Browser-side value of a field. Numbers are kept as text until submission. */

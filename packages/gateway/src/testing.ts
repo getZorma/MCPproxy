@@ -394,6 +394,18 @@ export function createDemoConnector(
         input: z.object({ name: z.string() }),
         handler: async (args) => ok(`updated ${args.name}`),
       }),
+      defineTool<C, z.ZodObject<{ to: z.ZodString; body: z.ZodString }>>({
+        name: 'demo_note',
+        title: 'Note',
+        description: 'Pretends to send a note; its audit view keeps the body out of the log.',
+        risk: 'write',
+        input: z.object({ to: z.string(), body: z.string().max(100) }),
+        redactForAudit: (args) => {
+          if (args.to === 'boom') throw new Error('hook failed');
+          return { to: args.to, body: `${args.body.length} chars` };
+        },
+        handler: async (args) => ok(`noted for ${args.to}`),
+      }),
       defineTool<C, z.ZodObject<{ id: z.ZodNumber }>>({
         name: 'demo_delete',
         title: 'Delete',

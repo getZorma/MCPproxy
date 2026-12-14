@@ -9,6 +9,7 @@ import {
   Input,
   Label,
   Switch,
+  TextArea,
   TextField,
 } from '@heroui/react';
 import { inputVariants } from '@heroui/styles';
@@ -253,6 +254,36 @@ function FieldControl({
           </p>
         ) : null}
       </div>
+    );
+  }
+
+  if (field.multiline) {
+    return (
+      <TextField
+        name={field.name}
+        value={String(value)}
+        onChange={onChange}
+        isInvalid={Boolean(error)}
+        isRequired={field.required && !(field.secret && secretIsSet)}
+      >
+        <Label>{field.label}</Label>
+        <TextArea
+          rows={field.secret ? 6 : 5}
+          placeholder={field.placeholder}
+          spellCheck={false}
+          autoComplete="off"
+          className="font-mono text-xs"
+        />
+        {field.description ? <p className="text-xs text-muted">{field.description}</p> : null}
+        <FieldError>{error}</FieldError>
+        {field.secret && secretIsSet ? (
+          <div>
+            <Button size="sm" variant="tertiary" onPress={() => onReplace(false)}>
+              Keep the current value
+            </Button>
+          </div>
+        ) : null}
+      </TextField>
     );
   }
 

@@ -22,6 +22,7 @@ const nextConfig: NextConfig = {
   transpilePackages: [
     '@zorma/auth',
     '@zorma/connector-email',
+    '@zorma/connector-m365-mail',
     '@zorma/connector-paperless',
     '@zorma/connector-proxmox',
     '@zorma/connector-remote-mcp',
@@ -32,7 +33,8 @@ const nextConfig: NextConfig = {
     '@zorma/jobs',
     '@zorma/shared',
   ],
-  serverExternalPackages: ['mysql2'],
+  // unpdf loads pdf.js with a dynamic import; it must stay a runtime dependency.
+  serverExternalPackages: ['mysql2', 'unpdf'],
   // Compression is left to the reverse proxy; it would also buffer SSE responses.
   compress: false,
   poweredByHeader: false,

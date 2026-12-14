@@ -113,6 +113,13 @@ export interface ToolDefinition<C, I extends z.ZodType = z.ZodType> {
   /** zod → JSON Schema. */
   input: I;
   handler(args: z.infer<I>, ctx: ToolContext<C>): Promise<ToolResult>;
+  /**
+   * Replaces the arguments for the audit log (`argsRedacted`) before the gateway's own redaction
+   * runs, e.g. to keep message bodies or file contents out of it. Called with arguments that
+   * passed `input`; must be pure and fast. The gateway still applies its secret-key redaction and
+   * size cap to the result, and `argsSha256` is still computed over the full arguments.
+   */
+  redactForAudit?(args: z.infer<I>): unknown;
 }
 
 export interface ConnectorDefinition<Cfg extends z.ZodObject, Sec extends z.ZodObject, C> {
