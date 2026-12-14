@@ -18,6 +18,7 @@ COPY packages/connector-sdk/package.json packages/connector-sdk/
 COPY packages/connectors/email/package.json packages/connectors/email/
 COPY packages/connectors/paperless/package.json packages/connectors/paperless/
 COPY packages/connectors/proxmox/package.json packages/connectors/proxmox/
+COPY packages/connectors/remote-mcp/package.json packages/connectors/remote-mcp/
 COPY packages/core/package.json packages/core/
 COPY packages/db/package.json packages/db/
 COPY packages/gateway/package.json packages/gateway/

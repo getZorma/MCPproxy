@@ -94,9 +94,9 @@ function expectMcpHeaders(res: Response) {
 }
 
 describe('edge checks', () => {
-  it('answers GET and DELETE with 405', async () => {
+  it('answers other methods than POST, GET and DELETE with 405 before authenticating', async () => {
     const h = await setup();
-    for (const method of ['GET', 'DELETE', 'PUT']) {
+    for (const method of ['PUT', 'PATCH']) {
       const res = await h.gateway.handle(
         new Request(URL_BASE + 'demo-main', { method }),
         'demo-main',
@@ -105,6 +105,32 @@ describe('edge checks', () => {
       expect(res.headers.get('allow')).toBe('POST');
       expectMcpHeaders(res);
     }
+    expect(h.authenticator.calls).toHaveLength(0);
+  });
+
+  it('answers GET and DELETE on a tools instance with 405, after authentication and the 404 rules', async () => {
+    const h = await setup();
+    for (const method of ['GET', 'DELETE']) {
+      const anonymous = await h.gateway.handle(
+        new Request(URL_BASE + 'demo-main', { method }),
+        'demo-main',
+      );
+      expect(anonymous.status).toBe(401);
+      expect(anonymous.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
+      const unknown = await h.gateway.handle(
+        new Request(URL_BASE + 'nope', { method, headers: bearer(h.aliceToken) }),
+        'nope',
+      );
+      expect(unknown.status).toBe(404);
+      const res = await h.gateway.handle(
+        new Request(URL_BASE + 'demo-main', { method, headers: bearer(h.aliceToken) }),
+        'demo-main',
+      );
+      expect(res.status).toBe(405);
+      expect(res.headers.get('allow')).toBe('POST');
+      expectMcpHeaders(res);
+    }
+    expect(h.audit.toolCalls).toHaveLength(0);
   });
 
   it('rejects a Host that does not match PUBLIC_BASE_URL with 403', async () => {

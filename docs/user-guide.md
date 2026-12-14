@@ -2,7 +2,7 @@
 
 This guide is for people who use MCP servers through the gateway: you get an invite from an administrator, set up your account, create a personal access token and connect your MCP client (Claude Code, Cursor, VS Code, Claude Desktop or your own agent). You can also add MCP servers of your own that only you can use.
 
-Related: [Administrator guide](admin-guide.md) · [Proxmox connector](proxmox.md) · [E-mail connector](email.md) · [Paperless-ngx connector](paperless.md) · [Security](security.md)
+Related: [Administrator guide](admin-guide.md) · [Proxmox connector](proxmox.md) · [E-mail connector](email.md) · [Paperless-ngx connector](paperless.md) · [Remote MCP server connector](remote-mcp.md) · [Security](security.md)
 
 Examples use `gateway.example.com` as the gateway's address and `proxmox-lab` as the name of a server. Your administrator tells you the real address.
 
@@ -58,6 +58,8 @@ Administrators also see an **Administration** section. The administrator role on
 - where the access comes from ("Direct grant" or the name of a group),
 - the tools you may call, with their risk level.
 
+A **remote MCP server** (an MCP server that already exists and that the gateway only passes requests to) has no tool list here. It appears as "full access, passed through" when your grants cover the whole server, and in a "no access" card with the reason when they do not (for example a read or write grant, which gives nothing on such a server). See [Remote MCP servers](#remote-mcp-servers).
+
 A shared server only appears when you may call at least one of its tools. The list reflects your grants and the limits the administrator set on the server (risk cap, switched-off tools). It does not include limits of your tokens.
 
 The three risk levels are:
@@ -76,7 +78,7 @@ If your administrators allow it, you can connect the gateway to systems of your 
 
 Open **My servers** and press **Create my own server**. The wizard is the same as the one administrators use:
 
-1. **Connector.** Choose the kind of system, for example Proxmox VE.
+1. **Connector.** Choose the kind of system, for example Proxmox VE, or **Remote MCP server** for an MCP server that exists already (see [Remote MCP servers](#remote-mcp-servers)).
 2. **Configure.** A display name, an optional **endpoint prefix**, the base URL (`https://…`; plain `http://` is refused) and the API credential. The [Proxmox guide](proxmox.md) explains how to create a Proxmox API token with only the rights you need. Under **Connection security** you can trust your own CA or pin a certificate; **insecure** mode (no certificate checks at all) asks you to confirm your password and code.
 3. **Test.** The gateway connects with the credential and shows what it found. Fix any problem before you save.
 4. **Done.** The page shows your endpoint, for example `https://gateway.example.com/mcp/proxmox-k3x9q2ab`.
@@ -100,7 +102,27 @@ Your server has the tabs **Overview**, **Tools**, **Activity** and **Settings**,
 - **Activity.** Every tool call made on the server and every change to it. Only you see these; administrators see that a change happened, not what it was.
 - **Delete.** Wipes the stored credential; the endpoint stops answering and is never reused.
 
+A remote MCP server of your own has no tool switches and no risk cap to set: its tab shows **Check the remote server** instead of a tool list, and the server must keep its risk cap at **destructive** to be usable (a warning offers to reset it).
+
 You need no grant on your own server, but a token still only reaches it when the token is not limited to other servers, and a token's risk limit still applies. If your account is deleted, your servers are deleted with it.
+
+## Remote MCP servers
+
+A **Remote MCP server** is an MCP server that exists already, for example one a vendor hosts. The gateway does not know its tools. It passes your client's requests through and replaces your gateway token with the server's own credential, which you never see. See [Remote MCP server connector](remote-mcp.md) for the details.
+
+**Add one of your own.** **My servers → Create my own server → Remote MCP server.** Enter a name, an optional slug prefix and the **MCP endpoint URL** (`https://`, public address), then choose **Access token** (paste the **Token**; **Advanced: header name and scheme** only if the server asks for another header) or **OAuth 2** (optional **Client ID**, **Client secret** and **Scopes**; if you register a client at the provider yourself, allow the **Redirect URI** the form shows, `https://gateway.example.com/oauth/upstream/callback` here). **Continue to connection test**, then **Create server**.
+
+**Authorize (OAuth).** After creating an OAuth server, press **Authorize** on the done page, confirm your password and code, and sign in at the remote server. You come back to the server's **Settings** page. Until then the server cannot be used and clients get `503`. The **Upstream authorization** card shows the status: **Not authorized**, **Authorized** or **Authorization required again**. When it says the latter, press **Authorize again**. **Disconnect** removes the sign-in. Only you can see and manage the authorization of your own server. The gateway acts at the remote server as the account you signed in with.
+
+**What you can use.** On a shared remote server you need a **whole-server** grant. Read and write grants and single tools give nothing, because the gateway cannot tell the remote tools apart and treats all of them as destructive. A token with the **Read only** or **Up to write** limit cannot use these servers either; the token dialog says so. On your own remote server you need no grant, but the token must have no lower limit.
+
+**Connect.** Use your gateway token in the client, never the remote server's credential. Your client sees the tools the remote server offers.
+
+**Limits.** Budgets are per token: 300 requests per minute to remote servers, of which at most 60 can be `tools/call`. A stream or request lives at most 30 minutes; clients reconnect. At most 32 requests and streams may be open per token, 64 per user.
+
+**Activity.** Each `tools/call` appears in **My activity** with the risk "Unclassified", as Succeeded for every `2xx` answer (also when the tool reported an error inside it). Other requests, such as listing tools, are not recorded.
+
+**Session ids.** The remote server hands out an `Mcp-Session-Id`. Everyone who uses the same server shares one identity at the remote server, so keep session ids to yourself.
 
 ## Tokens
 
@@ -115,7 +137,7 @@ Open **My tokens** and press **Create token**.
 | **Name**                      | A label for you, for example "Claude Code on my laptop". Up to 128 characters.                                                                   |
 | **Expires**                   | The last day the token works, in UTC. The default is set by the administrators (90 days unless changed); the maximum is 365 days unless changed. |
 | **Only for selected servers** | Limits the token to some servers. Your own servers are listed first, marked "(yours)". Without a selection, the token works on every server you can use, your own included. |
-| **Risk limit**                | **No limit** (everything your grants allow), **Up to write** (never destructive tools) or **Read only**.                                         |
+| **Risk limit**                | **No limit** (everything your grants allow), **Up to write** (never destructive tools) or **Read only**. Remote MCP servers need **No limit**.     |
 
 Use the narrowest token that does the job: one token per client, limited to the servers it needs, with **Read only** for agents that only need to look.
 
@@ -230,7 +252,7 @@ The header value is in `env` because spaces inside `args` are not escaped on Win
 
 ### Your own agent or script
 
-The endpoint speaks MCP over HTTP: JSON-RPC `POST` requests to `https://gateway.example.com/mcp/<slug>` with the header `Authorization: Bearer <token>`. It is stateless: there are no sessions, and `GET` and `DELETE` answer `405`. Batch requests are not supported. Any MCP client library that supports streamable HTTP and custom headers works.
+The endpoint speaks MCP over HTTP: JSON-RPC `POST` requests to `https://gateway.example.com/mcp/<slug>` with the header `Authorization: Bearer <token>`. For servers of the built-in connectors it is stateless: there are no sessions, `GET` and `DELETE` answer `405`, and batch requests are not supported. A remote MCP server is passed through instead: `POST`, `GET` (event stream) and `DELETE` are forwarded, `Mcp-Session-Id` is the remote server's and passes through, and a batch may hold at most 32 `tools/call`. Any MCP client library that supports streamable HTTP and custom headers works.
 
 To check that your token and endpoint work:
 
@@ -249,8 +271,9 @@ This lists the tools your token may use.
 | You see                              | Meaning                                                                                                                                                                                        |
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `401` and `WWW-Authenticate: Bearer` | The token is missing, mistyped, expired, revoked, or your account is disabled. The gateway does not say which. Create a new token.                                                             |
-| `404`                                | The server name in the URL is wrong, the server is disabled, your token is limited to other servers, or you have no grant on it (or it is someone else's own server). The gateway does not say which. Check **My servers**. |
-| `405`                                | You sent `GET` or `DELETE`. Use `POST`.                                                                                                                                                        |
+| `404`                                | The server name in the URL is wrong, the server is disabled, your token is limited to other servers, or you have no grant on it (or it is someone else's own server). On a remote MCP server also: your grant is narrower than the whole server, or your token has a risk limit. The gateway does not say which. Check **My servers**. |
+| `405`                                | You sent `GET` or `DELETE` to a server of a built-in connector. Use `POST`. (Remote MCP servers accept both.)                                                                                  |
+| `502`, `503`, `504`                  | The gateway got no usable answer from a remote MCP server: its credential was rejected or the server could not be reached (`502`), an OAuth server is not authorized (`503`: ask an administrator, or authorize your own server), or it took too long (`504`). |
 | `415`                                | The `Content-Type` is not `application/json`.                                                                                                                                                  |
 | `429`                                | Too many requests with invalid tokens from your address. Wait a minute, then fix the token.                                                                                                    |
 | `403`                                | The address you used does not match the gateway's public address, or the request came from a browser origin the gateway does not allow. Check the URL. If it is right, tell the administrator. |
@@ -269,7 +292,7 @@ A tool can be missing from the list for any of these reasons:
 
 Tools that fail on the other side (for example Proxmox refuses the action, or the mail server cannot be reached) return an error result that the model can read and explain.
 
-There are rate limits per token: 60 tool calls per minute, of which at most 10 may be write or destructive calls. A call above the limit is refused with the tool error "Rate limit exceeded. Try again later." and recorded as denied.
+There are rate limits per token: 60 tool calls per minute, of which at most 10 may be write or destructive calls. (On a remote MCP server every call counts towards the 60 and none towards the 10, because the gateway cannot tell whether a remote tool writes. Every request to it counts towards 300 per minute.) A call above the limit is refused with the tool error "Rate limit exceeded. Try again later." and recorded as denied.
 
 ## Destructive tools and the two-step confirmation
 
@@ -288,7 +311,7 @@ The text of an e-mail was written by whoever sent it, and anyone can send a mess
 
 ## My activity
 
-**My activity** lists your own recent tool calls: time, server, tool and the result (Succeeded, Denied, or the failure kind such as Timed out). You can filter by result and time range. Times are in UTC.
+**My activity** lists your own recent tool calls: time, server, tool and the result (Succeeded, Denied, or the failure kind such as Timed out). Calls on a remote MCP server are listed too, as Succeeded for every `2xx` answer. You can filter by result and time range. Times are in UTC.
 
 A denied call shows only "Denied". It does not say why. If a call you expected to work is denied, check **My servers**, your token's limits, and ask an administrator, who sees the reason in the audit log.
 

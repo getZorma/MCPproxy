@@ -3,6 +3,8 @@ import { buttonVariants } from '@heroui/styles';
 import { Plus, Server } from 'lucide-react';
 import Link from 'next/link';
 import { DataTable, type Column } from '@/components/data-table/data-table';
+import { OAuthNotice } from '@/components/servers/upstream-authorization';
+import { ServerKindLine } from '@/components/servers/upstream-status';
 import { AccessChip } from '@/components/ui/access-chip';
 import { cn } from '@/components/ui/cn';
 import { CopyButton } from '@/components/ui/copy-button';
@@ -11,10 +13,11 @@ import { PageHeader } from '@/components/ui/page-header';
 import { StatusDot } from '@/components/ui/status-dot';
 import { TlsBadge } from '@/components/ui/tls-badge';
 import { getServices } from '@/lib/server/container';
-import { loadOwnAccess } from '@/lib/server/server-pages';
+import { loadOAuthStates, loadOwnAccess, loadPassthroughTypes } from '@/lib/server/server-pages';
 import { requireAdmin } from '@/lib/server/session';
 import type { SearchParams } from '@/lib/ui/search-params';
-import { formatUtc, healthStatus, NO_ACCESS } from '@/lib/ui/server-view';
+import { formatUtc, healthStatus, NO_SERVER_ACCESS } from '@/lib/ui/server-view';
+import { parseOAuthMarker } from '@/lib/ui/upstream-oauth';
 
 export const metadata = { title: 'MCP servers' };
 
@@ -29,7 +32,14 @@ export default async function ServersPage({
   const services = await getServices();
   const result = await services.instances.listInstances(actor);
   const servers = result.ok ? result.value : [];
-  const access = await loadOwnAccess();
+  const query = await searchParams;
+  const [access, passthroughTypes, oauthStates] = await Promise.all([
+    loadOwnAccess(),
+    loadPassthroughTypes(),
+    loadOAuthStates(actor, servers),
+  ]);
+  // The callback sends the browser here when it could not tell which server was meant.
+  const oauthFailed = parseOAuthMarker(query.oauth) === 'failed';
   const base = services.config.publicBaseUrl;
   const insecure = servers.filter((s) => s.tls.mode === 'insecure');
 
@@ -48,7 +58,12 @@ export default async function ServersPage({
             </Link>
             <TlsBadge mode={s.tls.mode} />
           </div>
-          <p className="text-xs text-muted">{s.connectorDisplayName}</p>
+          <ServerKindLine
+            connectorDisplayName={s.connectorDisplayName}
+            passthrough={passthroughTypes.has(s.connectorType)}
+            config={s.config}
+            oauthState={oauthStates.get(s.id)}
+          />
         </div>
       ),
     },
@@ -89,19 +104,25 @@ export default async function ServersPage({
     {
       id: 'tools',
       header: 'Tools',
-      cell: (s) => (
-        <span className="tabular-nums">
-          {s.toolCounts.enabled}
-          <span className="text-muted"> / {s.toolCounts.total}</span>
-          <span className="sr-only"> tools enabled</span>
-        </span>
-      ),
+      cell: (s) =>
+        passthroughTypes.has(s.connectorType) ? (
+          <span className="text-muted">Passed through</span>
+        ) : (
+          <span className="tabular-nums">
+            {s.toolCounts.enabled}
+            <span className="text-muted"> / {s.toolCounts.total}</span>
+            <span className="sr-only"> tools enabled</span>
+          </span>
+        ),
       hideBelow: 'lg',
     },
     {
       id: 'access',
       header: 'Your access',
-      cell: (s) => <AccessChip access={access.get(s.id) ?? NO_ACCESS} />,
+      cell: (s) => {
+        const own = access.get(s.id) ?? NO_SERVER_ACCESS;
+        return <AccessChip access={own.summary} full={own.full} />;
+      },
       hideBelow: 'lg',
     },
   ];
@@ -127,6 +148,8 @@ export default async function ServersPage({
         }
       />
 
+      {oauthFailed ? <OAuthNotice marker="failed" place="list" /> : null}
+
       {insecure.length > 0 ? (
         <Alert status="warning" data-testid="insecure-banner">
           <Alert.Indicator />
@@ -150,7 +173,7 @@ export default async function ServersPage({
         rows={servers}
         getRowId={(s) => s.id}
         pathname="/servers"
-        searchParams={await searchParams}
+        searchParams={query}
         empty={
           <EmptyState
             icon={Server}

@@ -2,6 +2,7 @@ import type { AnyConnectorDefinition } from '@zorma/connector-sdk';
 import { emailConnector } from '@zorma/connector-email';
 import { paperlessConnector } from '@zorma/connector-paperless';
 import { proxmoxConnector } from '@zorma/connector-proxmox';
+import { remoteMcpConnector } from '@zorma/connector-remote-mcp';
 import { describeConnector, type ConnectorDescription } from './describe.ts';
 
 /** Lookup over a fixed set of connectors. Connectors are compiled in; there is no plugin loading. */
@@ -39,6 +40,7 @@ export const compiledInConnectors: readonly AnyConnectorDefinition[] = [
   proxmoxConnector,
   emailConnector,
   paperlessConnector,
+  remoteMcpConnector,
 ];
 
 let defaultRegistry: ConnectorRegistry | undefined;

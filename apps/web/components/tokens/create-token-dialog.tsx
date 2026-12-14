@@ -14,12 +14,16 @@ import {
   TextField,
 } from '@heroui/react';
 import { useState, type FormEvent } from 'react';
+import { PASSTHROUGH_TOKEN_TEXT } from '@/lib/ui/passthrough';
+import { capBlocksPassthrough } from '@/lib/ui/token-reach';
 import type { ExpiryChoice } from '@/lib/ui/token-time';
 
 export interface ServerChoice {
   id: string;
   name: string;
   slug: string;
+  /** A remote MCP server the gateway only proxies: it needs a token without a risk limit. */
+  passthrough?: boolean;
 }
 
 type CapChoice = 'none' | 'write' | 'read';
@@ -91,6 +95,12 @@ export function CreateTokenDialog({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+
+  // A risk limit below destructive locks passed-through servers out: say which ones.
+  const hasPassthrough = servers.some((server) => server.passthrough);
+  const blockedBy = capBlocksPassthrough(cap === 'none' ? null : cap)
+    ? servers.filter((s) => s.passthrough && (!restrict || chosen.includes(s.id)))
+    : [];
 
   function reset() {
     setName('');
@@ -235,6 +245,11 @@ export function CreateTokenDialog({
                             <span className="text-sm">
                               {server.name}{' '}
                               <code className="font-mono text-xs text-muted">{server.slug}</code>
+                              {server.passthrough ? (
+                                <span className="ml-1.5 rounded-full bg-default px-2 py-0.5 text-xs text-muted">
+                                  Passed through
+                                </span>
+                              ) : null}
                             </span>
                           </Checkbox.Content>
                         </Checkbox>
@@ -273,6 +288,17 @@ export function CreateTokenDialog({
                     </Radio>
                   ))}
                 </RadioGroup>
+
+                {hasPassthrough ? (
+                  <p className="text-xs text-muted" data-testid="passthrough-cap-hint">
+                    {PASSTHROUGH_TOKEN_TEXT}
+                  </p>
+                ) : null}
+                {blockedBy.length > 0 ? (
+                  <p role="status" className="text-sm text-warning" data-testid="cap-blocks">
+                    With this limit the token cannot use {blockedBy.map((s) => s.name).join(', ')}.
+                  </p>
+                ) : null}
 
                 {error ? (
                   <p role="alert" className="text-sm text-danger">

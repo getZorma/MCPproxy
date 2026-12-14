@@ -19,7 +19,7 @@ import {
 import { and, asc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import { unionAll } from 'drizzle-orm/mysql-core';
 import { SECOND, systemClock, type Clock } from './clock.ts';
-import type { PolicyEngine, ToolPolicy } from './policy.ts';
+import { FULL_ACCESS_TOOL, type PolicyEngine, type ToolPolicy } from './policy.ts';
 import {
   createToolPolicy,
   grantScope,
@@ -266,6 +266,15 @@ export interface InstanceAccessExplanation {
    * empty and allowed tools list no grant ids.
    */
   owned: boolean;
+  /** Connector type id (`connector_types.id`), e.g. `proxmox` or `remote-mcp`. */
+  connectorType: string;
+  /**
+   * The all-or-nothing decision a passthrough instance is authorized with (`decideFullAccess`):
+   * may the user use every tool of the instance, unclassified ones included? Computed for every
+   * instance; it is what counts for a passthrough connector, whose `tools` list is empty. Token
+   * caps are not applied.
+   */
+  fullAccess: { allowed: boolean; denyReason?: DenyReason; grantIds: GrantId[] };
   grants: ExplainedGrant[];
   tools: ExplainedTool[];
 }
@@ -419,6 +428,7 @@ export async function explainAccess(
       return [{ id: g.id, via, scope, expiresAt: g.expiresAt }];
     });
     explained.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const full = resolvePolicy({ ...context, tool: FULL_ACCESS_TOOL, now });
     return {
       instanceId: inst.id,
       slug: inst.slug,
@@ -426,6 +436,12 @@ export async function explainAccess(
       enabled: inst.enabled,
       maxRisk: normalizeRisk(inst.maxRisk),
       owned: inst.ownerUserId !== null,
+      connectorType: inst.connectorTypeId,
+      fullAccess: {
+        allowed: full.allowed,
+        ...(full.denyReason ? { denyReason: full.denyReason } : {}),
+        grantIds: [...full.matchedGrantIds],
+      },
       grants: explained,
       tools,
     };

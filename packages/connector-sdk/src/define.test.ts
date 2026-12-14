@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { connectorEndpointKeys, defineConnector, defineTool, ok, toolError } from './index.ts';
+import {
+  connectorEndpointKeys,
+  defineConnector,
+  defineTool,
+  isPassthroughClient,
+  ok,
+  toolError,
+} from './index.ts';
 import { createTestToolContext } from './testing.ts';
 
 const echo = defineTool<{ prefix: string }, z.ZodObject<{ text: z.ZodString }>>({
@@ -37,6 +44,31 @@ describe('defineConnector', () => {
   it('rejects duplicate and malformed tool names', () => {
     expect(() => connector([echo, echo])).toThrow(/Duplicate tool/);
     expect(() => connector([{ ...echo, name: 'Bad-Name' }])).toThrow(/Invalid tool name/);
+  });
+
+  it('refuses a passthrough connector that declares tools', () => {
+    const base = {
+      type: 'proxy',
+      displayName: 'Proxy',
+      version: '1.0.0',
+      configSchema: z.object({}),
+      secretSchema: z.object({}),
+      createClient: async () => ({
+        forward: async () => ({ status: 200, headers: {}, body: null }),
+      }),
+      testConnection: async () => ({ ok: true as const }),
+      passthrough: true,
+    };
+    expect(defineConnector({ ...base, tools: [] }).passthrough).toBe(true);
+    expect(() => defineConnector({ ...base, tools: [echo as never] })).toThrow(
+      /must not declare tools/,
+    );
+  });
+
+  it('recognises passthrough clients', () => {
+    expect(isPassthroughClient({ forward: async () => undefined })).toBe(true);
+    expect(isPassthroughClient({ forward: 'no' })).toBe(false);
+    expect(isPassthroughClient(null)).toBe(false);
   });
 });
 

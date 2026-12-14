@@ -9,14 +9,14 @@ already a transaction. Every time-dependent function accepts a `now` clock for t
 | --- | --- |
 | Bearer tokens | `parseBearer`, `parseToken`, `createToken` (`allowNoExpiry` for service accounts), `listTokens`, `revokeToken`, `revokeAllTokensForUser`, `rotateToken` (keeps name, caps, allow-list and expiry), `tokenNeedsReauth`, `resolveTokenExpiry`, `DEFAULT_TOKEN_EXPIRY_SETTINGS` |
 | Authentication | `createDbAuthenticator` (implements `Authenticator`), `flushTokenUsage`, `getTokenUsageTracker` |
-| Authorization | `resolvePolicy`, `resolveInstanceAccess`, `createToolPolicy`, `createDbPolicyEngine` (implements `PolicyEngine`), `explainAccess` |
+| Authorization | `resolvePolicy`, `resolveInstanceAccess`, `createToolPolicy`, `createDbPolicyEngine` (implements `PolicyEngine`), `explainAccess`, `decideFullAccess`, `FULL_ACCESS_TOOL` |
 | Secrets | `createSecretBox` (implements `SecretBox`), `loadMasterKey`, `readMasterKeyFile`, `createMasterKeyFile`, `getSecretBox`, `setSecretBox` |
 | Passwords | `hashPassword`, `verifyPassword`, `checkPasswordPolicy`, `passwordNeedsRehash`, `argon2Slots` (`Semaphore`, `ARGON2_MAX_CONCURRENCY`) |
 | TOTP | `beginTotpEnrollment`, `confirmTotpEnrollment`, `verifyTotpCode`, `consumeRecoveryCode`, `regenerateRecoveryCodes`, `resetTotp` |
 | Sessions | `createSession`, `validateSession`, `touchSession`, `rotateSession`, `revokeSession`, `revokeAllSessionsForUser`, `markSessionReauthenticated`, `isReauthFresh`, `verifyCsrfToken`, `purgeExpiredSessions`, `takeSessionAuthAttempt`, `endSessionIfAttemptsExhausted` |
 | Login | `createLoginService` (`beginLogin`, `completeLogin`, `startTotpEnrollment`, `completeTotpEnrollment`, `checkPassword`, `reauthenticate`), `logout` |
 | Bootstrap | `isSetupRequired`, `issueSetupCode`, `createFirstAdmin` |
-| Rate limiting | `createDbRateLimiter` (`hit`, `take`, `peek`, `reset`), `createAuthFailureLimiter` (`takeAuthAttempt`, `takeAuthFailure`, `takeSetupCodeAttempt`), `createCallRateLimiter` / `getCallRateLimiter` (`takeCall`), `purgeRateCounters` |
+| Rate limiting | `createDbRateLimiter` (`hit`, `take`, `peek`, `reset`), `createAuthFailureLimiter` (`takeAuthAttempt`, `takeAuthFailure`, `takeSetupCodeAttempt`), `createCallRateLimiter` / `getCallRateLimiter` (`takeCall`; a second instance is the per-token request budget for remote MCP servers), `purgeRateCounters` |
 
 ## Decisions
 
@@ -41,6 +41,18 @@ already a transaction. Every time-dependent function accepts a `now` clock for t
   `explainAccess` lists a user's own instances only with `includeOwned`, which is for that user's
   own view. A token's instance allow-list accepts admin-managed instances and the token owner's
   own; `listTokens(..., { hideOwnedInstances })` is for viewers other than the owner.
+- **Full access (passthrough instances).** The gateway cannot see or classify the tools of a remote
+  MCP server (a passthrough connector), and a tool without a declared risk counts as `destructive`.
+  `decideFullAccess(policy)` is the one definition of access to such an instance: it decides the
+  sentinel tool `FULL_ACCESS_TOOL` (name `*`, risk `destructive`). `*` is not a valid tool name, so
+  no named-tool grant and no tool switch can match it. It is allowed only for a whole-instance
+  grant or a `destructive` risk grant (or for the owner of a user-owned instance), with the
+  instance enabled, instance `max_risk = destructive`, a token whose `max_risk` is none or
+  `destructive`, and the token's allow-list; the deny reasons are the usual ones. Narrower grants,
+  tool switches and named-tool grants give nothing. `explainAccess` reports the same decision per
+  instance, next to `connectorType` (the connector type id) and `owned`: `fullAccess: { allowed,
+  denyReason?, grantIds }`, token caps not applied. The gateway turns a denial into the same `404`
+  as for an unknown slug.
 - **Setup code.** Stored in `settings` under `bootstrap.setup_code` as
   `{ "sha256": "<hex>", "expiresAt": "<ISO-8601>", "failures": n }` (26 Crockford base32
   characters = 130 bits, valid 30 minutes). The row is deleted on success, on expiry and after the

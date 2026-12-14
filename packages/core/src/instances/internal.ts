@@ -9,6 +9,8 @@ import {
   resolvePublicAddresses,
   type AnyConnectorDefinition,
   type HostResolver,
+  type UpstreamAccessTokenSource,
+  type UpstreamTokenBinding,
   type UpstreamTargets,
   type UpstreamTls,
 } from '@zorma/connector-sdk';
@@ -55,6 +57,16 @@ export interface InstanceServiceDeps {
    * in a loop must not be free). Default: no limit.
    */
   userRateLimit?: (userId: UserId, action: UserInstanceAction) => Promise<boolean>;
+  /**
+   * Gateway-managed upstream access tokens of a stored instance (upstream OAuth, see
+   * `../upstream-oauth`). Handed to the connector as `ClientRuntime.accessTokens` when a stored
+   * instance is tested; the test before an instance exists gets none. `binding` carries the base
+   * URL the tested client is built for (see `UpstreamTokenBinding`).
+   */
+  accessTokens?: (
+    instanceId: InstanceId,
+    binding?: UpstreamTokenBinding,
+  ) => UpstreamAccessTokenSource;
 }
 
 export type UserInstanceAction = 'connection_test' | 'create';
@@ -325,6 +337,22 @@ export function parseWithSchema(
 }
 
 /**
+ * The connector's cross-field rules (`ConnectorDefinition.checkInput`) for config and secrets that
+ * each passed their schema. Fails with `validation_failed` and the connector's field messages.
+ */
+export function checkCrossField(
+  def: AnyConnectorDefinition,
+  config: Record<string, unknown>,
+  secrets: Record<string, unknown>,
+): Result<void, InstanceError> {
+  const problems = def.checkInput?.(config, secrets);
+  if (!problems || Object.keys(problems).length === 0) return Result.ok(undefined);
+  return fail(ErrorCode.ValidationFailed, 'The settings do not fit together', {
+    fieldErrors: problems,
+  });
+}
+
+/**
  * Upstream URLs must be `https://` without embedded credentials. Connectors keep their endpoint
  * in `config.baseUrl`; a connector without that key is not checked. The rule itself is
  * `assertHttpsUrl` from `@zorma/connector-sdk` (the one place that refuses plain `http://`); this
@@ -410,7 +438,7 @@ export async function loadDto(db: Database, id: InstanceId): Promise<InstanceDto
  * administrators only that such an event happened.
  */
 export function recordInstanceEvent(
-  deps: InstanceServiceDeps,
+  deps: Pick<InstanceServiceDeps, 'audit'>,
   tx: Database,
   actor: Actor,
   verb: string,

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { JsonDepthError, MAX_JSON_DEPTH } from './json-scan.ts';
 
 export const REDACTED = '[REDACTED]';
 /** Upper bound for the serialized `argsRedacted` value, in bytes. */
@@ -60,21 +61,28 @@ export function redactArgs(args: unknown): unknown {
   }
 }
 
-/** JSON with object keys sorted recursively, so equal arguments always hash the same. */
-export function canonicalJson(value: unknown): string {
-  return JSON.stringify(sortKeys(value)) ?? 'null';
+/**
+ * JSON with object keys sorted recursively, so equal arguments always hash the same. A value
+ * nested deeper than `maxDepth` throws {@link JsonDepthError} (the recursion is bounded, so no
+ * input can overflow the stack).
+ */
+export function canonicalJson(value: unknown, maxDepth: number = MAX_JSON_DEPTH): string {
+  return JSON.stringify(sortKeys(value, 0, maxDepth)) ?? 'null';
 }
 
-function sortKeys(value: unknown): unknown {
+function sortKeys(value: unknown, depth: number, maxDepth: number): unknown {
   if (value === null || typeof value !== 'object') {
     return typeof value === 'bigint' ? value.toString() : value;
   }
-  if (Array.isArray(value)) return value.map(sortKeys);
-  const out: Record<string, unknown> = {};
-  for (const k of Object.keys(value).sort()) {
-    out[k] = sortKeys((value as Record<string, unknown>)[k]);
-  }
-  return out;
+  if (depth >= maxDepth) throw new JsonDepthError(maxDepth);
+  if (Array.isArray(value)) return value.map((v) => sortKeys(v, depth + 1, maxDepth));
+  // `Object.fromEntries` defines own properties, so a key named `__proto__` is kept (an
+  // assignment would set the prototype and drop it from the hash).
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map((k) => [k, sortKeys((value as Record<string, unknown>)[k], depth + 1, maxDepth)]),
+  );
 }
 
 export function sha256(text: string): Buffer {

@@ -1,11 +1,20 @@
 import { ClientSnippets } from '@/components/client-snippets';
+import {
+  AuthorizationCallout,
+  passthroughOverviewItems,
+} from '@/components/servers/passthrough-overview';
 import { TestNow } from '@/components/servers/test-now';
 import { CopyButton } from '@/components/ui/copy-button';
 import { DescriptionList, Section } from '@/components/ui/section';
 import { StatusDot } from '@/components/ui/status-dot';
 import { TLS_MODE_LABELS } from '@/lib/ui/tls';
 import { getServices } from '@/lib/server/container';
-import { endpointFor, loadServer } from '@/lib/server/server-pages';
+import {
+  endpointFor,
+  isPassthroughType,
+  loadServer,
+  loadUpstreamOAuth,
+} from '@/lib/server/server-pages';
 import { requireAdmin } from '@/lib/server/session';
 import { RISK_CAP_TEXT, formatUtc, healthStatus } from '@/lib/ui/server-view';
 import { upstreamSummary } from '@/lib/ui/upstream';
@@ -18,16 +27,26 @@ export default async function OverviewPage({ params }: { params: Promise<{ slug:
   const server = await loadServer(slug);
   const endpoint = await endpointFor(server.slug);
   const services = await getServices();
-  const tools = await services.instances.listInstanceTools(actor, server.id);
-  const toolList = tools.ok ? tools.value : [];
+  const passthrough = await isPassthroughType(server.connectorType);
+  const oauth = passthrough ? await loadUpstreamOAuth(actor, server) : null;
+  const tools = passthrough ? null : await services.instances.listInstanceTools(actor, server.id);
+  const toolList = tools?.ok ? tools.value : [];
   const enabledTools = toolList.filter((t) => t.enabled).length;
   const upstream = upstreamSummary(
     server.config,
     services.connectors.describe(server.connectorType)?.endpointKeys ?? ['baseUrl'],
   );
+  const serverPath = `/servers/${server.slug}`;
 
   return (
     <div className="space-y-5">
+      {passthrough ? (
+        <AuthorizationCallout
+          server={{ id: server.id, displayName: server.displayName }}
+          oauth={oauth}
+          serverPath={serverPath}
+        />
+      ) : null}
       <div className="grid gap-5 lg:grid-cols-2">
         <Section title="Endpoint">
           <div className="space-y-4">
@@ -38,28 +57,32 @@ export default async function OverviewPage({ params }: { params: Promise<{ slug:
               <CopyButton value={endpoint} label="Copy endpoint" />
             </p>
             <DescriptionList
-              items={[
-                { term: 'Connector', description: server.connectorDisplayName },
-                ...(upstream
-                  ? [
+              items={
+                passthrough
+                  ? passthroughOverviewItems({ server, oauth, serverPath })
+                  : [
+                      { term: 'Connector', description: server.connectorDisplayName },
+                      ...(upstream
+                        ? [
+                            {
+                              term: 'Upstream',
+                              description: <code className="font-mono text-xs">{upstream}</code>,
+                            },
+                          ]
+                        : []),
+                      { term: 'Certificate', description: TLS_MODE_LABELS[server.tls.mode] },
+                      { term: 'State', description: server.enabled ? 'Enabled' : 'Disabled' },
                       {
-                        term: 'Upstream',
-                        description: <code className="font-mono text-xs">{upstream}</code>,
+                        term: 'Tools',
+                        description: `${enabledTools} of ${toolList.length} enabled`,
                       },
+                      {
+                        term: 'Risk cap',
+                        description: `${RISK_CAP_TEXT[server.maxRisk].label}`,
+                      },
+                      { term: 'Created', description: formatUtc(server.createdAt) },
                     ]
-                  : []),
-                { term: 'Certificate', description: TLS_MODE_LABELS[server.tls.mode] },
-                { term: 'State', description: server.enabled ? 'Enabled' : 'Disabled' },
-                {
-                  term: 'Tools',
-                  description: `${enabledTools} of ${toolList.length} enabled`,
-                },
-                {
-                  term: 'Risk cap',
-                  description: `${RISK_CAP_TEXT[server.maxRisk].label}`,
-                },
-                { term: 'Created', description: formatUtc(server.createdAt) },
-              ]}
+              }
             />
           </div>
         </Section>
@@ -94,7 +117,7 @@ export default async function OverviewPage({ params }: { params: Promise<{ slug:
         title="Connect a client"
         description="Users add this to their MCP client with their own token (shown as a placeholder here)."
       >
-        <ClientSnippets name={server.slug} url={endpoint} />
+        <ClientSnippets name={server.slug} url={endpoint} passthrough={passthrough} />
       </Section>
     </div>
   );

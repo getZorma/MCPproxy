@@ -6,6 +6,7 @@ import {
   type UserRole,
   type UserStatus,
 } from '@zorma/shared';
+import { grantReachesPassthrough } from './passthrough.ts';
 import { firstParam, type SearchParams } from './search-params';
 
 // ---------------------------------------------------------------------------------------------
@@ -88,6 +89,10 @@ export interface ExplainTool {
 }
 
 export interface ExplainInstance {
+  /** Connector type id; with the passthrough types it marks a proxied remote MCP server. */
+  connectorType?: string;
+  /** The all-or-nothing decision a passthrough server is judged by. */
+  fullAccess?: { allowed: boolean; denyReason?: string | undefined };
   slug: string;
   displayName: string;
   enabled: boolean;
@@ -164,6 +169,24 @@ export function countAllowedTools(instances: readonly ExplainInstance[]): number
   return instances.reduce((sum, i) => sum + accessRows(i).length, 0);
 }
 
+/** Whether an instance is a proxied remote MCP server, which has no tool list. */
+export function isPassthroughInstance(
+  instance: Pick<ExplainInstance, 'connectorType'>,
+  passthroughTypes: ReadonlySet<string>,
+): boolean {
+  return instance.connectorType !== undefined && passthroughTypes.has(instance.connectorType);
+}
+
+/** Passed-through servers the user has full access to right now (switched on). */
+export function countFullAccessServers(
+  instances: readonly ExplainInstance[],
+  passthroughTypes: ReadonlySet<string>,
+): number {
+  return instances.filter(
+    (i) => i.enabled && isPassthroughInstance(i, passthroughTypes) && i.fullAccess?.allowed,
+  ).length;
+}
+
 // ---------------------------------------------------------------------------------------------
 // What a group membership confers
 
@@ -175,6 +198,12 @@ export interface GrantImpact {
   instanceName: string;
   scope: ExplainScope;
   toolsByRisk: ToolsByRisk;
+  /**
+   * The grant is on a passed-through server, which has no tools to count (`toolsByRisk` is all
+   * zero): it gives full access when the scope is the whole server (or the destructive level),
+   * and nothing otherwise.
+   */
+  passthrough?: boolean;
 }
 
 export interface MembershipAccess {
@@ -194,7 +223,11 @@ export function highestRisk(counts: ToolsByRisk): Risk | null {
 export function summarizeMembership(impacts: GrantImpact[]): MembershipAccess {
   let maxRisk: Risk | null = null;
   for (const impact of impacts) {
-    const risk = highestRisk(impact.toolsByRisk);
+    const risk = impact.passthrough
+      ? grantReachesPassthrough(impact.scope)
+        ? 'destructive'
+        : null
+      : highestRisk(impact.toolsByRisk);
     if (risk && (maxRisk === null || riskRank(risk) > riskRank(maxRisk))) maxRisk = risk;
   }
   return {

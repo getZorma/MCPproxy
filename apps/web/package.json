@@ -18,6 +18,7 @@
     "@zorma/connector-email": "workspace:*",
     "@zorma/connector-paperless": "workspace:*",
     "@zorma/connector-proxmox": "workspace:*",
+    "@zorma/connector-remote-mcp": "workspace:*",
     "@zorma/connector-sdk": "workspace:*",
     "@zorma/core": "workspace:*",
     "@zorma/db": "workspace:*",

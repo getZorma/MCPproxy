@@ -223,6 +223,9 @@ importers:
       '@zorma/connector-proxmox':
         specifier: workspace:*
         version: link:../../packages/connectors/proxmox
+      '@zorma/connector-remote-mcp':
+        specifier: workspace:*
+        version: link:../../packages/connectors/remote-mcp
       '@zorma/connector-sdk':
         specifier: workspace:*
         version: link:../../packages/connector-sdk
@@ -388,6 +391,21 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  packages/connectors/remote-mcp:
+    dependencies:
+      '@zorma/connector-sdk':
+        specifier: workspace:*
+        version: link:../../connector-sdk
+      '@zorma/shared':
+        specifier: workspace:*
+        version: link:../../shared
+      undici:
+        specifier: 8.14.1
+        version: 8.14.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
   packages/core:
     dependencies:
       '@zorma/auth':
@@ -402,6 +420,9 @@ importers:
       '@zorma/connector-proxmox':
         specifier: workspace:*
         version: link:../connectors/proxmox
+      '@zorma/connector-remote-mcp':
+        specifier: workspace:*
+        version: link:../connectors/remote-mcp
       '@zorma/connector-sdk':
         specifier: workspace:*
         version: link:../connector-sdk
@@ -458,6 +479,9 @@ importers:
       '@modelcontextprotocol/client':
         specifier: 2.5.0
         version: 2.5.0
+      '@zorma/connector-remote-mcp':
+        specifier: workspace:*
+        version: link:../connectors/remote-mcp
 
   packages/jobs:
     dependencies:

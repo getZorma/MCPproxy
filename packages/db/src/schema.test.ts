@@ -1,12 +1,17 @@
-import { newId, type GroupId, type InstanceId, type UserId } from '@zorma/shared';
-import { eq, sql } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
+import { newId, type GroupId, type InstanceId, type UserId, uuidToBuffer } from '@zorma/shared';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   auditToolCalls,
   connectorTypes,
   gatewayMeta,
   grants,
+  instanceOauth,
+  instanceOauthFlows,
   instances,
+  type InstanceOauthFlowContext,
+  type InstanceOauthMetadata,
   userGroups,
   users,
 } from './schema/index.ts';
@@ -210,6 +215,182 @@ describe.skipIf(!hasTestDatabase())('database schema (MySQL)', () => {
           .values({ id: newId(), username: 'bot', kind: 'service', passwordHash: 'x' }),
       ),
     ).toBe('ER_CHECK_CONSTRAINT_VIOLATED');
+  });
+
+  describe('upstream OAuth state', () => {
+    const metadata: InstanceOauthMetadata = {
+      issuer: 'https://auth.example.com',
+      authorizationEndpoint: 'https://auth.example.com/authorize',
+      tokenEndpoint: 'https://auth.example.com/token',
+      tokenEndpointAuthMethod: 'none',
+      resource: 'https://mcp.example.com/mcp',
+      clientId: 'client-1',
+      clientSource: 'registered',
+    };
+    const context: InstanceOauthFlowContext = {
+      ...metadata,
+      redirectUri: 'https://gateway.example.com/oauth/callback',
+      scope: 'read',
+      issParameterSupported: true,
+    };
+
+    async function newInstance(slug: string): Promise<InstanceId> {
+      const id = newId<InstanceId>();
+      await t.db.insert(instances).values(instanceRow(id, slug));
+      return id;
+    }
+
+    function flowRow(instance: InstanceId, user: UserId, state: string) {
+      return {
+        id: newId(),
+        stateHash: createHash('sha256').update(state).digest(),
+        instanceId: instance,
+        userId: user,
+        instanceRevision: 1,
+        verifierCiphertext: Buffer.from('verifier'),
+        verifierKeyId: 'k1',
+        context,
+        expiresAt: new Date('2030-01-01T00:00:00.000Z'),
+      };
+    }
+
+    it('stores an unauthorized row with defaults and round-trips the JSON metadata', async () => {
+      const id = await newInstance('oauth-defaults');
+      await t.db.insert(instanceOauth).values({ instanceId: id, metadata });
+      const [row] = await t.db.select().from(instanceOauth).where(eq(instanceOauth.instanceId, id));
+      expect(row).toMatchObject({
+        instanceId: id,
+        status: 'not_authorized',
+        metadata,
+        secretsCiphertext: null,
+        secretsKeyId: null,
+        accessExpiresAt: null,
+        authorizedBy: null,
+        version: 1,
+      });
+      expect(row?.createdAt).toBeInstanceOf(Date);
+    });
+
+    it('allows one row per instance and only known statuses', async () => {
+      const id = await newInstance('oauth-unique');
+      await t.db.insert(instanceOauth).values({ instanceId: id, metadata });
+      expect(
+        await mysqlErrorCode(t.db.insert(instanceOauth).values({ instanceId: id, metadata })),
+      ).toBe('ER_DUP_ENTRY');
+      expect(
+        await mysqlErrorCode(
+          t.db.execute(
+            sql`UPDATE instance_oauth SET status = 'bogus' WHERE instance_id = ${uuidToBuffer(id)}`,
+          ),
+        ),
+      ).toBe('WARN_DATA_TRUNCATED');
+    });
+
+    it('requires secret ciphertext and key id to be both set or both null', async () => {
+      const id = await newInstance('oauth-secrets');
+      expect(
+        await mysqlErrorCode(
+          t.db
+            .insert(instanceOauth)
+            .values({ instanceId: id, metadata, secretsCiphertext: Buffer.from('x') }),
+        ),
+      ).toBe('ER_CHECK_CONSTRAINT_VIOLATED');
+      expect(
+        await mysqlErrorCode(
+          t.db.insert(instanceOauth).values({ instanceId: id, metadata, secretsKeyId: 'k1' }),
+        ),
+      ).toBe('ER_CHECK_CONSTRAINT_VIOLATED');
+      await t.db.insert(instanceOauth).values({
+        instanceId: id,
+        metadata,
+        status: 'authorized',
+        secretsCiphertext: Buffer.from('x'),
+        secretsKeyId: 'k1',
+        accessExpiresAt: new Date('2030-01-02T03:04:05.678Z'),
+      });
+      const [row] = await t.db.select().from(instanceOauth).where(eq(instanceOauth.instanceId, id));
+      expect(row?.accessExpiresAt?.toISOString()).toBe('2030-01-02T03:04:05.678Z');
+    });
+
+    it('removes the row with its instance, and clears authorized_by with its user', async () => {
+      const author = newId<UserId>();
+      await t.db.insert(users).values({ id: author, username: 'oauth-author' });
+      const id = await newInstance('oauth-cascade');
+      await t.db
+        .insert(instanceOauth)
+        .values({ instanceId: id, metadata, authorizedBy: author, authorizedAt: new Date() });
+
+      await t.db.delete(users).where(eq(users.id, author));
+      const [kept] = await t.db
+        .select()
+        .from(instanceOauth)
+        .where(eq(instanceOauth.instanceId, id));
+      expect(kept?.authorizedBy).toBeNull();
+
+      await t.db.delete(instances).where(eq(instances.id, id));
+      expect(
+        await t.db.select().from(instanceOauth).where(eq(instanceOauth.instanceId, id)),
+      ).toEqual([]);
+    });
+
+    it('keeps flow state hashes unique and round-trips the context', async () => {
+      const id = await newInstance('oauth-flow-unique');
+      const row = flowRow(id, userId, 'state-1');
+      await t.db.insert(instanceOauthFlows).values(row);
+      const [flow] = await t.db
+        .select()
+        .from(instanceOauthFlows)
+        .where(eq(instanceOauthFlows.id, row.id));
+      expect(flow).toMatchObject({
+        instanceId: id,
+        userId,
+        instanceRevision: 1,
+        context,
+        consumedAt: null,
+      });
+      expect(flow?.stateHash).toEqual(row.stateHash);
+      expect(flow?.verifierCiphertext).toEqual(Buffer.from('verifier'));
+
+      expect(
+        await mysqlErrorCode(
+          t.db.insert(instanceOauthFlows).values({ ...flowRow(id, userId, 'state-1') }),
+        ),
+      ).toBe('ER_DUP_ENTRY');
+      await t.db.insert(instanceOauthFlows).values(flowRow(id, userId, 'state-2'));
+    });
+
+    it('removes flows with their instance and with the user who started them', async () => {
+      const starter = newId<UserId>();
+      await t.db.insert(users).values({ id: starter, username: 'flow-starter' });
+      const id = await newInstance('oauth-flow-cascade');
+      const other = await newInstance('oauth-flow-other');
+      const byInstance = flowRow(id, userId, 'by-instance');
+      const byUser = flowRow(other, starter, 'by-user');
+      await t.db.insert(instanceOauthFlows).values([byInstance, byUser]);
+
+      await t.db.delete(instances).where(eq(instances.id, id));
+      await t.db.delete(users).where(eq(users.id, starter));
+      expect(
+        await t.db
+          .select()
+          .from(instanceOauthFlows)
+          .where(inArray(instanceOauthFlows.id, [byInstance.id, byUser.id])),
+      ).toEqual([]);
+    });
+
+    it('rejects flows of unknown instances or users', async () => {
+      const id = await newInstance('oauth-flow-fk');
+      expect(
+        await mysqlErrorCode(
+          t.db.insert(instanceOauthFlows).values(flowRow(newId<InstanceId>(), userId, 'fk-1')),
+        ),
+      ).toBe('ER_NO_REFERENCED_ROW_2');
+      expect(
+        await mysqlErrorCode(
+          t.db.insert(instanceOauthFlows).values(flowRow(id, newId<UserId>(), 'fk-2')),
+        ),
+      ).toBe('ER_NO_REFERENCED_ROW_2');
+    });
   });
 
   it('allows only one gateway_meta row', async () => {

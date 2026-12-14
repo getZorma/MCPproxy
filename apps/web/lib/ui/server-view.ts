@@ -18,6 +18,32 @@ export function accessSummaryOf(tools: readonly { risk: Risk; allowed: boolean }
   return summary;
 }
 
+/**
+ * The signed-in user's own access to one server. `full` is set for a passthrough server, which
+ * has no tools to count: the user has full access to it or none.
+ */
+export interface ServerAccess {
+  summary: AccessSummary;
+  full: { allowed: boolean } | null;
+}
+
+export const NO_SERVER_ACCESS: ServerAccess = { summary: NO_ACCESS, full: null };
+
+/** Access of an `explainAccess` entry, judged the way the gateway would for its connector. */
+export function serverAccessOf(
+  explained: {
+    connectorType?: string;
+    fullAccess?: { allowed: boolean };
+    tools: readonly { risk: Risk; allowed: boolean }[];
+  },
+  passthroughTypes: ReadonlySet<string>,
+): ServerAccess {
+  if (explained.connectorType !== undefined && passthroughTypes.has(explained.connectorType)) {
+    return { summary: NO_ACCESS, full: { allowed: explained.fullAccess?.allowed === true } };
+  }
+  return { summary: accessSummaryOf(explained.tools), full: null };
+}
+
 /** Highest risk with at least one tool, or `null` for no access. */
 export function highestAccess(summary: AccessSummary): Risk | null {
   return [...RISK_ORDER].reverse().find((risk) => summary[risk] > 0) ?? null;

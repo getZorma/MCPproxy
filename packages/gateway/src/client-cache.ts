@@ -1,6 +1,7 @@
 import type { SecretBox } from '@zorma/auth';
 import {
   type AnyConnectorDefinition,
+  type ClientRuntime,
   type Logger,
   noopLogger,
   type UpstreamTargets,
@@ -83,6 +84,12 @@ export class ClientCache {
     instance: GatewayInstance,
     connector: AnyConnectorDefinition,
     secretBox: SecretBox,
+    /**
+     * What the connector gets besides config and secrets (`ClientRuntime`, e.g. the instance's
+     * access-token source). Called only when a client is built; the result is not part of the
+     * key, so it must not depend on anything but the instance id.
+     */
+    runtime?: () => ClientRuntime,
   ): Promise<ClientLease> {
     this.ensureSweeper();
     const targets = targetsOf(instance);
@@ -102,7 +109,7 @@ export class ClientCache {
         revision: instance.revision,
         targets,
         connector,
-        client: buildClient(instance, connector, secretBox),
+        client: buildClient(instance, connector, secretBox, runtime),
         inflight: 0,
         lastUsed: this.now(),
         retired: false,
@@ -199,6 +206,7 @@ async function buildClient(
   instance: GatewayInstance,
   connector: AnyConnectorDefinition,
   secretBox: SecretBox,
+  runtime: (() => ClientRuntime) | undefined,
 ): Promise<unknown> {
   if (instance.sealedSecrets === null) throw new Error('instance has no secrets');
   const plaintext = await secretBox.open(instance.sealedSecrets, instanceSecretAad(instance.id));
@@ -212,8 +220,11 @@ async function buildClient(
   const secrets = connector.secretSchema.parse(secretsJson);
   // The policy travels in `instance.tls`; the ambient context covers a connector that builds its
   // dispatcher without passing the TLS object through unchanged.
+  const extra = runtime?.();
   return withUpstreamTargets(targetsOf(instance), () =>
-    connector.createClient(config, secrets, instance.tls),
+    extra === undefined
+      ? connector.createClient(config, secrets, instance.tls)
+      : connector.createClient(config, secrets, instance.tls, extra),
   );
 }
 

@@ -7,14 +7,16 @@ import {
   Server,
   type ServerContext,
 } from '@modelcontextprotocol/server';
-import { parseBearer, type Principal, type ToolPolicy } from '@zorma/auth';
+import { decideFullAccess, parseBearer, type Principal, type ToolPolicy } from '@zorma/auth';
 import {
   type AnyConnectorDefinition,
   classifyFailureCode,
+  type ClientRuntime,
   type FailureClass,
   noopLogger,
   type ToolProgress,
   type ToolResult,
+  type UpstreamTokenBinding,
   withUpstreamTargets,
 } from '@zorma/connector-sdk';
 import type { ToolCallEvent } from '@zorma/core';
@@ -28,6 +30,17 @@ import {
 } from '@zorma/shared';
 import { isJsonContentType, readBodyCapped } from './body.ts';
 import { type ClientCache, errorName, sharedClientCache, targetsOf } from './client-cache.ts';
+import { MAX_JSON_DEPTH, scanJson } from './json-scan.ts';
+import {
+  createPassthrough,
+  DEFAULT_PASSTHROUGH_HEADERS_TIMEOUT_MS,
+  DEFAULT_PASSTHROUGH_MAX_STREAM_MS,
+  DEFAULT_PASSTHROUGH_MAX_STREAMS,
+  DEFAULT_PASSTHROUGH_MAX_STREAMS_PER_INSTANCE,
+  DEFAULT_PASSTHROUGH_MAX_STREAMS_PER_TOKEN,
+  DEFAULT_PASSTHROUGH_MAX_STREAMS_PER_USER,
+  DEFAULT_PASSTHROUGH_REVALIDATE_MS,
+} from './passthrough.ts';
 import { canonicalJson, redactArgs, sha256 } from './redact.ts';
 import {
   forbiddenResponse,
@@ -76,6 +89,22 @@ interface ToolCallInfo {
   args: unknown;
 }
 
+/** Outcome of the instance-level checks for one request. */
+type Access =
+  | { kind: 'denied'; reason: DenyReason; instance: GatewayInstance | null }
+  | {
+      kind: 'tools';
+      instance: GatewayInstance;
+      connector: AnyConnectorDefinition;
+      policy: ToolPolicy;
+    }
+  | {
+      kind: 'passthrough';
+      instance: GatewayInstance;
+      connector: AnyConnectorDefinition;
+      decision: ReturnType<typeof decideFullAccess>;
+    };
+
 /**
  * Creates the framework-free `/mcp/<slug>` handler. See docs/architecture.md, "HTTP behaviour of
  * /mcp/<slug>", for the contract implemented here.
@@ -122,12 +151,38 @@ export function createGateway(deps: GatewayDeps): Gateway {
       await Promise.race([
         Promise.allSettled([...inFlight]),
         new Promise((resolve) => {
-          timer = setTimeout(resolve, deadline - Date.now());
+          timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
         }),
       ]);
       clearTimeout(timer);
     }
   }
+
+  const runtimeOf = (instance: GatewayInstance): ClientRuntime =>
+    deps.accessTokens
+      ? { accessTokens: deps.accessTokens(instance.id, bindingOf(instance.config)) }
+      : {};
+
+  const passthrough = createPassthrough({
+    cache,
+    secretBox: deps.secretBox,
+    rateLimiter: deps.rateLimiter,
+    log,
+    record: (event) => record(event),
+    track: (work) => void track(work),
+    runtime: runtimeOf,
+    headersTimeoutMs:
+      deps.config?.passthroughHeadersTimeoutMs ?? DEFAULT_PASSTHROUGH_HEADERS_TIMEOUT_MS,
+    maxStreamMs: deps.config?.passthroughMaxStreamMs ?? DEFAULT_PASSTHROUGH_MAX_STREAM_MS,
+    maxStreamsPerToken:
+      deps.config?.passthroughMaxStreamsPerToken ?? DEFAULT_PASSTHROUGH_MAX_STREAMS_PER_TOKEN,
+    maxStreamsPerUser:
+      deps.config?.passthroughMaxStreamsPerUser ?? DEFAULT_PASSTHROUGH_MAX_STREAMS_PER_USER,
+    maxStreamsPerInstance:
+      deps.config?.passthroughMaxStreamsPerInstance ?? DEFAULT_PASSTHROUGH_MAX_STREAMS_PER_INSTANCE,
+    maxStreams: deps.config?.passthroughMaxStreams ?? DEFAULT_PASSTHROUGH_MAX_STREAMS,
+    revalidateMs: deps.config?.passthroughRevalidateMs ?? DEFAULT_PASSTHROUGH_REVALIDATE_MS,
+  });
 
   const mcp = createMcpHandler((ctx) => buildServer(contextOf(ctx)), {
     // Stateless 2025-era serving next to the 2026-07-28 per-request path; no sessions.
@@ -302,7 +357,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
 
     let lease;
     try {
-      lease = await cache.acquire(rc.instance, rc.connector, deps.secretBox);
+      lease = await cache.acquire(rc.instance, rc.connector, deps.secretBox, () =>
+        runtimeOf(rc.instance),
+      );
     } catch (error) {
       log.error('connector client could not be created', {
         requestId: rc.requestId,
@@ -450,19 +507,86 @@ export function createGateway(deps: GatewayDeps): Gateway {
     ];
   }
 
+  /**
+   * Instance-level checks in the documented order: slug valid → instance exists for this caller
+   * (a user-owned instance of somebody else is dropped right after the lookup) → enabled and not
+   * deleted → token allow-list → known connector → any access at all (policy) → for a passthrough
+   * instance, full access. Every denial maps to the same 404.
+   */
+  async function resolveAccess(
+    principal: Principal,
+    requestedSlug: string | null,
+  ): Promise<Access> {
+    if (requestedSlug === null) {
+      return { kind: 'denied', reason: 'instance_unavailable', instance: null };
+    }
+    const found = await deps.instances.getBySlug(requestedSlug);
+    // A user-owned instance exists for its owner only. For anybody else (administrators
+    // included, whatever their token or grants) it is dropped here, before any other check, so
+    // the response and the audit row are those of a slug that was never issued.
+    const instance =
+      found && found.ownerUserId !== null && found.ownerUserId !== principal.userId ? null : found;
+    if (!instance || !instance.enabled || instance.deleted) {
+      return { kind: 'denied', reason: 'instance_unavailable', instance };
+    }
+    if (principal.tokenInstanceIds !== null && !principal.tokenInstanceIds.includes(instance.id)) {
+      return { kind: 'denied', reason: 'token_instance_not_allowed', instance };
+    }
+    const connector = deps.connectors.get(instance.connectorType);
+    if (!connector) {
+      log.error('instance references an unknown connector type', {
+        instanceId: instance.id,
+        connectorType: instance.connectorType,
+      });
+      return { kind: 'denied', reason: 'instance_unavailable', instance };
+    }
+    const policy = await deps.policyEngine.forInstance(principal, instance.id);
+    if (!policy) return { kind: 'denied', reason: 'no_grant', instance };
+    if (connector.passthrough !== true) return { kind: 'tools', instance, connector, policy };
+    // The gateway cannot see or classify the tools of a proxied server: all or nothing.
+    const decision = decideFullAccess(policy);
+    if (!decision.allowed) {
+      return { kind: 'denied', reason: decision.denyReason ?? 'no_grant', instance };
+    }
+    return { kind: 'passthrough', instance, connector, decision };
+  }
+
   async function handleRequest(req: Request, slug: string, requestId: string): Promise<Response> {
-    if (req.method !== 'POST') return methodNotAllowedResponse();
+    const method = req.method;
+    // GET (event stream) and DELETE (session end) exist for passthrough instances only; whether
+    // the instance is one is known after authentication, so they go through the same checks.
+    if (method !== 'POST' && method !== 'GET' && method !== 'DELETE') {
+      return methodNotAllowedResponse();
+    }
 
     // 1. Edge checks.
     if (!deps.http.hostAllowed(req)) return forbiddenResponse();
     if (req.headers.get('origin') !== null && !deps.http.originAllowed(req)) {
       return forbiddenResponse();
     }
-    if (!isJsonContentType(req.headers.get('content-type'))) return unsupportedMediaTypeResponse();
-    const body = await readBodyCapped(req, maxBodyBytes);
-    if (!body.ok)
-      return body.reason === 'too_large' ? payloadTooLargeResponse() : parseErrorResponse();
-    const message = parseJson(body.text);
+    let bytes: Uint8Array | null = null;
+    let message: unknown;
+    /** Ambiguities in the body that only matter if it is forwarded unchanged (passthrough). */
+    let ambiguous: 'duplicate_keys' | 'byte_order_mark' | null = null;
+    if (method === 'POST') {
+      if (!isJsonContentType(req.headers.get('content-type'))) {
+        return unsupportedMediaTypeResponse();
+      }
+      const body = await readBodyCapped(req, maxBodyBytes);
+      if (!body.ok)
+        return body.reason === 'too_large' ? payloadTooLargeResponse() : parseErrorResponse();
+      bytes = body.bytes;
+      // Looked at before anything else is done with the body, for every connector type: a body
+      // nested beyond the limit is refused outright (later hashing and redaction recurse into
+      // it); a body that is not JSON is left for the parse error after authentication.
+      const scan = scanJson(body.text, { maxDepth: MAX_JSON_DEPTH });
+      if (!scan.ok && scan.reason === 'too_deep') {
+        return invalidRequestResponse(`The request is nested deeper than ${MAX_JSON_DEPTH} levels`);
+      }
+      message = scan.ok ? parseJson(body.text) : undefined;
+      if (scan.ok && scan.duplicateKeys) ambiguous = 'duplicate_keys';
+      else if (body.bom) ambiguous = 'byte_order_mark';
+    }
     const call = toolCallInfo(message);
     const ip = deps.http.clientIp(req);
     const requestedSlug = slugSchema.safeParse(slug).success ? slug : null;
@@ -481,40 +605,68 @@ export function createGateway(deps: GatewayDeps): Gateway {
     }
     const { principal } = auth;
 
-    if (message === undefined) return parseErrorResponse();
-    if (Array.isArray(message)) return invalidRequestResponse('Batch requests are not supported');
-    if (message === null || typeof message !== 'object') return invalidRequestResponse();
+    if (method === 'POST' && message === undefined) return parseErrorResponse();
 
-    // 3. Unknown, somebody else's, disabled, deleted, not allowed for this token, or no grant:
-    // the same 404.
+    // 3. Unknown, somebody else's, disabled, deleted, not allowed for this token, no grant, or a
+    // passthrough instance without full access: the same 404.
+    const access = await resolveAccess(principal, requestedSlug);
+    if (access.kind === 'passthrough') {
+      // The body goes upstream byte for byte but is read here through `JSON.parse`; where the
+      // two could read it differently (the last of two equal keys wins here, an upstream may
+      // keep the first; a byte order mark is dropped here), a `tools/call` could hide from the
+      // audit log and the call budget. Such a body is not forwarded.
+      if (ambiguous === 'duplicate_keys') {
+        return invalidRequestResponse('The request contains an object with a duplicate key');
+      }
+      if (ambiguous === 'byte_order_mark') {
+        return invalidRequestResponse('The request must not start with a byte order mark');
+      }
+      return passthrough.forward({
+        requestId,
+        req,
+        method,
+        ip,
+        principal,
+        instance: access.instance,
+        connector: access.connector,
+        decision: access.decision,
+        body: method === 'POST' ? bytes : null,
+        message,
+        // Same token, same slug: what a new request would be told. `authenticate` is the only way
+        // to validate the token; it refreshes the token's last-used mark like the request that
+        // opened the exchange did, but a failure here is never counted against the caller's IP
+        // (`takeAuthFailure` belongs to the request path only).
+        revalidate: async () => {
+          const again = await deps.authenticator.authenticate(token!, { ip });
+          if (!again.ok) return false;
+          if (
+            again.principal.tokenId !== principal.tokenId ||
+            again.principal.userId !== principal.userId
+          ) {
+            return false;
+          }
+          const now = await resolveAccess(again.principal, requestedSlug);
+          return now.kind === 'passthrough' && now.instance.id === access.instance.id;
+        },
+      });
+    }
+
+    // From here on the rules of a tools connector apply. A passthrough instance the caller may
+    // not use takes this path as well, so it cannot be told apart from an unknown slug.
     const denyEarly = async (reason: DenyReason, instance: GatewayInstance | null) => {
       if (call)
         await recordEarlyDenial(call, requestId, ip, reason, principal, instance, requestedSlug);
       return notFoundResponse();
     };
-    if (requestedSlug === null) return denyEarly('instance_unavailable', null);
-    const found = await deps.instances.getBySlug(requestedSlug);
-    // A user-owned instance exists for its owner only. For anybody else (administrators
-    // included, whatever their token or grants) it is dropped here, before any other check, so
-    // the response and the audit row are those of a slug that was never issued.
-    const instance =
-      found && found.ownerUserId !== null && found.ownerUserId !== principal.userId ? null : found;
-    if (!instance || !instance.enabled || instance.deleted) {
-      return denyEarly('instance_unavailable', instance);
+    if (method !== 'POST') {
+      if (access.kind === 'denied') return denyEarly(access.reason, access.instance);
+      // Stateless tools transport: no event stream on GET, no session to DELETE.
+      return methodNotAllowedResponse();
     }
-    if (principal.tokenInstanceIds !== null && !principal.tokenInstanceIds.includes(instance.id)) {
-      return denyEarly('token_instance_not_allowed', instance);
-    }
-    const connector = deps.connectors.get(instance.connectorType);
-    if (!connector) {
-      log.error('instance references an unknown connector type', {
-        instanceId: instance.id,
-        connectorType: instance.connectorType,
-      });
-      return denyEarly('instance_unavailable', instance);
-    }
-    const policy = await deps.policyEngine.forInstance(principal, instance.id);
-    if (!policy) return denyEarly('no_grant', instance);
+    if (Array.isArray(message)) return invalidRequestResponse('Batch requests are not supported');
+    if (message === null || typeof message !== 'object') return invalidRequestResponse();
+    if (access.kind === 'denied') return denyEarly(access.reason, access.instance);
+    const { instance, connector, policy } = access;
 
     const cancelled = cancelledRequestId(message);
     if (cancelled !== undefined) {
@@ -541,9 +693,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
       return track(
         (async () => {
           try {
-            return withMcpHeaders(await handleRequest(req, slug, requestId), {
-              'x-request-id': requestId,
-            });
+            const res = await handleRequest(req, slug, requestId);
+            return withMcpHeaders(res, { 'x-request-id': requestId });
           } catch (error) {
             log.error('mcp request failed', { requestId, error: errorName(error) });
             return withMcpHeaders(internalErrorResponse(), { 'x-request-id': requestId });
@@ -552,12 +703,20 @@ export function createGateway(deps: GatewayDeps): Gateway {
       );
     },
     async close(options = {}) {
+      // Standing event streams carry no calls and would only hold the drain window open; their
+      // clients reconnect.
+      passthrough.stop();
+      passthrough.abort('streams');
       await drain(options.drainMs ?? 0);
-      if (running.size > 0) {
-        log.warn('cancelling tool calls still running at shutdown', { count: running.size });
+      if (running.size > 0 || passthrough.openCount > 0) {
+        log.warn('cancelling tool calls still running at shutdown', {
+          count: running.size,
+          passthrough: passthrough.openCount,
+        });
         for (const controller of running.values()) {
           controller.abort(new DOMException('gateway shutting down', 'AbortError'));
         }
+        passthrough.abort('all');
         // Cancelled calls still write their audit row; give them a moment before the caller
         // closes the database pool.
         await drain(CANCELLED_CALL_GRACE_MS);
@@ -566,6 +725,15 @@ export function createGateway(deps: GatewayDeps): Gateway {
       await cache.close();
     },
   };
+}
+
+/** The base URL in an instance's stored configuration, for binding its access tokens to it. */
+function bindingOf(config: unknown): UpstreamTokenBinding {
+  const baseUrl =
+    config !== null && typeof config === 'object'
+      ? (config as { baseUrl?: unknown }).baseUrl
+      : undefined;
+  return typeof baseUrl === 'string' ? { baseUrl } : {};
 }
 
 function parseJson(text: string): unknown {

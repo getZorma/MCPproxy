@@ -20,12 +20,13 @@ import { User, UsersRound } from 'lucide-react';
 import { useEffect, useMemo, useState, type Key } from 'react';
 import type { ActionResult } from '@/lib/actions/action';
 import {
-  addsDestructive,
   applyShortcut,
   filterTools,
+  formatPassthroughPreview,
   formatPreview,
   groupToolsByRisk,
   isScopeEmpty,
+  needsDestructiveConfirmation,
   RISK_LABEL,
   type GrantDraft,
   type GrantPreview,
@@ -54,6 +55,11 @@ export interface GrantDrawerProps {
   serverName?: string;
   subjects: GrantSubject[];
   tools: GrantTool[];
+  /**
+   * A remote MCP server the gateway only proxies: it has no tools to list, so the only grant
+   * that works is the whole server (and reaches every tool as destructive).
+   */
+  passthrough?: boolean;
   /** The grant being edited. Omit for a new grant. */
   initial?: GrantDraft;
   /** Subject preselected in a new grant (it stays changeable). */
@@ -84,6 +90,15 @@ export function GrantDrawer({ isOpen, onOpenChange, ...rest }: GrantDrawerProps)
 
 type GrantFormProps = Omit<GrantDrawerProps, 'isOpen' | 'onOpenChange'> & { onClose: () => void };
 
+/** The one grant that works on a passed-through server. */
+const PASSTHROUGH_SCOPE_KINDS = [
+  {
+    id: 'full',
+    label: 'Whole server',
+    hint: 'Every tool of the remote server, unfiltered. The remote server decides what its tools do, so this counts as destructive access.',
+  },
+] as const;
+
 const SCOPE_KINDS = [
   {
     id: 'full',
@@ -107,6 +122,7 @@ function GrantForm({
   serverName,
   subjects,
   tools,
+  passthrough = false,
   initial,
   defaultSubject,
   selfUserId,
@@ -117,7 +133,9 @@ function GrantForm({
   const [subject, setSubject] = useState<GrantSubject | null>(
     initial?.subject ?? defaultSubject ?? null,
   );
-  const [scope, setScope] = useState<GrantScope>(initial?.scope ?? { kind: 'risk', risk: 'read' });
+  const [scope, setScope] = useState<GrantScope>(
+    initial?.scope ?? (passthrough ? { kind: 'full' } : { kind: 'risk', risk: 'read' }),
+  );
   const [expiresOn, setExpiresOn] = useState(initial?.expiresOn ?? '');
   const [filter, setFilter] = useState('');
   const [typed, setTyped] = useState('');
@@ -126,8 +144,9 @@ function GrantForm({
   const today = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
   // Changing the shape of a grant writes a new grant, which is confirmed like a fresh one.
-  const baseline = initial && initial.scope.kind === scope.kind ? initial.scope : null;
-  const needsConfirm = addsDestructive(tools, baseline, scope);
+  const baseline =
+    initial && !initial.converted && initial.scope.kind === scope.kind ? initial.scope : null;
+  const needsConfirm = needsDestructiveConfirmation(tools, baseline, scope, passthrough);
   const confirmed = !needsConfirm || typed === serverSlug;
   const canSave = subject !== null && !isScopeEmpty(scope) && confirmed && !pending;
 
@@ -181,7 +200,7 @@ function GrantForm({
             className="gap-2"
           >
             <Label>Scope</Label>
-            {SCOPE_KINDS.map((option) => (
+            {(passthrough ? PASSTHROUGH_SCOPE_KINDS : SCOPE_KINDS).map((option) => (
               <Radio key={option.id} value={option.id}>
                 <Radio.Content>
                   <Radio.Control>
@@ -255,9 +274,15 @@ function GrantForm({
             <Alert status="danger">
               <Alert.Indicator />
               <Alert.Content>
-                <Alert.Title>This grant allows destructive tools</Alert.Title>
+                <Alert.Title>
+                  {passthrough
+                    ? 'This grant gives full access to the remote server'
+                    : 'This grant allows destructive tools'}
+                </Alert.Title>
                 <Alert.Description>
-                  Destructive tools can delete or irreversibly change things on the server.
+                  {passthrough
+                    ? 'The gateway cannot tell the tools of a remote server apart, so everything counts as destructive. They can delete or irreversibly change things on the server.'
+                    : 'Destructive tools can delete or irreversibly change things on the server.'}
                 </Alert.Description>
                 <TextField className="mt-3" value={typed} onChange={setTyped} autoComplete="off">
                   <Label>
@@ -278,7 +303,7 @@ function GrantForm({
         </div>
       </Drawer.Body>
       <Drawer.Footer className="flex-col items-stretch gap-3 sm:flex-col">
-        <PreviewLine subject={subject} scope={scope} preview={preview} />
+        <PreviewLine subject={subject} scope={scope} preview={preview} passthrough={passthrough} />
         <div className="flex justify-end gap-2">
           <Button variant="tertiary" onPress={onClose} isDisabled={pending}>
             Cancel
@@ -466,10 +491,12 @@ function PreviewLine({
   subject,
   scope,
   preview,
+  passthrough,
 }: {
   subject: GrantSubject | null;
   scope: GrantScope;
   preview: GrantPreviewFn;
+  passthrough: boolean;
 }) {
   const key = JSON.stringify([subject?.kind, subject?.id, scope]);
   const [state, setState] = useState<PreviewState | null>(null);
@@ -499,7 +526,8 @@ function PreviewLine({
   if (!subject) text = 'Choose a user or group to see what this grant allows.';
   else if (!current) text = 'Calculating…';
   else if (!current.preview) text = 'Could not calculate the effect of this grant.';
-  else text = formatPreview(current.preview);
+  else
+    text = passthrough ? formatPassthroughPreview(current.preview) : formatPreview(current.preview);
 
   return (
     <p

@@ -51,9 +51,38 @@ function humanizeKey(key: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** The test of a passthrough connector (remote MCP server) names its steps after the exchange. */
+function isPassthroughProbe(result: ProbeResult): boolean {
+  return result.steps?.some((s) => s.name === 'initialize' || s.name === 'reachability') === true;
+}
+
+const PASSTHROUGH_FACT_LABELS: Record<string, string> = {
+  auth: 'Authentication',
+  authorization: 'Authorization',
+  server_name: 'Server',
+  server_version: 'Version',
+  protocol_version: 'MCP protocol',
+  tools: 'Tools offered',
+};
+
+function passthroughFactValue(key: string, value: string | number | boolean): string {
+  if (key === 'auth') return value === 'oauth' ? 'OAuth 2' : 'Access token';
+  if (key === 'authorization')
+    return value === 'required' ? 'Required by the server' : 'Not required';
+  return typeof value === 'boolean' ? (value ? 'yes' : 'no') : String(value);
+}
+
 /** Turns a connector's `ProbeResult` into the rows and panels the dashboard shows. */
 export function toProbeView(result: ProbeResult): ProbeView {
-  const cells: Cell[] = result.ok ? ['ok', 'ok', 'ok', 'ok', 'ok'] : failureRows(result);
+  const passthrough = isPassthroughProbe(result);
+  // A remote MCP server that wants OAuth cannot be signed in to before it exists: the test only
+  // shows that it is there, so the credential and handshake rows stay open.
+  const pending = result.ok && result.warnings?.some((w) => w.code === 'authorization_pending');
+  const cells: Cell[] = result.ok
+    ? passthrough
+      ? ['ok', 'ok', pending ? 'skipped' : 'ok', 'skipped', pending ? 'skipped' : 'ok']
+      : ['ok', 'ok', 'ok', 'ok', 'ok']
+    : failureRows(result);
   // The version step runs first; when it passed, the row shows it even if a later step failed.
   const versionKnown = result.steps?.some((s) => s.name === 'version' && s.status === 'ok');
   if (versionKnown) cells[4] = 'ok';
@@ -81,6 +110,30 @@ export function toProbeView(result: ProbeResult): ProbeView {
         : 'Privileges checked',
     version: result.ok && result.version ? `Version ${result.version}` : 'Version read',
   };
+  const serverName =
+    typeof result.facts?.server_name === 'string' ? result.facts.server_name : null;
+  if (passthrough && result.ok) {
+    okMessage.version =
+      serverName && result.version
+        ? `${serverName} ${result.version}`
+        : serverName
+          ? serverName
+          : result.version
+            ? `Version ${result.version}`
+            : 'MCP handshake completed';
+  }
+  const skippedMessage: Partial<Record<ProbeStepId, string>> =
+    passthrough && result.ok
+      ? {
+          privileges: 'Not applicable: the tools belong to the remote server',
+          ...(pending
+            ? {
+                auth: 'Not checked until the server is authorized',
+                version: 'Read once the server is authorized',
+              }
+            : {}),
+        }
+      : {};
 
   // The certificate details get their own panel; do not repeat them in the row.
   const failureMessage = result.ok
@@ -89,16 +142,29 @@ export function toProbeView(result: ProbeResult): ProbeView {
   const steps: ProbeStep[] = ORDER.map((id, index) => {
     const status = cells[index]!;
     const message =
-      status === 'ok' ? okMessage[id] : status === 'failed' ? failureMessage : undefined;
+      status === 'ok'
+        ? okMessage[id]
+        : status === 'failed'
+          ? failureMessage
+          : status === 'skipped'
+            ? skippedMessage[id]
+            : undefined;
     return message === undefined ? { id, status } : { id, status, message };
   });
 
   const facts = Object.entries(result.facts ?? {})
     .filter(([, value]) => value !== null)
-    .map(([key, value]) => ({
-      label: humanizeKey(key),
-      value: typeof value === 'boolean' ? (value ? 'yes' : 'no') : String(value),
-    }));
+    .map(([key, value]) =>
+      passthrough
+        ? {
+            label: PASSTHROUGH_FACT_LABELS[key] ?? humanizeKey(key),
+            value: passthroughFactValue(key, value!),
+          }
+        : {
+            label: humanizeKey(key),
+            value: typeof value === 'boolean' ? (value ? 'yes' : 'no') : String(value),
+          },
+    );
 
   const view: ProbeView = {
     ok: result.ok,

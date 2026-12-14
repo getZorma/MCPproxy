@@ -39,6 +39,11 @@ export interface GrantDraft {
   scope: GrantScope;
   /** Last day of the grant, `YYYY-MM-DD` (UTC). */
   expiresOn?: string | null;
+  /**
+   * The scope shown is not the stored one: saving writes a new grant (a grant below the whole
+   * server, edited on a passthrough server), so it is confirmed like a fresh one.
+   */
+  converted?: boolean;
 }
 
 export const RISK_LABEL: Record<Risk, string> = {
@@ -134,4 +139,24 @@ export function addsDestructive(
 
 export function isScopeEmpty(scope: GrantScope): boolean {
   return scope.kind === 'tools' && scope.tools.length === 0;
+}
+
+/**
+ * Whether saving `next` needs the typed slug: new destructive reach. A passthrough server has no
+ * tools to count, but a whole-server grant on it reaches every tool as destructive.
+ */
+export function needsDestructiveConfirmation(
+  tools: readonly GrantTool[],
+  initial: GrantScope | null,
+  next: GrantScope,
+  passthrough = false,
+): boolean {
+  if (passthrough) return next.kind === 'full' && initial?.kind !== 'full';
+  return addsDestructive(tools, initial, next);
+}
+
+/** The preview line of a grant on a passthrough server, which has no tool counts. */
+export function formatPassthroughPreview(preview: Pick<GrantPreview, 'affectedUsers'>): string {
+  const users = `${preview.affectedUsers} ${preview.affectedUsers === 1 ? 'user' : 'users'}`;
+  return `Full access to every tool of the remote server → affects ${users}`;
 }

@@ -16,7 +16,8 @@ and map results.
 | `request.ts`      | `getRequestMeta()` (client IP, user agent, request id), `actorFor()`                                                                                                                         |
 | `routes.ts`       | `ROUTES` (login, verify, enroll, setup, invite paths), `isPublicPath()`                                                                                                                      |
 | `services.ts`     | `createServices()` (pure factory, used by tests), `Services`, `passwordPolicyMessage()`                                                                                                      |
-| `gateway-deps.ts` | the real `GatewayDeps` for `@zorma/gateway` (used by `lib/gateway.ts`)                                                                                                                       |
+| `gateway-deps.ts` | the real `GatewayDeps` for `@zorma/gateway` (used by `lib/gateway.ts`): the three rate limiters (`takeAuthFailure`, `takeCall`, and `takeRequest` for remote MCP servers) and `accessTokens`, the upstream OAuth token sources |
+| `server-pages.ts` | helpers for the server pages: `loadServer`, `loadPassthroughTypes` / `isPassthroughType` (remote MCP servers have no tool catalogue), `upstreamRedirectUri()`, `loadUpstreamOAuth` / `loadOAuthStates` |
 | `boot.ts`         | start-up sequence, called from `instrumentation.ts`                                                                                                                                          |
 
 ## Getting services
@@ -31,9 +32,10 @@ const services = await getServices();
 (`DbAuditSink`), `settings` (`SettingsService`), `connectors` (`ConnectorRegistry`: `list()`,
 `get()`, `describe()` for the instance form), `instances` (admin-managed servers),
 `userInstances` (a user's own servers, see below), `users`, `groups`, `grants`, `tokens`,
+`upstreamOAuth` (OAuth 2 towards remote MCP servers, see below),
 `authenticator`, `policyEngine`, `explainAccess(userId)`, `explainOwnAccess(actor)`, `auditLog`
 (`AuditLogQueries`),
-`rateLimits` (`counter`, `authFailures`, `calls`), `sessions` (`timeouts()`, `validate()`,
+`rateLimits` (`counter`, `authFailures`, `calls`, `requests`), `sessions` (`timeouts()`, `validate()`,
 `revoke()`, `hasConfirmedTotp()`), `login()` (a `LoginService` with the current timeouts),
 `setup` (`isRequired()`, `issueCode()`, `createFirstAdmin()`) and `checkInstanceHealth(signal)`.
 
@@ -102,6 +104,32 @@ Rules for pages that show data to administrators:
   returns `user_instance.*` admin events without `targetLabel` and `diff`.
 - Token forms: a user may put their own servers into a token's allow-list (`instanceIds`); ids
   of other users' servers are answered like unknown ids.
+
+## Remote MCP servers and `services.upstreamOAuth`
+
+A remote MCP server is an instance of the passthrough connector `remote-mcp`. It is created, changed and deleted through `services.instances` or `services.userInstances` like any other. Differences that matter to pages and actions:
+
+- `services.connectors.describe(type).passthrough` tells a page that the server has no tool catalogue; `server-pages.ts` wraps it (`isPassthroughType`). `listTools`, tool switches and the risk cap do not apply. Access is all-or-nothing: `services.explainAccess(userId)` and `explainOwnAccess(actor)` return `connectorType` and `fullAccess` (`allowed`, `denyReason`, `grantIds`) per instance, computed by `decideFullAccess` from `@zorma/auth`; use `fullAccess`, not the empty `tools` list.
+- `updateInstance` (`update` on `userInstances`) accepts `secrets` together with any config change (always with `reauthenticated`); that is how a server switches between token and OAuth. `rotateSecrets` on an OAuth server skips the connection test. Changing the base URL, `auth` or `oauthClientId`, or replacing any secret, discards the stored OAuth authorization in the same transaction.
+- The connection test and the health check use the stored credential. `probeForHealth(id)` is what the health-check job calls.
+
+`services.upstreamOAuth` (`UpstreamOAuthService`, `@zorma/core`) owns the OAuth sign-in of such a server. It decides by the acting user and the server, like the instance services (administrators manage admin-managed servers, the owner their own, everything else is `not_found`), so actions carry **no `role: 'admin'`**:
+
+```ts
+const status = await services.upstreamOAuth.getStatus(actor, idOrSlug); // not_authorized | authorized | reauthorization_required, never token material
+const { authorizationUrl } = unwrap(
+  await services.upstreamOAuth.begin(actor, id, { reauthenticated: ctx.reauthenticated }),
+); // reauth_required until confirmed; the browser goes to authorizationUrl
+await services.upstreamOAuth.disconnect(actor, id); // no re-authentication needed
+```
+
+- `begin` discovers the authorization server, registers a client if needed and stores a pending request (10 minutes, single use, bound to the actor and the instance revision). For a user-owned server it counts as a connection test.
+- `complete(actor, { state, code, error, iss })` finishes a request. Only the route `app/oauth/upstream/callback/route.ts` calls it, for the signed-in user; it redirects to the server's settings page with `?oauth=authorized|denied|failed` (or to the server list with `?oauth=failed` for an unknown request). The redirect URI is `<PUBLIC_BASE_URL>/oauth/upstream/callback` (`upstreamRedirectUri()` in `server-pages.ts`).
+- `tokenSource(instanceId, binding)` gives the gateway and the connection tests the current access token (renewed when it expires within 60 seconds or after the upstream's `401`; one renewal at a time). `createGatewayDeps` passes it as `accessTokens`; `createServices` passes it to both instance services.
+- `purgeExpiredFlows()` runs with the health-check job (`boot.ts`).
+- Ready-made Server Actions: `startUpstreamAuthorization`, `disconnectUpstreamAuthorization`, `loadUpstreamOAuthStatus` in `components/servers/upstream-oauth-actions.ts`. Route `startUpstreamAuthorization` through `useReauthRetry` (the `AuthorizeButton` component does).
+
+Request limits for remote MCP servers live here as well: `REQUEST_RATE_LIMITS` in `services.ts` (300 requests per minute per token, `services.rateLimits.requests`, `getRequestRateLimiter()`) is wired as `takeRequest` in `gateway-deps.ts`; every forwarded request takes one unit. `takeCall` (60 per minute) is used for every `tools/call` with the risk `read`, so the write budget never applies. The exchange caps (32 per token, 64 per user, 192 per server, 1024 in total), the 30-minute exchange lifetime, the 120-second response-headers timeout and the 60-second re-validation are `GatewayConfig` defaults in `@zorma/gateway`; `lib/gateway.ts` passes no overrides, so none of them is an environment variable or a setting. Documentation: [remote-mcp.md](../../../../docs/remote-mcp.md).
 
 ## Pages: requiring a user or an admin
 

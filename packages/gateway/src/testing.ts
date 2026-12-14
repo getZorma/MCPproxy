@@ -13,6 +13,7 @@ import type {
   ToolPolicy,
   ToolRef,
 } from '@zorma/auth';
+import { remoteMcpConnector } from '@zorma/connector-remote-mcp';
 import {
   type AnyConnectorDefinition,
   defineConnector,
@@ -22,6 +23,9 @@ import {
   ok,
   toolError,
   toolFailure,
+  type UpstreamAccessTokenSource,
+  type UpstreamTls,
+  type UpstreamTokenBinding,
 } from '@zorma/connector-sdk';
 import { instanceSecretAad, MemoryAuditSink } from '@zorma/core';
 import {
@@ -261,12 +265,19 @@ export function staticHttpGuards(options: StaticHttpGuardOptions = {}): HttpGuar
 export class FakeRateLimiter implements GatewayRateLimiter {
   authFailures = 0;
   calls = 0;
+  requests = 0;
   authFailureBudget: number;
   callBudget: number;
+  requestBudget: number;
+  /** The risk every `takeCall` was made with, in order. */
+  readonly callRisks: Risk[] = [];
+  /** Token of every `takeRequest`, in order. */
+  readonly requestTokens: ApiTokenId[] = [];
 
-  constructor(authFailureBudget = Infinity, callBudget = Infinity) {
+  constructor(authFailureBudget = Infinity, callBudget = Infinity, requestBudget = Infinity) {
     this.authFailureBudget = authFailureBudget;
     this.callBudget = callBudget;
+    this.requestBudget = requestBudget;
   }
 
   takeAuthFailure(): boolean {
@@ -274,9 +285,16 @@ export class FakeRateLimiter implements GatewayRateLimiter {
     return this.authFailures <= this.authFailureBudget;
   }
 
-  takeCall(): boolean {
+  takeCall(_tokenId: ApiTokenId, risk: Risk): boolean {
     this.calls++;
+    this.callRisks.push(risk);
     return this.calls <= this.callBudget;
+  }
+
+  takeRequest(tokenId: ApiTokenId): boolean {
+    this.requests++;
+    this.requestTokens.push(tokenId);
+    return this.requests <= this.requestBudget;
   }
 }
 
@@ -446,11 +464,17 @@ export interface TestGatewayOptions {
   log?: Logger;
   /** Connector client cache options (drain/idle timings). */
   cache?: ConstructorParameters<typeof ClientCache>[0];
+  /** `GatewayDeps.accessTokens` (OAuth access tokens of passthrough instances). */
+  accessTokens?: (
+    instanceId: InstanceId,
+    binding?: UpstreamTokenBinding,
+  ) => UpstreamAccessTokenSource;
 }
 
 /**
  * A gateway wired to fakes with one enabled demo instance `demo-main` and one user (`aliceToken`)
- * holding an instance-wide grant on it.
+ * holding an instance-wide grant on it. The registry knows the demo connector and the remote MCP
+ * passthrough connector (`remote-mcp`); add passthrough instances with {@link addPassthroughInstance}.
  */
 export async function createTestGateway(options: TestGatewayOptions = {}) {
   const authenticator = new FakeAuthenticator();
@@ -491,12 +515,13 @@ export async function createTestGateway(options: TestGatewayOptions = {}) {
     secretBox,
     audit,
     instances,
-    connectors: connectorRegistry(demo.connector),
+    connectors: connectorRegistry(demo.connector, remoteMcpConnector),
     http: options.http ?? staticHttpGuards(),
     clientCache,
     log: options.log ?? noopLogger,
     ...(options.rateLimiter && { rateLimiter: options.rateLimiter }),
     ...(options.config && { config: options.config }),
+    ...(options.accessTokens && { accessTokens: options.accessTokens }),
   };
   const gateway: Gateway = createGateway(deps);
 
@@ -516,4 +541,42 @@ export async function createTestGateway(options: TestGatewayOptions = {}) {
     aliceToken,
     aliceGrant,
   };
+}
+
+export interface PassthroughInstanceOptions {
+  slug?: string;
+  /** Endpoint and credential settings: the `remote-mcp` config (`baseUrl`, `auth`, `headerName`, …). */
+  config: Record<string, unknown>;
+  /** Plaintext `remote-mcp` secrets (`{ token }`), sealed like the instance service does. */
+  secrets?: Record<string, unknown>;
+  tls: UpstreamTls;
+  ownerUserId?: UserId | null;
+  enabled?: boolean;
+  revision?: number;
+}
+
+/**
+ * Adds a `remote-mcp` passthrough instance to a {@link createTestGateway} harness (for example
+ * pointing at `startFakeRemoteMcp()` from `@zorma/connector-remote-mcp/testing`, with
+ * `fakeRemoteInstance(fake)` for config, secrets and TLS). Grants are up to the test.
+ */
+export async function addPassthroughInstance(
+  h: Pick<Awaited<ReturnType<typeof createTestGateway>>, 'instances' | 'secretBox'>,
+  options: PassthroughInstanceOptions,
+): Promise<GatewayInstance> {
+  const id = newId<InstanceId>();
+  const instance: GatewayInstance = {
+    id,
+    slug: options.slug ?? 'remote-main',
+    ownerUserId: options.ownerUserId ?? null,
+    connectorType: remoteMcpConnector.type,
+    enabled: options.enabled ?? true,
+    deleted: false,
+    revision: options.revision ?? 1,
+    config: options.config,
+    sealedSecrets: await h.secretBox.sealJson(id, options.secrets ?? {}),
+    tls: options.tls,
+  };
+  h.instances.put(instance);
+  return instance;
 }

@@ -5,6 +5,7 @@ import { RiskBadge } from '@/components/ui/risk-badge';
 import { getServices } from '@/lib/server/container';
 import { requireUser } from '@/lib/server/session';
 import { formatUtc } from '@/lib/ui/access';
+import { blockedPassthroughNames } from '@/lib/ui/token-reach';
 import { describeAgo, describeExpiry, expiryChoice } from '@/lib/ui/token-time';
 import { loadTokenServers } from './load-token-servers';
 import { CreateTokenButton, TokenRowActions, TokensManager } from './tokens-manager';
@@ -33,6 +34,7 @@ export default async function TokensPage() {
         id: s.id,
         name: s.owned ? `${s.name} (yours)` : s.name,
         slug: s.slug,
+        ...(s.passthrough && { passthrough: true }),
       }))}
       expiry={expiryChoice(settings, now)}
       maxLifetimeDays={settings.maxLifetimeDays}
@@ -90,6 +92,11 @@ export default async function TokensPage() {
                       (id) => serverName.get(id) ?? [],
                     );
                     const others = (token.instanceIds?.length ?? 0) - known.length;
+                    // A limit below "destructive" shuts passed-through servers out.
+                    const blocked = blockedPassthroughNames(
+                      { maxRisk: token.maxRisk, instanceIds: token.instanceIds },
+                      servers,
+                    );
                     return (
                       <tr key={token.id} className="hover:bg-surface-hover">
                         <td className="px-3 py-2 align-middle">
@@ -153,6 +160,11 @@ export default async function TokensPage() {
                               <span className="text-muted">· no risk limit</span>
                             )}
                           </div>
+                          {blocked.length > 0 ? (
+                            <p className="mt-1 text-xs text-warning">
+                              Cannot use {blocked.join(', ')} (passed through, needs no limit).
+                            </p>
+                          ) : null}
                         </td>
                         <td className="px-3 py-2 align-middle">
                           {token.status === 'active' || token.status === 'expired' ? (

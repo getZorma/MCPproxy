@@ -16,6 +16,11 @@ export interface SnippetInput {
   url: string;
   /** Token text to embed. Leave unset to show a placeholder. */
   token?: string;
+  /**
+   * The endpoint proxies a remote MCP server. The client still sends the gateway token; only the
+   * hint that explains a failure changes.
+   */
+  passthrough?: boolean;
 }
 
 export type SnippetClientId = 'claude-code' | 'cursor' | 'vscode' | 'claude-desktop' | 'curl';
@@ -145,7 +150,9 @@ export function curlSnippet(input: SnippetInput): ClientSnippet {
       `  -H 'Accept: application/json, text/event-stream' \\`,
       `  -d '${body}'`,
     ].join('\n'),
-    hint: 'Lists the tools your token may use. A 401 means the token is wrong or expired; a 404 means this server is not available to you.',
+    hint: input.passthrough
+      ? 'Lists the tools of the remote server through the gateway. A 401 means the gateway token is wrong or expired; a 404 means this server is not available to you, or not to this token: a token limited to read or write cannot use a passed-through server.'
+      : 'Lists the tools your token may use. A 401 means the token is wrong or expired; a 404 means this server is not available to you.',
   };
 }
 

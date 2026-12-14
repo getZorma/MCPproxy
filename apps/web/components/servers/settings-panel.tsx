@@ -12,6 +12,7 @@ import {
 import { SchemaForm } from '@/components/forms/schema-form';
 import { useReauthRetry } from '@/components/dialogs/use-reauth-retry';
 import { Section } from '@/components/ui/section';
+import type { UpstreamOAuthInfo } from '@/lib/ui/upstream-oauth';
 import type { ActionResult } from '@/lib/actions/action';
 import type { FieldSpec, FormPayload } from '@/lib/ui/schema-form';
 import { scopeView, type ServerScope } from '@/lib/ui/server-scope';
@@ -23,7 +24,9 @@ import {
 } from '@/lib/ui/tls';
 import { stripFieldPrefixes, toTlsInput } from '@/lib/ui/tls-input';
 import { endpointChanged, endpointNoun, upstreamHost } from '@/lib/ui/upstream';
+import { RemoteMcpConnectionSection, RemoteMcpCredentialsSection } from './remote-mcp-settings';
 import { useServerActions, type ServerActions } from './server-actions';
+import { OAuthNotice, UpstreamAuthorizationCard } from './upstream-authorization';
 
 export interface SettingsPanelProps {
   server: {
@@ -50,6 +53,19 @@ export interface SettingsPanelProps {
   scope?: ServerScope;
   /** Shown under the connection form, e.g. which target addresses are allowed. */
   connectionHint?: string | null;
+  /**
+   * Set for a remote MCP server (the gateway only proxies it): it gets its own connection
+   * form instead of the generated one, and an authorization card when it uses OAuth.
+   */
+  remoteMcp?: {
+    redirectUri: string;
+    /** `null` for token authentication. */
+    oauth: UpstreamOAuthInfo | null;
+    /** When the page was rendered (ISO). */
+    renderedAt: string;
+    /** The `?oauth=` marker of the callback redirect, if any. */
+    marker: 'authorized' | 'denied' | 'failed' | null;
+  };
 }
 
 interface SectionProps {
@@ -76,20 +92,49 @@ export function SettingsPanel({
   endpointKeys,
   scope = 'admin',
   connectionHint = null,
+  remoteMcp,
 }: SettingsPanelProps) {
   const actions = useServerActions(scope, server);
   return (
     <div className="space-y-5">
+      {remoteMcp?.marker ? <OAuthNotice marker={remoteMcp.marker} /> : null}
       <RenameSection server={server} actions={actions} />
-      <ConfigSection
-        server={server}
-        actions={actions}
-        configFields={configFields}
-        secretFields={secretFields}
-        endpointKeys={endpointKeys}
-        hint={connectionHint}
-      />
-      <CredentialsSection server={server} actions={actions} secretFields={secretFields} />
+      {remoteMcp ? (
+        <>
+          {remoteMcp.oauth ? (
+            <UpstreamAuthorizationCard
+              server={{ id: server.id, displayName: server.displayName }}
+              info={remoteMcp.oauth}
+              redirectUri={remoteMcp.redirectUri}
+              renderedAt={remoteMcp.renderedAt}
+            />
+          ) : null}
+          <RemoteMcpConnectionSection
+            server={server}
+            actions={actions}
+            redirectUri={remoteMcp.redirectUri}
+            authorization={remoteMcp.oauth?.status ?? 'none'}
+            hint={connectionHint}
+          />
+          <RemoteMcpCredentialsSection
+            server={server}
+            actions={actions}
+            authorization={remoteMcp.oauth?.status ?? 'none'}
+          />
+        </>
+      ) : (
+        <>
+          <ConfigSection
+            server={server}
+            actions={actions}
+            configFields={configFields}
+            secretFields={secretFields}
+            endpointKeys={endpointKeys}
+            hint={connectionHint}
+          />
+          <CredentialsSection server={server} actions={actions} secretFields={secretFields} />
+        </>
+      )}
       <SecuritySection server={server} actions={actions} endpointKeys={endpointKeys} />
       <AvailabilitySection server={server} actions={actions} scope={scope} />
       <DeleteSection server={server} actions={actions} scope={scope} />

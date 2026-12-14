@@ -47,6 +47,8 @@ export interface AccessEditorProps {
   serverName: string;
   subjects: GrantSubject[];
   tools: GrantTool[];
+  /** A remote MCP server: only a whole-server grant works, and it has no tools to list. */
+  passthrough?: boolean;
   grants: GrantRow[];
   /** The signed-in admin, for "Grant to myself". */
   self: GrantSubject | null;
@@ -66,6 +68,7 @@ export function AccessEditor({
   serverName,
   subjects,
   tools,
+  passthrough = false,
   grants,
   self,
   startOpen,
@@ -138,7 +141,9 @@ export function AccessEditor({
     drawer.mode === 'edit'
       ? {
           subject: drawer.grant.subject,
-          scope: toDraftScope(drawer.grant.scope),
+          // A grant below the whole server does nothing on such a server: editing makes it one.
+          scope: passthrough ? { kind: 'full' } : toDraftScope(drawer.grant.scope),
+          ...(passthrough && drawer.grant.scope.kind !== 'instance' && { converted: true }),
           expiresOn: drawer.grant.expiresOn,
         }
       : undefined;
@@ -158,6 +163,7 @@ export function AccessEditor({
         serverName={serverName}
         subjects={subjects}
         tools={tools}
+        passthrough={passthrough}
         {...(initial && { initial })}
         defaultSubject={drawer.mode === 'new' ? drawer.subject : null}
         selfUserId={self?.id}

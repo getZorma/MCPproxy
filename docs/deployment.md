@@ -9,7 +9,7 @@ The project ships **no reverse proxy configuration**. You run the proxy yourself
 ```
 Internet ──TLS──▶ your reverse proxy ──HTTP──▶ app (127.0.0.1:3000) ──▶ MySQL 8.4 (private network)
                                                        │
-                                                       └──▶ upstream systems (e.g. Proxmox VE API)
+                                                       └──▶ upstream systems (e.g. Proxmox VE API, remote MCP servers and their OAuth servers)
 ```
 
 - One public host name serves everything: the dashboard at `/` and the MCP endpoints at `/mcp/<slug>`.
@@ -52,18 +52,19 @@ The result must be the normal answer (`303` to `/login` when you are not signed 
 
 ### `/mcp/*`: streaming, timeouts, body size
 
-- **No response buffering** for `/mcp/*`. Responses can be server-sent event streams; buffering stalls them until the end of the request.
-- **Read timeout longer than 60 seconds** for `/mcp/*` (120 seconds or more is sensible). Tool calls wait for upstream systems, and a streamed response may stay open with long gaps between events. Set the send timeout and idle connection timeout accordingly.
+- **No response buffering** for `/mcp/*`. Responses can be server-sent event streams; buffering stalls them until the end of the request. The application sends `X-Accel-Buffering: no` and `Cache-Control: no-store, no-transform`; do not override them.
+- **No compression** of `/mcp/*` responses. `no-transform` says so, and event streams stall behind a compressing proxy. Do not add `Content-Encoding` or transform bodies.
+- **Read and idle timeouts long enough for streams.** `/mcp/*` carries long-lived `GET` event streams of remote MCP servers and `POST` answers that are streamed. The gateway ends every such exchange after 30 minutes, and clients reconnect, so timeouts of at least 30 minutes (and a proxy that does not cut idle streams earlier) give the cleanest behaviour; at the very least use more than 60 seconds (120 seconds or more is sensible). Tool calls wait for upstream systems and a streamed response may stay open with long gaps between events. Set the send timeout and idle connection timeout accordingly.
 - **Request body limit**: 1 MiB for `/mcp/*`. The application enforces the same limit, so the proxy limit only protects it earlier. For the dashboard, a few MiB is plenty.
-- Allow `POST` on `/mcp/*`. `GET` and `DELETE` are answered with `405` by design.
-- Do not enable response caching for anything.
+- Allow `POST`, `GET` and `DELETE` on `/mcp/*` and let them through to the application. Remote MCP servers use all three; for the other servers the application answers `GET` and `DELETE` itself (`401` without a valid token, `405` otherwise). Do not answer them at the proxy.
+- Do not enable response caching for anything, and put no caching proxy or CDN in front of `/mcp/*`.
 
 ### What to expose
 
 **Recommended: expose only `/mcp/*` publicly** and keep the dashboard private:
 
-- Public: `POST /mcp/*` (clients authenticate with a personal access token).
-- Restricted by source IP (VPN, office range) at the proxy: `/` and every other path, including Server Actions, which are POSTs to dashboard paths.
+- Public: `POST`, `GET` and `DELETE` on `/mcp/*` (clients authenticate with a personal access token).
+- Restricted by source IP (VPN, office range) at the proxy: `/` and every other path, including Server Actions, which are POSTs to dashboard paths, and `/oauth/upstream/callback`, the redirect URI of OAuth sign-ins at remote MCP servers. That path is a **dashboard** path (it needs the signed-in session of the person who started the authorization, and `ADMIN_ALLOWED_CIDRS` applies to it), so the browser of whoever authorizes a server must be allowed to reach it, not the remote server's host. Do not expose it publicly on its own.
 - Not exposed at all: `/api/health/*` (for your orchestrator and monitoring, reachable on the loopback port).
 
 If the dashboard has to be public, you still get defence in depth from `ADMIN_ALLOWED_CIDRS` (see below), but restricting it at the proxy is simpler to audit. Either way the restriction includes `/login` and `/invite/…`: users outside the allowed networks need a VPN (or another allowed path) to sign in, accept their invitation and manage their tokens.
@@ -71,7 +72,7 @@ If the dashboard has to be public, you still get defence in depth from `ADMIN_AL
 The application also enforces, regardless of the proxy:
 
 - Dashboard: `Host` must be the public host (`421`), non-`GET` requests need an `Origin` header equal to the public origin (`403`), and `ADMIN_ALLOWED_CIDRS` is checked against the client address when set, for every dashboard path including the sign-in, setup and invitation pages.
-- `/mcp/*`: `Host` must be the public host (`403`), an `Origin` header (only sent by browsers) must be listed in `MCP_ALLOWED_ORIGINS`, and the bearer token is checked before anything else.
+- `/mcp/*`: `Host` must be the public host (`403`), an `Origin` header (only sent by browsers) must be listed in `MCP_ALLOWED_ORIGINS`, and the bearer token is checked before anything else, whatever the method.
 
 ## Environment variables
 
@@ -198,11 +199,11 @@ curl -i -X POST -H 'Content-Type: application/json' -d '{}' \
 
 `/api/health/live` only says the process is up (used by the container health check). `/api/health/ready` also queries the database.
 
-Shutdown: on `SIGTERM` the app stops accepting connections and lets MCP requests that are already running finish for up to 20 seconds, so their results reach the client and their audit rows are written. Tool calls still running after that are cancelled (audited with the outcome `cancelled`), token usage is written and the process exits. The compose file allows 30 seconds (`stop_grace_period`, which `docker stop` on that container uses too); keep it at least that long, or the process is killed before it has written everything. An idle keep-alive connection from the proxy can add up to 5 seconds.
+Shutdown: on `SIGTERM` the app stops accepting connections, ends open event streams of remote MCP servers at once (clients reconnect) and lets MCP requests that are already running finish for up to 20 seconds, so their results reach the client and their audit rows are written. Tool calls still running after that are cancelled (audited with the outcome `cancelled`), token usage is written and the process exits. The compose file allows 30 seconds (`stop_grace_period`, which `docker stop` on that container uses too); keep it at least that long, or the process is killed before it has written everything. An idle keep-alive connection from the proxy can add up to 5 seconds.
 
 ## Master key
 
-The master key encrypts every upstream secret (for example Proxmox API tokens) stored in the database. Anyone who has both the database and the key can read those secrets; anyone who has only one cannot.
+The master key encrypts every upstream secret (for example Proxmox API tokens and the OAuth tokens of remote MCP servers) stored in the database. Anyone who has both the database and the key can read those secrets; anyone who has only one cannot.
 
 Create it once, before the first start:
 
@@ -224,7 +225,7 @@ Put the right key in place and start again. Outside the container (`pnpm dev`, `
 Rules:
 
 - **Back the key up separately from the database dump** (different system, different access rights, for example a password manager or an offline medium). A backup that contains both defeats the encryption; a backup that contains neither the key nor a copy of it elsewhere is useless for the secrets.
-- **Losing the key loses the secrets and every authenticator.** Without it the stored upstream credentials and the TOTP seeds of all accounts cannot be decrypted: every server needs its credential entered again, and nobody can sign in with their authenticator. Every account needs a two-factor reset; with no administrator able to sign in, start with `admin-recover` (see [Recovering the only administrator](#recovering-the-only-administrator)), and you also need a new key file, which the application only generates on an empty database: restore it from your backup instead. Users, grants, tokens and the audit log are unaffected.
+- **Losing the key loses the secrets and every authenticator.** Without it the stored upstream credentials (OAuth tokens of remote MCP servers included) and the TOTP seeds of all accounts cannot be decrypted: every server needs its credential entered again (OAuth servers must be authorized again), and nobody can sign in with their authenticator. Every account needs a two-factor reset; with no administrator able to sign in, start with `admin-recover` (see [Recovering the only administrator](#recovering-the-only-administrator)), and you also need a new key file, which the application only generates on an empty database: restore it from your backup instead. Users, grants, tokens and the audit log are unaffected.
 - Never commit it, put it in an image, an environment variable, a ticket or a chat. The repository ignores `*.key`.
 - v1 has no key-rotation procedure. Replacing the key makes the stored secrets unreadable, which is why the application refuses to start with a different key.
 
@@ -285,7 +286,7 @@ Test this procedure on a spare machine before you need it.
 Migrations only move forward; there is no automatic downgrade. The only way back is to restore a backup taken before the upgrade, together with the previous image.
 
 1. **Back up the database** (see above) and confirm the key backup exists.
-2. Read the change log of the release for notes on configuration or proxy changes.
+2. Read the change log of the release for notes on configuration or proxy changes. The release that adds remote MCP servers brings two migrations (`instance_oauth`, `instance_oauth_flows`: new tables, nothing is rewritten), no new environment variable, and one proxy requirement: `GET` and `DELETE` on `/mcp/*` must now reach the application, and streams must not be buffered, compressed or cut off early (see [`/mcp/*`: streaming, timeouts, body size](#mcp-streaming-timeouts-body-size)). Remote servers that use OAuth need `/oauth/upstream/callback` to be reachable for the administrators' browsers.
 3. Fetch the new version and rebuild:
 
    ```sh
@@ -330,7 +331,7 @@ Work through this list on the real host name, from outside the network.
 2. **HSTS** is sent on responses from the proxy.
 3. **Forwarded headers are overwritten**: the check in [Forwarded headers](#forwarded-headers-overwrite-never-append) passes, Settings → Proxy diagnostics shows your real address and https, and `TRUSTED_PROXY_HOPS` equals the number of proxies that really sit in front of the app.
 4. **Public Host is forwarded**: a request with a different `Host` header to the dashboard answers `421`.
-5. **`/mcp/*` streaming works**: no buffering, read timeout above 60 seconds, a request body above 1 MiB is rejected, `POST /mcp/example` with `Content-Type: application/json` and no token answers `401` with `WWW-Authenticate` (without the content type it is `415`), and `GET /mcp/example` answers `405`.
+5. **`/mcp/*` streaming works**: no buffering, read timeout above 60 seconds, a request body above 1 MiB is rejected, `POST /mcp/example` with `Content-Type: application/json` and no token answers `401` with `WWW-Authenticate` (without the content type it is `415`), `GET /mcp/example` and `DELETE /mcp/example` without a token answer `401` as well (they reach the application and are authenticated first), and the responses carry `Cache-Control: no-store, no-transform` unchanged. If you use remote MCP servers, a `GET` event stream through the proxy delivers events as they arrive and is not cut off before the gateway ends it after 30 minutes.
 6. **Dashboard access is restricted**: only `/mcp/*` is public, or the dashboard is limited by IP at the proxy and/or `ADMIN_ALLOWED_CIDRS`. `/api/health/*` is not reachable from the internet.
 7. **The application port is reachable only from the proxy** (bound to loopback or a private address, or closed by a firewall) and MySQL is not published; a port scan of the host shows only the proxy ports (and SSH, if you use it).
 8. **`PUBLIC_BASE_URL` is the exact public origin** (`https://`, same host and port the browser uses). In the browser's developer tools, the session cookie shows `Secure`, `HttpOnly` and `SameSite`.

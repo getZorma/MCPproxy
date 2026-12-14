@@ -8,6 +8,8 @@ export interface OwnInstance {
   displayName: string;
   enabled: boolean;
   deletedAt?: Date | string | null;
+  /** Connector type id; with `passthroughTypes` it marks a proxied remote MCP server. */
+  connectorType?: string;
 }
 
 /** A server a personal token can be limited to, or a client can be connected to. */
@@ -19,6 +21,11 @@ export interface TokenServer {
   /** The user's own server (no grant involved). */
   owned: boolean;
   enabled: boolean;
+  /**
+   * A remote MCP server the gateway only proxies. It needs a token without a risk limit below
+   * "destructive". Set only when true.
+   */
+  passthrough?: true;
 }
 
 /**
@@ -27,9 +34,12 @@ export interface TokenServer {
  * that shows up in both lists counts as owned (grants on own servers are refused anyway).
  */
 export function mergeTokenServers(
-  granted: readonly Pick<MyServer, 'instanceId' | 'slug' | 'name' | 'endpoint'>[],
+  granted: readonly (Pick<MyServer, 'instanceId' | 'slug' | 'name' | 'endpoint'> & {
+    passthrough?: boolean;
+  })[],
   own: readonly OwnInstance[],
   publicBaseUrl: string,
+  passthroughTypes: ReadonlySet<string> = new Set(),
 ): TokenServer[] {
   const owned = own
     .filter((i) => !i.deletedAt)
@@ -40,6 +50,8 @@ export function mergeTokenServers(
       endpoint: endpointUrl(publicBaseUrl, i.slug),
       owned: true,
       enabled: i.enabled,
+      ...(i.connectorType !== undefined &&
+        passthroughTypes.has(i.connectorType) && { passthrough: true as const }),
     }));
   const ownIds = new Set(owned.map((s) => s.id));
   const others = granted
@@ -51,6 +63,7 @@ export function mergeTokenServers(
       endpoint: s.endpoint,
       owned: false,
       enabled: true,
+      ...(s.passthrough && { passthrough: true as const }),
     }));
   return [...owned, ...others];
 }

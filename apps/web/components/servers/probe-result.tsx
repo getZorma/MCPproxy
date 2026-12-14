@@ -39,14 +39,25 @@ export function ProbeResult({ view, showCapabilities = true, className }: ProbeR
         </dl>
       ) : null}
 
-      {view.warnings.map((warning) => (
-        <Alert key={warning.code} status="warning">
-          <Alert.Indicator />
-          <Alert.Content>
-            <Alert.Description>{warning.message}</Alert.Description>
-          </Alert.Content>
-        </Alert>
-      ))}
+      {view.warnings.map((warning) =>
+        warning.code === 'authorization_pending' ? (
+          // Not a problem: an OAuth server can only be signed in to once it exists.
+          <Alert key={warning.code} status="accent">
+            <Alert.Indicator />
+            <Alert.Content>
+              <Alert.Title>Authorization comes next</Alert.Title>
+              <Alert.Description>{warning.message}</Alert.Description>
+            </Alert.Content>
+          </Alert>
+        ) : (
+          <Alert key={warning.code} status="warning">
+            <Alert.Indicator />
+            <Alert.Content>
+              <Alert.Description>{warning.message}</Alert.Description>
+            </Alert.Content>
+          </Alert>
+        ),
+      )}
 
       {showCapabilities && denied.length > 0 ? (
         <details className="rounded-lg border border-border px-3 py-2 text-sm">

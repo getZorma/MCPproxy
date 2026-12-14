@@ -208,3 +208,4 @@ export async function resetIdentity(db: Database) {
 }
 
 export * from './testing-instances.ts';
+export * from './upstream-oauth/testing/index.ts';

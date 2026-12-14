@@ -39,6 +39,11 @@ export interface ConnectorDescription {
    * and the secrets again (`['baseUrl']` unless the connector declares otherwise).
    */
   endpointKeys: string[];
+  /**
+   * True for a passthrough connector (`ConnectorDefinition.passthrough`): the upstream is an MCP
+   * server that the gateway forwards to; there is no tool catalogue and access is all-or-nothing.
+   */
+  passthrough: boolean;
   /** Config fields first, then secret fields, each in schema order. */
   fields: FieldDescriptor[];
 }
@@ -127,6 +132,7 @@ export function describeConnector(def: AnyConnectorDefinition): ConnectorDescrip
     displayName: def.displayName,
     version: def.version,
     endpointKeys: [...connectorEndpointKeys(def)],
+    passthrough: def.passthrough === true,
     fields: [
       ...describeFields(def.configSchema, false, def.type),
       ...describeFields(def.secretSchema, true, def.type),

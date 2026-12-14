@@ -13,6 +13,7 @@ import {
 import type { Principal } from './principal.ts';
 import {
   addGrant,
+  CONNECTOR,
   createGroup,
   createInstance,
   createUser,
@@ -492,6 +493,32 @@ describe.skipIf(!hasTestDatabase())('DB policy engine (MySQL)', () => {
         grantIds: [viewersAll],
       });
       expect(rb!.tools.map((x) => x.name)).not.toContain('old_tool');
+
+      // The all-or-nothing decision of a passthrough instance, on the same data.
+      expect(ra!.connectorType).toBe(CONNECTOR);
+      expect(ra!.fullAccess).toEqual({
+        allowed: false,
+        denyReason: 'instance_max_risk',
+        grantIds: [],
+      });
+      // A tool switch never applies to it; the whole-instance grant gives it.
+      expect(rb!.fullAccess).toEqual({ allowed: true, grantIds: [viewersAll] });
+    });
+
+    it('denies full access for risk grants below destructive and named-tool grants', async () => {
+      const user = await createUser(t.db);
+      const inst = await createInstance(t.db, { slug: `fa-${user.slice(-8)}` });
+      await addGrant(t.db, { instanceId: inst, userId: user, maxRisk: 'write' });
+      await addGrant(t.db, { instanceId: inst, userId: user, toolName: 'guest_delete' });
+      const [row] = await explainAccess(t.db, user, { now: clock.now });
+      expect(row!.fullAccess).toEqual({ allowed: false, denyReason: 'no_grant', grantIds: [] });
+      const destructive = await addGrant(t.db, {
+        instanceId: inst,
+        userId: user,
+        maxRisk: 'destructive',
+      });
+      const [again] = await explainAccess(t.db, user, { now: clock.now });
+      expect(again!.fullAccess).toEqual({ allowed: true, grantIds: [destructive] });
     });
 
     it('returns an empty list for a user without grants', async () => {

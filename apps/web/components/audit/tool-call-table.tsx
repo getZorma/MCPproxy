@@ -41,7 +41,16 @@ function toRow(view: ToolCallView): ExpandableRow {
         <span className="text-muted">—</span>
       ),
       tool: <Value className={mono}>{view.tool}</Value>,
-      risk: view.risk ? <RiskBadge risk={view.risk} /> : <span className="text-muted">—</span>,
+      risk: view.risk ? (
+        <RiskBadge risk={view.risk} />
+      ) : (
+        <span
+          className="text-muted"
+          title="No risk is recorded: the call went to a passed-through server or named an unknown tool."
+        >
+          Unclassified
+        </span>
+      ),
       decision: (
         <div className="space-y-0.5">
           <DecisionBadge decision={view.decision} />

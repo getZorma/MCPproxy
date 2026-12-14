@@ -1,5 +1,6 @@
 import type { DenyReason, GrantId, GroupId, InstanceId, Risk, UserId } from '@zorma/shared';
 import { describe, expect, it } from 'vitest';
+import { decideFullAccess, FULL_ACCESS_TOOL, FULL_ACCESS_TOOL_NAME } from './policy.ts';
 import {
   createToolPolicy,
   grantScope,
@@ -723,5 +724,91 @@ describe('user-owned instances', () => {
       input({ grants: [grant('instance'), grant({ tool: TOOL })], instance: owned(USER) }),
     );
     expect(decision).toEqual({ allowed: true, matchedGrantIds: [] });
+  });
+});
+
+// Passthrough instances: all-or-nothing, decided like an unnamed destructive tool.
+describe('full access (passthrough instances)', () => {
+  const policyOf = (overrides: Partial<PolicyContext> & { grants: PolicyGrant[] }) => {
+    const { tool: _tool, now: _now, ...context } = input(overrides);
+    return createToolPolicy(context, () => NOW);
+  };
+
+  it('uses a sentinel that is not a valid tool name, with destructive risk', () => {
+    expect(FULL_ACCESS_TOOL).toEqual({ name: FULL_ACCESS_TOOL_NAME, risk: 'destructive' });
+    expect(FULL_ACCESS_TOOL_NAME).not.toMatch(/^[a-z][a-z0-9_]{0,127}$/);
+    expect(Object.isFrozen(FULL_ACCESS_TOOL)).toBe(true);
+  });
+
+  it('is granted by a whole-instance grant or a destructive risk grant', () => {
+    const all = grant('instance');
+    expect(decideFullAccess(policyOf({ grants: [all] }))).toEqual({
+      allowed: true,
+      matchedGrantIds: [all.id],
+    });
+    const destructive = grant({ risk: 'destructive' }, { group: true });
+    expect(decideFullAccess(policyOf({ grants: [destructive] }))).toEqual({
+      allowed: true,
+      matchedGrantIds: [destructive.id],
+    });
+  });
+
+  it('is not granted by lower risk grants or named-tool grants, even one naming the sentinel', () => {
+    for (const g of [
+      grant({ risk: 'write' }),
+      grant({ risk: 'read' }),
+      grant({ tool: TOOL }),
+      grant({ tool: FULL_ACCESS_TOOL_NAME }),
+    ]) {
+      expect(decideFullAccess(policyOf({ grants: [g] }))).toEqual({
+        allowed: false,
+        denyReason: 'no_grant',
+        matchedGrantIds: [],
+      });
+    }
+  });
+
+  it('obeys the instance cap and the token cap, but no tool switch', () => {
+    const all = grant('instance');
+    const base = input({ grants: [all] });
+    expect(
+      decideFullAccess(
+        policyOf({ grants: [all], instance: { ...base.instance, maxRisk: 'write' } }),
+      ).denyReason,
+    ).toBe('instance_max_risk');
+    for (const maxRisk of ['read', 'write'] as const) {
+      expect(
+        decideFullAccess(policyOf({ grants: [all], token: { maxRisk, instanceIds: null } }))
+          .denyReason,
+      ).toBe('token_max_risk');
+    }
+    expect(
+      decideFullAccess(
+        policyOf({ grants: [all], token: { maxRisk: 'destructive', instanceIds: null } }),
+      ).allowed,
+    ).toBe(true);
+    expect(
+      decideFullAccess(
+        policyOf({ grants: [all], toolOverrides: new Map([[FULL_ACCESS_TOOL_NAME, false]]) }),
+      ).allowed,
+    ).toBe(true);
+  });
+
+  it('is implicit for the owner of a user-owned instance and absent for everybody else', () => {
+    const base = input({ grants: [] });
+    const owned = { ...base.instance, ownerUserId: USER };
+    expect(decideFullAccess(policyOf({ grants: [], instance: owned }))).toEqual({
+      allowed: true,
+      matchedGrantIds: [],
+    });
+    expect(
+      decideFullAccess(policyOf({ grants: [], instance: { ...owned, maxRisk: 'write' } }))
+        .denyReason,
+    ).toBe('instance_max_risk');
+    expect(
+      decideFullAccess(
+        policyOf({ grants: [grant('instance')], instance: { ...owned, ownerUserId: OTHER_USER } }),
+      ).denyReason,
+    ).toBe('instance_unavailable');
   });
 });

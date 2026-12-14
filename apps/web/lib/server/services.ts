@@ -6,6 +6,7 @@
 import {
   checkPasswordPolicy,
   createAuthFailureLimiter,
+  createCallRateLimiter,
   createDbAuthenticator,
   createDbPolicyEngine,
   createDbRateLimiter,
@@ -47,6 +48,7 @@ import {
   createGrantService,
   createGroupService,
   createInstanceService,
+  createUpstreamOAuthService,
   createUserInstanceService,
   createUserService,
   DbAuditSink,
@@ -61,6 +63,7 @@ import {
   type InstanceServiceDeps,
   type PasswordHasher,
   type SessionRevoker,
+  type UpstreamOAuthService,
   type UserInstanceService,
   type UserInstanceSettings,
   type UserService,
@@ -72,7 +75,14 @@ import {
   type Database,
 } from '@zorma/db';
 import { runWithConcurrency, type JobPool } from '@zorma/jobs';
-import { ErrorCode, Result, type ApiTokenId, type AppConfig, type UserId } from '@zorma/shared';
+import {
+  ErrorCode,
+  getRuntime,
+  Result,
+  type ApiTokenId,
+  type AppConfig,
+  type UserId,
+} from '@zorma/shared';
 import { and, eq, isNull, or } from 'drizzle-orm';
 import { errorFields } from './logger';
 
@@ -88,6 +98,25 @@ export const USER_INSTANCE_LIMITS = {
   create: { limit: 30, windowMs: HOUR },
 } as const;
 
+declare module '@zorma/shared' {
+  interface ZormaRuntime {
+    /** Per-token budget for every request to a remote MCP server instance; see {@link getRequestRateLimiter}. */
+    requestRateLimiter?: CallRateLimiter;
+  }
+}
+
+/**
+ * Requests per token and minute that the gateway forwards to remote MCP servers (any method, any
+ * content), on top of the per-token `tools/call` budget. Generous: a session makes a few requests
+ * per tool call plus pings and reconnects; it only stops floods.
+ */
+export const REQUEST_RATE_LIMITS = { callsPerMinute: 300, writeCallsPerMinute: 300 } as const;
+
+/** Process-wide request limiter for remote MCP server instances (stored on the runtime object). */
+export function getRequestRateLimiter(): CallRateLimiter {
+  return (getRuntime().requestRateLimiter ??= createCallRateLimiter({ ...REQUEST_RATE_LIMITS }));
+}
+
 /** Parallel connection tests in one health-check run. */
 export const HEALTH_CHECK_CONCURRENCY = 4;
 
@@ -101,6 +130,8 @@ export interface ServiceDeps {
   log?: Logger;
   /** Default: the process-wide in-memory limiter. */
   callRateLimiter?: CallRateLimiter;
+  /** Default: the process-wide in-memory limiter for requests to remote MCP servers. */
+  requestRateLimiter?: CallRateLimiter;
   /** Default: the process-wide tracker that `flushTokenUsage` writes. */
   tokenUsage?: TokenUsageTracker;
   /** Policy cache backstop TTL; tests pass 0 to disable caching. */
@@ -194,17 +225,33 @@ export function createServices(deps: ServiceDeps) {
     };
   }
   const rateCounter: DbRateLimiter = createDbRateLimiter(db);
+  // What one user may make the gateway do with their own servers; administrators are not
+  // limited. Counted in `rate_counters`, so the limits survive a restart.
+  const userRateLimit: InstanceServiceDeps['userRateLimit'] = async (userId, action) =>
+    (await rateCounter.hit(`user-instance:${action}:${userId}`, USER_INSTANCE_LIMITS[action]))
+      .allowed;
+  /**
+   * Upstream OAuth 2 of instances that sign in at their upstream with gateway-managed tokens:
+   * authorization in the dashboard (the callback is `<PUBLIC_BASE_URL>/oauth/upstream/callback`),
+   * sealed tokens, refresh, and the token source for the gateway and for connection tests.
+   */
+  const upstreamOAuth: UpstreamOAuthService = createUpstreamOAuthService({
+    db,
+    secretBox,
+    audit,
+    publicBaseUrl: config.publicBaseUrl,
+    userInstanceSettings,
+    // Discovery for a user's own server counts against the same connection-test budget.
+    userRateLimit,
+  });
   const instanceDeps: InstanceServiceDeps = {
     db,
     secretBox,
     audit,
     connectors,
     userInstanceSettings,
-    // What one user may make the gateway do with their own servers; administrators are not
-    // limited. Counted in `rate_counters`, so the limits survive a restart.
-    userRateLimit: async (userId, action) =>
-      (await rateCounter.hit(`user-instance:${action}:${userId}`, USER_INSTANCE_LIMITS[action]))
-        .allowed,
+    userRateLimit,
+    accessTokens: (instanceId, binding) => upstreamOAuth.tokenSource(instanceId, binding),
   };
   /** Admin-managed instances only; user-owned ones do not exist for this service. */
   const instances: InstanceService = createInstanceService(instanceDeps);
@@ -243,6 +290,7 @@ export function createServices(deps: ServiceDeps) {
   );
   const authFailures: AuthFailureLimiter = createAuthFailureLimiter(rateCounter);
   const calls: CallRateLimiter = deps.callRateLimiter ?? getCallRateLimiter();
+  const requests: CallRateLimiter = deps.requestRateLimiter ?? getRequestRateLimiter();
   const auditLog = new AuditLogQueries(db);
 
   /** Idle and absolute session lifetime from the settings service. */
@@ -556,6 +604,7 @@ export function createServices(deps: ServiceDeps) {
     connectors,
     instances,
     userInstances,
+    upstreamOAuth,
     users,
     groups,
     grants,
@@ -574,7 +623,7 @@ export function createServices(deps: ServiceDeps) {
      */
     explainOwnAccess: (actor: UserActor) => explainAccess(db, actor.userId, { includeOwned: true }),
     auditLog,
-    rateLimits: { counter: rateCounter, authFailures, calls },
+    rateLimits: { counter: rateCounter, authFailures, calls, requests },
     sessions,
     login,
     setup,
