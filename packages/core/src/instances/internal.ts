@@ -366,12 +366,12 @@ export function checkBaseUrl(
   const value = config.baseUrl;
   if (value === undefined) return null;
   if (typeof value !== 'string') return 'Base URL must be a string';
+  const allowHttp = def.allowPlainHttp === true;
   try {
     assertUpstreamUrl(value, { allowHttp });
   } catch (error) {
     if (!isUpstreamError(error)) throw error;
     return error.message.startsWith('Upstream URL must use https')
-  const allowHttp = def.allowPlainHttp === true;
       ? allowHttp
         ? 'Base URL must use https:// or http://'
         : 'Base URL must use https://'
