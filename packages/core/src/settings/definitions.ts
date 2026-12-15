@@ -49,6 +49,18 @@ export const SETTING_DEFINITIONS = {
     default: 90,
   },
   /**
+   * Whether the (redacted) arguments of tool calls are recorded: stored in the audit log, shown in
+   * the dashboard and its CSV export, and sent to the syslog server. Off: new calls keep only the
+   * SHA-256 of their arguments, and the dashboard and export hide the arguments of older rows as
+   * well (they stay in the database until the retention purge). Arguments can hold personal data,
+   * e.g. recipients, subject and body of an e-mail. Turning it back on shows the stored arguments
+   * of older rows again and needs a recent re-authentication.
+   */
+  'audit.record_tool_arguments': {
+    schema: z.boolean(),
+    default: true,
+  },
+  /**
    * Whether users may create their own MCP servers (user-owned instances). Switching it off only
    * blocks creating: existing user-owned instances keep serving and stay manageable by their
    * owner.
@@ -100,6 +112,7 @@ export function changeNeedsReauth<K extends SettingKey>(
 ): boolean {
   if (key === 'audit.retention_days') return (after as number) < (before as number);
   if (key === 'token.service_account_no_expiry') return after === true && before !== true;
+  if (key === 'audit.record_tool_arguments') return after === true && before !== true;
   if (key === 'user_instances.allow_private_targets') return after === true && before !== true;
   return false;
 }

@@ -41,7 +41,10 @@ export function createUserInstanceService(deps: UserInstanceServiceDeps): UserIn
   const probes = createProbes(deps, 'owner');
   const mutations = createMutations(deps, 'owner');
   const tools = createToolMutations(deps, 'owner');
-  const auditLog = new AuditLogQueries(db);
+  const auditLog = new AuditLogQueries(
+    db,
+    deps.recordToolArguments ? { recordToolArguments: deps.recordToolArguments } : {},
+  );
 
   /** The actor's own instance behind `idOrSlug`, soft-deleted ones included. */
   async function own(actor: Actor, idOrSlug: string) {

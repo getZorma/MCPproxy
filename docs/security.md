@@ -92,7 +92,7 @@ What remains even with the default:
 
 **What administrators can and cannot see**
 
-- Not visible: the server itself (name, address, settings, health), its tool calls, and what was changed. The audit log an administrator sees does not contain tool calls on users' own servers at all.
+- Not visible: the server itself (name, address, settings, health), its tool calls, and what was changed. The audit log an administrator sees does not contain tool calls on users' own servers at all. If the operator sends tool calls to a syslog server (`SYSLOG_HOST`, see [Deployment](deployment.md#syslog-graylog)), those calls are in that copy, with user, server slug, tool and the redacted arguments (unless **Record tool arguments** is off); whoever reads the log server sees them.
 - Visible in **Admin events**: that a user created, changed or deleted one of their servers (who, when, which kind of change, and an opaque id), and, in a user's token list, how many of a token's servers are private. The number of servers per user is limited by the setting above.
 - The separation is enforced by the application. It is not encryption against the operator: whoever has the database and the master key can read everything, as with every other credential the gateway stores (see below). Tell your users so.
 
@@ -163,9 +163,11 @@ For operators:
 
 **Not in the audit log:** tool results (only their size), `tools/list` requests, sign-ins and failed sign-ins, and anything that is not a `tools/call`. A `tools/call` with an invalid token is recorded as denied, but a flood of invalid tokens from one address is rate limited and not recorded.
 
+**Syslog copy** (optional, `SYSLOG_HOST`): the same tool call records, including the redacted arguments unless **Record tool arguments** is off, sent over unencrypted UDP to the operator's log server, including calls on users' own servers. Their retention is whatever the log server keeps. See [Deployment: Syslog (Graylog)](deployment.md#syslog-graylog).
+
 **Application log** (standard output, JSON lines): start-up, configuration problems, job results and errors. It does not contain tokens, passwords, `Authorization` headers or API credentials. Keep it that way in your proxy: do not log request headers or bodies.
 
-The audit log holds personal data (usernames, addresses, client names, tool arguments that may name hosts and people). For e-mail servers the arguments of a send or a draft are recorded, within the 4 KB cap, so recipients, subject and the beginning of the body are in the log; message content that read tools return is not stored (see [E-mail connector: Security notes](email.md#what-the-audit-log-holds)). Set the retention period to what your policy allows, treat CSV exports as sensitive, and restrict who is an administrator.
+The audit log holds personal data (usernames, addresses, client names, tool arguments that may name hosts and people). For e-mail servers the arguments of a send or a draft are recorded, within the 4 KB cap, so recipients, subject and the beginning of the body are in the log; message content that read tools return is not stored (see [E-mail connector: Security notes](email.md#what-the-audit-log-holds)). Set the retention period to what your policy allows, treat CSV exports as sensitive, and restrict who is an administrator. If arguments must not be kept at all, switch off **Settings → Record tool arguments**: new calls then keep only the SHA-256 of their arguments, nothing goes to the syslog server, and the dashboard and exports hide the arguments of older calls too (those stay in the database until the retention period removes them; turning the setting back on shows them again).
 
 ## Operator checklist
 

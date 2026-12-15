@@ -67,6 +67,11 @@ export interface InstanceServiceDeps {
     instanceId: InstanceId,
     binding?: UpstreamTokenBinding,
   ) => UpstreamAccessTokenSource;
+  /**
+   * The setting `audit.record_tool_arguments`, for the activity of user-owned instances (see
+   * `AuditLogQueriesOptions`). Default: arguments shown.
+   */
+  recordToolArguments?: () => Promise<boolean>;
 }
 
 export type UserInstanceAction = 'connection_test' | 'create';

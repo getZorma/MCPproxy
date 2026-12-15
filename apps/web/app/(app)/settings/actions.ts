@@ -16,13 +16,15 @@ const schema = z.object({
   tokenMaxDays: field,
   auditRetentionDays: field,
   serviceTokensNoExpiry: field,
+  recordToolArguments: field,
 });
 
 /**
  * Saves the settings form. Validation (ranges, rules across settings) uses the settings
  * service's own definitions; the service validates again on every write and records one
  * `settings.update` admin event per changed value. Answers `reauth_required` as soon as the
- * service does (lowering the audit retention, allowing service-account tokens without expiry), so the dialog can ask and the form can send the
+ * service does (lowering the audit retention, allowing service-account tokens without expiry, recording tool
+ * arguments again), so the dialog can ask and the form can send the
  * same values again; values already written then are simply unchanged on the second attempt.
  */
 export const saveSettings = action(schema, { role: 'admin' }, async (input, ctx) => {

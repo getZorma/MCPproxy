@@ -229,6 +229,7 @@ Rules that are easy to get wrong:
 | `TRUSTED_PROXY_HOPS` | Number of trusted proxies in front of the app (default 1). The client IP is the Nth entry from the right of `X-Forwarded-For`. |
 | `MCP_ALLOWED_ORIGINS` | Comma-separated browser origins allowed to call `/mcp/*` (default empty). |
 | `ADMIN_ALLOWED_CIDRS` | Optional allow-list for the dashboard. |
+| `SYSLOG_HOST`, `SYSLOG_PORT`, `SYSLOG_FACILITY`, `SYSLOG_APP_NAME` | Optional syslog mirror of every tool call (RFC 5424 over UDP). `SyslogMirrorAuditSink` in `@zorma/core` wraps the DB audit sink and hands each formatted line to `UdpSyslogSender` without waiting; admin events are not mirrored, because they are written inside a transaction that may still roll back. In front of both sits `ToolArgumentsSwitchAuditSink`, which drops the arguments while the setting `audit.record_tool_arguments` is off; `AuditLogQueries` then hides stored arguments on every read (lists, activity, CSV). See deployment.md, "Syslog (Graylog)". |
 
 ## Conventions
 
