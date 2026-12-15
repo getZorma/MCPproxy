@@ -31,6 +31,12 @@ services:
       TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
       ADMIN_ALLOWED_CIDRS: ${ADMIN_ALLOWED_CIDRS:-}
+      # Optional: mirror every MCP tool call to a syslog server over UDP (RFC 5424), e.g. a Graylog
+      # Syslog UDP input. Empty SYSLOG_HOST: off. See docs/deployment.md.
+      SYSLOG_HOST: ${SYSLOG_HOST:-}
+      SYSLOG_PORT: ${SYSLOG_PORT:-}
+      SYSLOG_FACILITY: ${SYSLOG_FACILITY:-}
+      SYSLOG_APP_NAME: ${SYSLOG_APP_NAME:-}
       # Updates from the dashboard: where new versions are published, and how the app reaches the updater service
       # (written by setup.sh; an empty UPDATER_TOKEN means the updater is off).
       ZORMA_RELEASE_URL: ${ZORMA_RELEASE_URL:-}

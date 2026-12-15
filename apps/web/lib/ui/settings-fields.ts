@@ -76,7 +76,7 @@ export interface SettingToggle {
   help: string;
 }
 
-export type SettingToggleName = 'serviceTokensNoExpiry';
+export type SettingToggleName = 'serviceTokensNoExpiry' | 'recordToolArguments';
 
 export const SETTING_TOGGLES: SettingToggle[] = [
   {
@@ -84,6 +84,12 @@ export const SETTING_TOGGLES: SettingToggle[] = [
     key: 'token.service_account_no_expiry',
     label: 'Allow service-account tokens that never expire',
     help: 'Administrators may then choose "Never expires" when they create a token for a service account. Personal tokens always expire. Turning it on asks you to confirm again; existing tokens keep their expiry when you turn it off.',
+  },
+  {
+    name: 'recordToolArguments',
+    key: 'audit.record_tool_arguments',
+    label: 'Record tool arguments',
+    help: 'Stores the arguments of every tool call (secrets redacted) in the audit log, shows them in the audit log, the activity pages and the CSV export, and sends them to the syslog server. They can hold personal data, such as recipients, subject and text of an e-mail. When off, new calls keep only a SHA-256 of their arguments, and the arguments of older calls are hidden everywhere (they stay stored until the retention period removes them). Turning it back on shows them again and asks you to confirm again.',
   },
 ];
 

@@ -27,11 +27,12 @@ describe('setting definitions', () => {
       'token.max_lifetime_days': 365,
       'token.service_account_no_expiry': false,
       'audit.retention_days': 90,
+      'audit.record_tool_arguments': true,
       'user_instances.enabled': true,
       'user_instances.max_per_user': 10,
       'user_instances.allow_private_targets': false,
     });
-    expect(SETTING_KEYS).toHaveLength(9);
+    expect(SETTING_KEYS).toHaveLength(10);
     // TOTP is mandatory by design, not a setting.
     expect(isSettingKey('auth.require_totp_for_all')).toBe(false);
   });
@@ -114,6 +115,20 @@ describe.skipIf(!hasTestDatabase())('SettingsService (MySQL)', () => {
     expect(await service.get(key)).toBe(true);
     expect((await service.set(admin, key, false)).ok).toBe(true);
     expect(await service.get(key)).toBe(false);
+  });
+
+  it('turns recording of tool arguments off freely, but on again only after re-authentication', async () => {
+    const key = 'audit.record_tool_arguments';
+    expect(await service.get(key)).toBe(true);
+    expect((await service.set(admin, key, false)).ok).toBe(true);
+    expect(await service.get(key)).toBe(false);
+    expect(await service.set(admin, key, true)).toMatchObject({
+      ok: false,
+      error: { code: 'reauth_required' },
+    });
+    expect(await service.get(key)).toBe(false);
+    expect((await service.set(admin, key, true, { reauthenticated: true })).ok).toBe(true);
+    expect(await service.get(key)).toBe(true);
   });
 
   it('needs re-authentication to allow private targets for user-owned servers, not to forbid them', async () => {

@@ -187,4 +187,50 @@ describe('parseConfig', () => {
       ).toHaveLength(3);
     });
   });
+
+  describe('syslog', () => {
+    it('is off without SYSLOG_HOST, whatever the other variables say', () => {
+      expect(parseConfig(base).syslog).toBeNull();
+      expect(parseConfig({ ...base, SYSLOG_HOST: '', SYSLOG_PORT: 'nonsense' }).syslog).toBeNull();
+    });
+
+    it('applies defaults', () => {
+      expect(parseConfig({ ...base, SYSLOG_HOST: 'Graylog.Internal' }).syslog).toEqual({
+        host: 'graylog.internal',
+        port: 514,
+        facility: 'local0',
+        appName: 'zorma',
+      });
+    });
+
+    it('parses every variable and normalises IP addresses', () => {
+      expect(
+        parseConfig({
+          ...base,
+          SYSLOG_HOST: '[2001:DB8::0:1]',
+          SYSLOG_PORT: '1514',
+          SYSLOG_FACILITY: 'AUTHPRIV',
+          SYSLOG_APP_NAME: 'mcp-gateway',
+        }).syslog,
+      ).toEqual({
+        host: '2001:db8::1',
+        port: 1514,
+        facility: 'authpriv',
+        appName: 'mcp-gateway',
+      });
+      expect(parseConfig({ ...base, SYSLOG_HOST: '10.0.0.5' }).syslog?.host).toBe('10.0.0.5');
+    });
+
+    it('names every bad variable', () => {
+      expect(
+        problems({
+          ...base,
+          SYSLOG_HOST: 'graylog:514',
+          SYSLOG_PORT: '70000',
+          SYSLOG_FACILITY: 'local9',
+          SYSLOG_APP_NAME: 'has space',
+        }).map((problem) => problem.split(':')[0]),
+      ).toEqual(['SYSLOG_HOST', 'SYSLOG_PORT', 'SYSLOG_FACILITY', 'SYSLOG_APP_NAME']);
+    });
+  });
 });

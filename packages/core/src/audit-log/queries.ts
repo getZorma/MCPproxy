@@ -70,6 +70,11 @@ export interface ToolCallRecord {
   denyReason: string | null;
   matchedGrantIds: string[];
   argsRedacted: unknown;
+  /**
+   * `true` when the arguments are hidden because `audit.record_tool_arguments` is off
+   * (`argsRedacted` is then `null`, whatever the row holds).
+   */
+  argsHidden?: true;
   /** Hex. */
   argsSha256: string | null;
   outcome: ToolCallOutcome;
@@ -277,12 +282,42 @@ function adminEventConditions(filter: AdminEventFilter): (SQL | undefined)[] {
   ];
 }
 
+export interface AuditLogQueriesOptions {
+  /**
+   * The setting `audit.record_tool_arguments`; read once per query. While it is off, every
+   * tool-call record (lists, activity, CSV export) comes without arguments. Default: shown.
+   */
+  recordToolArguments?: () => Promise<boolean>;
+}
+
+/** Leaves the record as it is, or drops its arguments (see `AuditLogQueriesOptions`). */
+type ArgumentsMask = (record: ToolCallRecord) => ToolCallRecord;
+
+const showArguments: ArgumentsMask = (record) => record;
+const hideArguments: ArgumentsMask = (record) => ({
+  ...record,
+  argsRedacted: null,
+  argsHidden: true,
+});
+
 /** Read side of the audit log for the dashboard. Admin-only methods take an {@link Actor}. */
 export class AuditLogQueries {
   readonly #db: Database;
+  readonly #recordToolArguments: (() => Promise<boolean>) | undefined;
 
-  constructor(db: Database) {
+  constructor(db: Database, options: AuditLogQueriesOptions = {}) {
     this.#db = db;
+    this.#recordToolArguments = options.recordToolArguments;
+  }
+
+  /** The mask for this query. A setting that cannot be read hides the arguments. */
+  async #argumentsMask(): Promise<ArgumentsMask> {
+    if (!this.#recordToolArguments) return showArguments;
+    try {
+      return (await this.#recordToolArguments()) ? showArguments : hideArguments;
+    } catch {
+      return hideArguments;
+    }
   }
 
   /**
@@ -313,11 +348,12 @@ export class AuditLogQueries {
   ): Promise<Result<Page<ToolCallRecord>, AuditFailure>> {
     const { userId: _u, username: _n, ...safe } = filter as ToolCallFilter;
     const t = auditToolCalls;
+    const mask = await this.#argumentsMask();
     return this.#keyset<typeof t.$inferSelect, ToolCallRecord>(
       t,
       [...toolCallConditions({ ...safe, instanceId }), eq(t.instanceOwnerId, ownerUserId)],
       page,
-      toToolCallRecord,
+      (row) => mask(toToolCallRecord(row)),
       (limit, where) =>
         this.#db.select().from(t).where(where).orderBy(desc(t.ts), desc(t.id)).limit(limit),
     );
@@ -359,11 +395,12 @@ export class AuditLogQueries {
     // Spread order matters: a stray `userId`/`username` smuggled into `filter` must not win.
     const { userId: _u, username: _n, ...safe } = filter as ToolCallFilter;
     const t = auditToolCalls;
+    const mask = await this.#argumentsMask();
     return this.#keyset<typeof t.$inferSelect, ToolCallRecord>(
       t,
       ownToolCallConditions({ ...safe, userId }),
       page,
-      toOwnToolCallRecord,
+      (row) => mask(toOwnToolCallRecord(row)),
       (limit, where) =>
         this.#db.select().from(t).where(where).orderBy(desc(t.ts), desc(t.id)).limit(limit),
     );
@@ -391,7 +428,8 @@ export class AuditLogQueries {
       .where(and(eq(auditToolCalls.instanceId, instanceId), adminVisibleToolCall()))
       .orderBy(desc(auditToolCalls.ts), desc(auditToolCalls.id))
       .limit(clampLimit(limit, 20));
-    return Result.ok(rows.map(toToolCallRecord));
+    const mask = await this.#argumentsMask();
+    return Result.ok(rows.map((row) => mask(toToolCallRecord(row))));
   }
 
   /** Number of calls (allowed and denied) to an instance at or after `since`. Admin only. */
@@ -517,11 +555,12 @@ export class AuditLogQueries {
     page: PageRequest,
   ): Promise<Result<Page<ToolCallRecord>, AuditFailure>> {
     const t = auditToolCalls;
+    const mask = await this.#argumentsMask();
     return this.#keyset<typeof t.$inferSelect, ToolCallRecord>(
       t,
       [...toolCallConditions(filter), adminVisibleToolCall()],
       page,
-      toToolCallRecord,
+      (row) => mask(toToolCallRecord(row)),
       (limit, where) =>
         this.#db.select().from(t).where(where).orderBy(desc(t.ts), desc(t.id)).limit(limit),
     );
