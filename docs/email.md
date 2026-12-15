@@ -370,7 +370,7 @@ The audit log stores the arguments of every tool call, redacted and capped at 4 
 - the recipients, the subject and the first part of the body of every message that is sent or saved as a draft, and the names and the beginning of attachments you pass,
 - search words (`from`, `to`, `subject`, `text`), folder names and UIDs of reads and searches.
 
-Message content returned by the read tools is **not** stored: only the size of the result. Treat the audit log and its CSV exports as sensitive, and set the retention period accordingly (see [Security](security.md#what-is-logged)).
+Message content returned by the read tools is **not** stored: only the size of the result. Treat the audit log and its CSV exports as sensitive, and set the retention period accordingly (see [Security](security.md#what-is-logged)). To keep none of this, switch off **Settings → Record tool arguments** (see the [Admin guide](admin-guide.md#settings)): the audit log then still shows that a message was sent and whether that worked, but not to whom, the subject or the text.
 
 ## What is deliberately not exposed
 

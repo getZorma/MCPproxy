@@ -33,6 +33,8 @@ export interface ToolCallView {
   duration: string;
   detail: {
     args: string | null;
+    /** The arguments are hidden by the setting `audit.record_tool_arguments`. */
+    argsHidden: boolean;
     argsSha256: string | null;
     requestId: string;
     tokenId: string | null;
@@ -71,6 +73,7 @@ export function toToolCallView(record: ToolCallRecord): ToolCallView {
         record.argsRedacted === null || record.argsRedacted === undefined
           ? null
           : prettyJson(record.argsRedacted),
+      argsHidden: record.argsHidden === true,
       argsSha256: record.argsSha256,
       requestId: safeText(record.requestId, 80),
       tokenId: orNull(record.tokenId, 80),

@@ -86,6 +86,10 @@ The application reads its configuration once at start-up and refuses to start wi
 | `TRUSTED_PROXY_HOPS` | no | `1` | Number of trusted reverse proxies in front of the app (0 to 10). `0` means "no trustworthy client address": rate limits share one bucket and `ADMIN_ALLOWED_CIDRS` denies everything. |
 | `MCP_ALLOWED_ORIGINS` | no | empty | Comma-separated browser origins allowed to call `/mcp/*` (e.g. `https://app.example.com`). Empty means no browser origin is allowed; non-browser clients send no `Origin` and are unaffected. No wildcards. |
 | `ADMIN_ALLOWED_CIDRS` | no | unset | Comma-separated IPv4/IPv6 addresses or CIDR ranges (`10.0.0.0/8,2001:db8::/32`) allowed to reach the dashboard. Unset means no restriction. It covers **every** dashboard path, including `/login`, `/setup` and `/invite/…`: people outside these ranges cannot sign in, accept an invitation or use an `admin-recover` link (they get `403`), while their existing tokens keep working on `/mcp/*`, which the list does not cover. |
+| `SYSLOG_HOST` | no | unset | Host name or IP address of a syslog server (e.g. a Graylog **Syslog UDP** input). When set, every MCP tool call is also sent there over UDP; see [Syslog (Graylog)](#syslog-graylog). Unset means off, and the other `SYSLOG_*` variables are ignored. |
+| `SYSLOG_PORT` | no | `514` | UDP port of the syslog server. |
+| `SYSLOG_FACILITY` | no | `local0` | Syslog facility: `kern`, `user`, `mail`, `daemon`, `auth`, `syslog`, `lpr`, `news`, `uucp`, `cron`, `authpriv`, `ftp`, `ntp`, `audit`, `alert`, `clock`, `local0` … `local7`. |
+| `SYSLOG_APP_NAME` | no | `zorma` | RFC 5424 APP-NAME of the messages (1 to 48 printable ASCII characters, no spaces). |
 
 Container-only settings (set by the image; change only if you know why):
 
@@ -315,6 +319,35 @@ docker compose -f compose.prod.yaml exec app node /app/admin.mjs admin-recover <
 ```
 
 It resets the account's authenticator and recovery codes, ends its sessions, audits the event and prints a one-time link (valid 30 minutes) to set a new password and enroll a new authenticator. Personal access tokens stay valid unless `--revoke-tokens` is given. The link appears only in your terminal; the command does not write it to the container log. Details: [admin guide](admin-guide.md#lost-password-or-authenticator-of-the-only-administrator).
+
+## Syslog (Graylog)
+
+With `SYSLOG_HOST` set, every MCP tool call that the audit log records (see the [Admin guide](admin-guide.md#audit-log)), allowed or denied, on every kind of server, is also sent as one UDP datagram to that syslog server, in the moment it is recorded. The database stays the record of truth: the syslog copy is fire and forget, so a slow, unreachable or misconfigured log server never delays or fails a tool call, and a lost datagram is not sent again. Send failures are logged (`syslog send failed`, at most once a minute, with the running count). Host names are resolved at most once a minute.
+
+Messages follow RFC 5424 (UTF-8, at most 8 KiB). Example, wrapped for reading:
+
+```
+<134>1 2026-12-15T10:11:12.345Z mcp.example.com zorma 17 tool_call
+  [mcp@32473 requestId="…" decision="allow" outcome="ok" user="alice" userId="…"
+   sourceIp="203.0.113.7" client="claude-code" instance="pve-main" instanceId="…"
+   tool="pve_guest_list" risk="read" matchedGrantIds="…" upstreamStatus="200" durationMs="12"
+   resultBytes="345" argsSha256="…" args="{\"node\":\"pve1\"}"]
+  tools/call pve-main/pve_guest_list by alice from 203.0.113.7: ok in 12 ms
+```
+
+- **HOSTNAME** is the host of `PUBLIC_BASE_URL`, **MSGID** is `tool_call`.
+- **Severity**: `warning` (4) for a denied call, `notice` (5) for an allowed call that did not end `ok` (tool error, upstream error, timeout, cancelled), `info` (6) otherwise.
+- **Structured data** `mcp@32473` (32473 is the documentation enterprise number of RFC 5612) carries the audit fields, each one left out when it is empty: `requestId`, `decision`, `denyReason`, `outcome`, `user`, `userId`, `tokenId`, `sourceIp`, `client`, `instance` (slug), `instanceId`, `instanceOwnerId` (set for a user's own server), `tool`, `risk`, `matchedGrantIds` (comma-separated), `upstreamStatus`, `durationMs`, `resultBytes`, `argsSha256`, and `args`, the redacted arguments as JSON (cut to fit, then `argsTruncated="true"`; left out while **Settings → Record tool arguments** is off, see the [Admin guide](admin-guide.md#settings)). The values are the ones described under the audit log, e.g. `denyReason` is `token_invalid`, `no_grant`, `rate_limited` and so on.
+- Control characters and line breaks in values (a tool or client name is chosen by the caller) are replaced by `U+FFFD`, so a caller cannot forge a log line.
+
+**Graylog**: create an input of type **Syslog UDP** on the chosen port (ports below 1024 need extra privileges in Graylog; `1514` is common) and set `SYSLOG_HOST` and `SYSLOG_PORT` to it. Graylog turns the structured data into message fields (`decision`, `user`, `tool`, …), so a stream or alert on `decision:deny` works without extractors. rsyslog and syslog-ng accept the same messages.
+
+What to keep in mind:
+
+- **UDP is not reliable and not encrypted.** Datagrams can be lost or read on the way. Keep the log server in the same private network (or reach it through a VPN), and use the audit log in the dashboard when completeness matters. Allow outbound UDP to the log server if the gateway host filters egress.
+- **Users' own servers are included.** Calls on servers that users created for themselves are not shown to administrators in the dashboard, but the syslog copy contains them like every other call (`instanceOwnerId` tells them apart, so you can route or drop them in the log server). Whoever reads the log server learns who used which of their own servers and tools, with which (redacted) arguments. Tell your users so; see [Security](security.md#users-own-servers).
+- Only `tools/call` is sent, the same set as the audit log: `tools/list`, other MCP methods and dashboard changes (**Admin events**) are not.
+- The settings take effect at start: change them in `.env` and recreate the container.
 
 ## Operations notes
 

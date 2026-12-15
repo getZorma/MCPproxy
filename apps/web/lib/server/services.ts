@@ -55,7 +55,11 @@ import {
   getConnectorRegistry,
   isHealthCheckDue,
   SettingsService,
+  SyslogMirrorAuditSink,
+  ToolArgumentsSwitchAuditSink,
+  UdpSyslogSender,
   type Actor,
+  type AuditSink,
   type ConnectorRegistry,
   type GrantService,
   type GroupService,
@@ -210,9 +214,36 @@ export function createServices(deps: ServiceDeps) {
   const { config, db, pool, secretBox } = deps;
   const log = deps.log ?? noopLogger;
 
-  const audit = new DbAuditSink(db, {
+  const dbAudit = new DbAuditSink(db, {
     logger: { error: (message, details) => log.error(message, details) },
   });
+  /**
+   * The setting `audit.record_tool_arguments` (cached for 5 s). Read lazily: the settings service
+   * itself needs the audit sink built below.
+   */
+  const recordToolArguments = async (): Promise<boolean> =>
+    (await settings.getAll())['audit.record_tool_arguments'];
+  /**
+   * With `SYSLOG_HOST` set, every tool call is also sent to that syslog receiver (RFC 5424 over
+   * UDP); the database stays the record of truth. One sender per process: services are built once.
+   */
+  const recorded: AuditSink = config.syslog
+    ? new SyslogMirrorAuditSink(
+        dbAudit,
+        new UdpSyslogSender({
+          host: config.syslog.host,
+          port: config.syslog.port,
+          logger: { warn: (message, details) => log.warn(message, details) },
+        }),
+        {
+          facility: config.syslog.facility,
+          appName: config.syslog.appName,
+          hostname: config.publicHost,
+        },
+      )
+    : dbAudit;
+  /** Drops the arguments of tool calls before the database and syslog see them, when switched off. */
+  const audit: AuditSink = new ToolArgumentsSwitchAuditSink(recorded, recordToolArguments);
   const settings = new SettingsService(db, audit);
   const connectors = deps.connectors ?? getConnectorRegistry();
   /** The `user_instances.*` settings, as the instance services need them (cached for 5 s). */
@@ -251,6 +282,7 @@ export function createServices(deps: ServiceDeps) {
     connectors,
     userInstanceSettings,
     userRateLimit,
+    recordToolArguments,
     accessTokens: (instanceId, binding) => upstreamOAuth.tokenSource(instanceId, binding),
   };
   /** Admin-managed instances only; user-owned ones do not exist for this service. */
@@ -291,7 +323,7 @@ export function createServices(deps: ServiceDeps) {
   const authFailures: AuthFailureLimiter = createAuthFailureLimiter(rateCounter);
   const calls: CallRateLimiter = deps.callRateLimiter ?? getCallRateLimiter();
   const requests: CallRateLimiter = deps.requestRateLimiter ?? getRequestRateLimiter();
-  const auditLog = new AuditLogQueries(db);
+  const auditLog = new AuditLogQueries(db, { recordToolArguments });
 
   /** Idle and absolute session lifetime from the settings service. */
   async function sessionTimeouts(): Promise<SessionTimeouts> {

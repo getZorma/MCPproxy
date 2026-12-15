@@ -442,6 +442,10 @@ No confirmation is needed to take access away or to stop things: removing a gran
 
 **Retention.** A daily job deletes audit rows older than the retention period (default 90 days, minimum 30). It records an `audit.purge` event with the counts. Export what you need to keep before you shorten the period.
 
+**Copy to a log server.** The operator can have every tool call sent to a syslog server such as Graylog as well (`SYSLOG_HOST`, see [Deployment](deployment.md#syslog-graylog)). That copy also contains calls on users' own servers, and their arguments unless **Settings → Record tool arguments** is off.
+
+**Arguments switched off.** With **Settings → Record tool arguments** off, a call's details say "Not shown: recording of tool arguments is off" instead of the arguments, for older calls as well; the SHA-256 is still shown.
+
 Users see their own calls under **My activity**, without deny reasons.
 
 ## Settings
@@ -458,6 +462,7 @@ Users see their own calls under **My activity**, without deny reasons.
 | Maximum token lifetime | 365 days | 1 to 3650 days    | No token can live longer. Existing tokens keep their expiry.                                  |
 | Audit log retention    | 90 days  | 30 to 3650 days   | Older audit rows are deleted for good by a daily job. Lowering it needs a fresh confirmation. |
 | Allow service-account tokens that never expire | Off | on / off | Lets administrators choose **Never expires** for a service account's token. Personal tokens always expire. Turning it on needs a fresh confirmation; turning it off does not change existing tokens. |
+| Record tool arguments | On | on / off | Stores the arguments of every tool call (secrets redacted) and shows them in the audit log, on the **Activity** pages and in the CSV export, and sends them to the syslog server. For e-mail servers that is recipients, subject and the beginning of the text of every sent message. Off: new calls keep only a SHA-256 of their arguments, nothing goes to the syslog server, and the arguments of older calls are hidden everywhere as well (they stay stored until the retention period removes them). Turning it back on shows them again and needs a fresh confirmation. |
 
 **User-owned servers**
 

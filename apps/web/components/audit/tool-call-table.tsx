@@ -79,7 +79,11 @@ function ToolCallDetail({ view }: { view: ToolCallView }) {
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <div className="min-w-0">
         <h3 className="mb-1 text-xs font-medium text-muted">Arguments (secrets redacted)</h3>
-        {d.args === null ? (
+        {d.argsHidden ? (
+          <p className="text-sm text-muted">
+            Not shown: recording of tool arguments is off (Settings).
+          </p>
+        ) : d.args === null ? (
           <p className="text-sm text-muted">No arguments recorded.</p>
         ) : (
           <pre

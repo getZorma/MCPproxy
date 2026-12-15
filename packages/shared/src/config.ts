@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { normalizeOrigin } from './http/origin.ts';
-import { parseCidr } from './http/ip.ts';
+import { normalizeIp, parseCidr } from './http/ip.ts';
 import { getRuntime } from './runtime.ts';
 
 /** Validated, immutable process configuration. See docs/deployment.md for the variables. */
@@ -24,6 +24,48 @@ export interface AppConfig {
   /** Dashboard IP allow-list; `null` means no restriction. */
   readonly adminAllowedCidrs: readonly string[] | null;
   readonly production: boolean;
+  /** Where every MCP tool call is mirrored as an RFC 5424 message over UDP; `null`: off. */
+  readonly syslog: SyslogConfig | null;
+}
+
+/** Syslog facility names (RFC 5424, section 6.2.1) and their codes. */
+export const SYSLOG_FACILITIES = {
+  kern: 0,
+  user: 1,
+  mail: 2,
+  daemon: 3,
+  auth: 4,
+  syslog: 5,
+  lpr: 6,
+  news: 7,
+  uucp: 8,
+  cron: 9,
+  authpriv: 10,
+  ftp: 11,
+  ntp: 12,
+  audit: 13,
+  alert: 14,
+  clock: 15,
+  local0: 16,
+  local1: 17,
+  local2: 18,
+  local3: 19,
+  local4: 20,
+  local5: 21,
+  local6: 22,
+  local7: 23,
+} as const;
+
+export type SyslogFacility = keyof typeof SYSLOG_FACILITIES;
+
+/** Remote syslog receiver (e.g. a Graylog Syslog UDP input). */
+export interface SyslogConfig {
+  /** Host name or IP address (IPv6 without brackets). */
+  readonly host: string;
+  readonly port: number;
+  readonly facility: SyslogFacility;
+  /** RFC 5424 APP-NAME. */
+  readonly appName: string;
 }
 
 declare module './runtime.ts' {
@@ -164,6 +206,8 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
     }
   }
 
+  const syslog = parseSyslog(env, problems);
+
   if (problems.length > 0 || !required.success) throw new ConfigError(problems);
 
   return Object.freeze({
@@ -176,7 +220,62 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
     mcpAllowedOrigins: Object.freeze([...new Set(mcpAllowedOrigins)]),
     adminAllowedCidrs: cidrs.length > 0 ? Object.freeze(cidrs) : null,
     production,
+    syslog,
   });
+}
+
+/** A DNS host name: labels of letters, digits and inner hyphens, at most 253 characters. */
+const HOST_NAME =
+  /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$/;
+/** RFC 5424 APP-NAME: 1 to 48 printable US-ASCII characters without space. */
+const APP_NAME = /^[\x21-\x7e]{1,48}$/;
+
+/** `SYSLOG_*` variables; `null` when `SYSLOG_HOST` is unset (the others are then ignored). */
+function parseSyslog(
+  env: Record<string, string | undefined>,
+  problems: string[],
+): SyslogConfig | null {
+  const hostText = read(env, 'SYSLOG_HOST');
+  if (hostText === undefined) return null;
+  const before = problems.length;
+
+  // A bracketed IPv6 literal is accepted for convenience; a port belongs in SYSLOG_PORT.
+  const bare = hostText.replace(/^\[(.*)\]$/, '$1');
+  const host = normalizeIp(bare) ?? (HOST_NAME.test(bare) ? bare.toLowerCase() : null);
+  if (host === null) {
+    problems.push(
+      `SYSLOG_HOST: "${hostText}" is not a host name or IP address (put the port in SYSLOG_PORT)`,
+    );
+  }
+
+  let port = 514;
+  const portText = read(env, 'SYSLOG_PORT');
+  if (portText !== undefined) {
+    const value = Number(portText);
+    if (!/^[0-9]+$/.test(portText) || value < 1 || value > 65535) {
+      problems.push('SYSLOG_PORT: must be an integer between 1 and 65535');
+    } else {
+      port = value;
+    }
+  }
+
+  let facility: SyslogFacility = 'local0';
+  const facilityText = read(env, 'SYSLOG_FACILITY')?.toLowerCase();
+  if (facilityText !== undefined) {
+    if (Object.hasOwn(SYSLOG_FACILITIES, facilityText)) {
+      facility = facilityText as SyslogFacility;
+    } else {
+      problems.push(`SYSLOG_FACILITY: must be one of ${Object.keys(SYSLOG_FACILITIES).join(', ')}`);
+    }
+  }
+
+  const appName = read(env, 'SYSLOG_APP_NAME') ?? 'zorma';
+  if (!APP_NAME.test(appName)) {
+    problems.push('SYSLOG_APP_NAME: must be 1 to 48 printable ASCII characters without spaces');
+  }
+
+  if (problems.length > before || host === null) return null;
+  return Object.freeze({ host, port, facility, appName });
 }
 
 /**
