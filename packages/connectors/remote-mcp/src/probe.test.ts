@@ -146,6 +146,44 @@ describe('connection test', () => {
     expect(result.warnings?.map((w) => w.code)).toContain('tls_insecure');
   });
 
+  it('warns about plain http instead of TLS', async () => {
+    const plain = await startFakeRemoteMcp({ plainHttp: true });
+    try {
+      const result = await remoteMcpConnector.testConnection(
+        client(plain, undefined, { mode: 'insecure' }),
+        signal(),
+      );
+      expect(result.ok).toBe(true);
+      const codes = result.warnings?.map((w) => w.code);
+      expect(codes).toContain('plain_http');
+      expect(codes).not.toContain('tls_insecure');
+    } finally {
+      await plain.close();
+    }
+  });
+
+  it('reports an https URL on a plain http port as a network failure, not a certificate one', async () => {
+    const plain = await startFakeRemoteMcp({ plainHttp: true });
+    try {
+      const { RemoteMcpClient } = await import('./client.ts');
+      const c = new RemoteMcpClient({
+        endpoint: plain.url.replace(/^http:/, 'https:'),
+        tls: { mode: 'insecure' },
+        auth: { mode: 'token', headerName: 'Authorization', headerScheme: 'Bearer', token: 'x' },
+      });
+      clients.push(c);
+      const result = await remoteMcpConnector.testConnection(c, signal());
+      expect(result).toMatchObject({ ok: false, kind: 'network' });
+      expect(result.message).toMatch(
+        /does not speak TLS on this port \(ERR_SSL_WRONG_VERSION_NUMBER\)/,
+      );
+      expect(result.message).toMatch(/http:\/\//);
+      expect(plain.requests).toHaveLength(0);
+    } finally {
+      await plain.close();
+    }
+  });
+
   it('reports refused target addresses as network failures', async () => {
     const refused = client(fake, undefined, { ...fake.tls(), targets: 'public' });
     const guarded = await remoteMcpConnector.testConnection(refused, signal());

@@ -83,12 +83,23 @@ function urlProblem(raw: string): string | null {
   } catch {
     return 'Enter a full address such as https://mcp.example.com/mcp.';
   }
-  if (url.protocol !== 'https:') return 'The URL must start with https://.';
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    return 'The URL must start with https:// or http://.';
+  }
   if (url.username !== '' || url.password !== '') {
     return 'The URL must not contain a user name or password.';
   }
   if (value.includes('#')) return 'The URL must not contain a #fragment.';
   return null;
+}
+
+/** True for an `http://` endpoint, whose requests and token travel unencrypted. */
+export function isPlainHttpUrl(raw: string): boolean {
+  try {
+    return new URL(raw.trim()).protocol === 'http:';
+  } catch {
+    return false;
+  }
 }
 
 export interface ValidateOptions {
@@ -104,6 +115,9 @@ export function validateRemoteMcp(
   const errors: RemoteMcpErrors = {};
   const url = urlProblem(value.baseUrl);
   if (url) errors.baseUrl = url;
+  else if (value.auth === 'oauth' && isPlainHttpUrl(value.baseUrl)) {
+    errors.baseUrl = 'OAuth needs an https:// URL.';
+  }
 
   if (value.auth === 'token') {
     const token = value.token.trim();

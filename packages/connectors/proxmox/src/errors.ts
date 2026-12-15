@@ -1,4 +1,4 @@
-import { isUpstreamError, toolFailure } from '@zorma/connector-sdk';
+import { isNotTlsErrorCode, isUpstreamError, toolFailure } from '@zorma/connector-sdk';
 import type { ObservedCertificate, ToolErrorPayload, ToolResult } from '@zorma/connector-sdk';
 
 export type PveErrorCode =
@@ -170,6 +170,12 @@ export function toPveError(err: unknown): PveError {
         );
       case 'tls':
       case 'pin_mismatch': {
+        if (isNotTlsErrorCode(err.code)) {
+          return new PveError(
+            'tls_error',
+            `Proxmox VE does not speak TLS on this port (${err.code}). An administrator has to check the base URL and its port.`,
+          );
+        }
         const cert = err.certificate;
         return new PveError(
           'tls_error',

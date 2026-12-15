@@ -256,6 +256,40 @@ describe('transport', () => {
     expect(fake.requests).toHaveLength(0);
   });
 
+  it('forwards to a plain http endpoint, where certificate checks cannot apply', async () => {
+    const plain = await startFakeRemoteMcp({ plainHttp: true });
+    try {
+      expect(plain.url).toMatch(/^http:\/\//);
+      const client = track(createFakeRemoteClient(plain, undefined, { mode: 'system' }));
+      expect(client.plainHttp).toBe(true);
+      const res = await client.forward(post(ping));
+      expect(res.status).toBe(200);
+      expect(plain.received({ rpcMethod: 'ping' })[0]?.headers.authorization).toBe(
+        plain.credential(),
+      );
+
+      for (const mode of ['pinned', 'custom_ca'] as const) {
+        const strict = track(createFakeRemoteClient(plain, undefined, fake.tls(mode)));
+        const err = await strict.forward(post(ping)).catch((e: unknown) => e);
+        expect(isUpstreamError(err) && err.kind, mode).toBe('tls_config');
+      }
+      expect(plain.received({ rpcMethod: 'ping' })).toHaveLength(1);
+    } finally {
+      await plain.close();
+    }
+  });
+
+  it('refuses OAuth on a plain http endpoint', () => {
+    expect(
+      () =>
+        new RemoteMcpClient({
+          endpoint: 'http://127.0.0.1:1/mcp',
+          tls: { mode: 'system' },
+          auth: { mode: 'oauth' },
+        }),
+    ).toThrow(/OAuth needs an https/);
+  });
+
   it('enforces the TLS mode', async () => {
     const client = track(createFakeRemoteClient(fake, undefined, { mode: 'system' }));
     const err = await client.forward(post(ping)).catch((e: unknown) => e);

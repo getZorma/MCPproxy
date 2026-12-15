@@ -364,6 +364,39 @@ describe.skipIf(!hasTestDatabase())('remote MCP server, token mode (MySQL, fake 
     });
   });
 
+  describe('plain http upstream', () => {
+    it('forwards to an http:// server with the token, and warns in the connection test', async () => {
+      const plain = await startFakeRemoteMcp({ plainHttp: true });
+      try {
+        const base = input({ baseUrl: plain.url });
+        const instance = value(
+          await stack.services.instances.createInstance(stack.admin, {
+            ...base,
+            tls: { mode: 'system' },
+          }),
+        );
+        const bob = await user('bob-plain');
+        await grantWhole(instance, bob.actor);
+
+        const response = await reply({
+          bearer: bob.bearer,
+          slug: instance.slug,
+          body: toolCall('echo', { text: 'plain' }),
+        });
+        expect(response.status).toBe(200);
+        const [record] = plain.requests;
+        expect(record!.headers.authorization).toBe(plain.credential());
+        expect(JSON.stringify(record!.headers)).not.toContain(bob.bearer);
+
+        const probe = value(await stack.services.instances.probeExisting(stack.admin, instance.id));
+        expect(probe.ok).toBe(true);
+        expect(probe.warnings?.map((w) => w.code)).toContain('plain_http');
+      } finally {
+        await plain.close();
+      }
+    });
+  });
+
   describe('audit', () => {
     let instance: InstanceDto;
     let carol: Awaited<ReturnType<typeof user>>;
@@ -1175,13 +1208,23 @@ describe.skipIf(!hasTestDatabase())('remote MCP server, token mode (MySQL, fake 
       expect(Object.keys(error.fieldErrors ?? {})).toEqual(['secrets.token']);
     });
 
-    it('refuses a plain http URL', async () => {
-      const result = await stack.services.instances.createInstance(stack.admin, {
+    it('accepts a plain http URL with a token, but not with OAuth or another scheme', async () => {
+      const created = await stack.services.instances.createInstance(stack.admin, {
         ...input({ baseUrl: 'http://127.0.0.1:9/mcp' }),
       });
-      const error = failure(result);
-      expect(error.code).toBe(ErrorCode.ValidationFailed);
-      expect(Object.keys(error.fieldErrors ?? {})).toEqual(['config.baseUrl']);
+      expect(created.ok && created.value.config.baseUrl).toBe('http://127.0.0.1:9/mcp');
+
+      for (const overrides of [
+        { baseUrl: 'http://127.0.0.1:9/mcp', auth: 'oauth' },
+        { baseUrl: 'ftp://127.0.0.1:9/mcp' },
+      ]) {
+        const result = await stack.services.instances.createInstance(stack.admin, {
+          ...input(overrides, { token: undefined }),
+        });
+        const error = failure(result);
+        expect(error.code).toBe(ErrorCode.ValidationFailed);
+        expect(Object.keys(error.fieldErrors ?? {})).toEqual(['config.baseUrl']);
+      }
     });
 
     it.each([

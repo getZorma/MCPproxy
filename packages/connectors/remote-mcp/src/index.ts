@@ -9,6 +9,7 @@ export { PROBE_PROTOCOL_VERSION } from './probe.ts';
 export {
   checkRemoteMcpInput,
   isAllowedHeaderName,
+  isPlainHttp,
   remoteMcpConfigSchema,
   remoteMcpSecretSchema,
 } from './schema.ts';
@@ -30,6 +31,7 @@ export const remoteMcpConnector = defineConnector({
   configSchema: remoteMcpConfigSchema,
   secretSchema: remoteMcpSecretSchema,
   passthrough: true,
+  allowPlainHttp: true,
   checkInput: checkRemoteMcpInput,
   async createClient(cfg, secrets, tls, runtime): Promise<RemoteMcpClient> {
     return new RemoteMcpClient({

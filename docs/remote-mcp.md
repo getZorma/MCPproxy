@@ -8,7 +8,7 @@ Related: [Administrator guide](admin-guide.md) · [User guide](user-guide.md) ·
 
 The other connectors (Proxmox VE, Paperless-ngx) are written for one product. The gateway knows their tools, classifies each one as `read`, `write` or `destructive`, and calls the product's API itself.
 
-The Remote MCP server connector works the other way round. You register an **MCP server that exists already** (Streamable HTTP, `https://`). The gateway does not re-implement its tools. On the usual endpoint `/mcp/<slug>` it **passes MCP requests through one to one** and changes only the credentials:
+The Remote MCP server connector works the other way round. You register an **MCP server that exists already** (Streamable HTTP, `https://`, or `http://` with token authentication). The gateway does not re-implement its tools. On the usual endpoint `/mcp/<slug>` it **passes MCP requests through one to one** and changes only the credentials:
 
 - The caller's gateway token is checked and removed.
 - The credential of the remote server is added: a static token in a header, or an OAuth 2 access token that the gateway obtains and renews.
@@ -32,13 +32,26 @@ Read [Security](security.md#remote-mcp-servers-passthrough) before you grant acc
 
 ## What the remote server needs
 
-- A **Streamable HTTP** MCP endpoint on an `https://` URL, with the path (for example `https://mcp.example.com/mcp`). Plain `http://` is refused. The old HTTP+SSE transport is not supported.
+- A **Streamable HTTP** MCP endpoint on an `https://` URL, with the path (for example `https://mcp.example.com/mcp`). Plain `http://` works with token authentication only; see [Plain HTTP](#plain-http). The old HTTP+SSE transport is not supported.
 - Answers to `POST` (and, if it uses them, `GET` event streams and `DELETE`) that are `application/json` or `text/event-stream`. Every other content type on a successful answer is refused with `502`.
 - **No compression.** The gateway sends `accept-encoding: identity`. A server that answers with a `content-encoding` other than `identity` anyway gets `502`.
 - **No redirects** on the MCP endpoint. A `3xx` answer is not followed and becomes `502`. Enter the final URL.
-- A certificate the gateway trusts. The usual TLS options apply (system trust store, custom CA, pinned fingerprint, insecure); see [Administrator guide](admin-guide.md#connection-security-tls).
+- For `https://`, a certificate the gateway trusts. The usual TLS options apply (system trust store, custom CA, pinned fingerprint, insecure); see [Administrator guide](admin-guide.md#connection-security-tls).
 - For a **user's own server**, a public address, unless private targets are allowed in **Settings**.
 - For **OAuth**, the requirements in [OAuth 2](#oauth-2).
+
+
+### Plain HTTP
+
+Some MCP servers only offer plain HTTP, for example inside a container network or a home lab. Enter their URL with `http://` (for example `http://10.0.0.5:8080/mcp`). The rules:
+
+- **Token authentication only.** OAuth needs `https://`, as OAuth 2.1 requires.
+- **Nothing is encrypted.** Requests, answers and the token travel in clear text between the gateway and the server. Anyone on that network path can read the token and the tool calls and change them. Use it only on a network you trust, and prefer putting TLS in front of the server (Caddy, nginx, Traefik) with a pinned or custom-CA certificate.
+- **TLS settings do not apply.** **System trust store** and **insecure** are ignored. **Custom CA** and **pinned** refuse the connection, because they promise a certificate check that cannot happen.
+- The connection test warns "plain http" on every run.
+- For a **user's own server** the public-address rule still applies.
+
+If the test fails with "The server does not speak TLS on this port (ERR_SSL_WRONG_VERSION_NUMBER)", you entered `https://` for a port that speaks plain HTTP. Turning off TLS verification does not help. Use the server's https port, or `http://`.
 
 ## Add a server with an access token
 
@@ -91,7 +104,7 @@ The wizard and **Test now** speak MCP to the server with the stored credential:
 2. `notifications/initialized` and `tools/list`, to count the tools (a failure here is a warning, not an error).
 3. `DELETE` of the session the test opened, if the server created one.
 
-The test shows the server name, version, MCP protocol version and the number of tools. It warns when TLS verification is off. A server that rejects the credential (`401` or `403`), has no endpoint at that path (`404` or `405`), or does not answer like an MCP server fails the test.
+The test shows the server name, version, MCP protocol version and the number of tools. It warns when TLS verification is off or the server is reached over plain `http://`. A server that rejects the credential (`401` or `403`), has no endpoint at that path (`404` or `405`), or does not answer like an MCP server fails the test.
 
 For an OAuth server that is not authorized yet (and for the form before the server exists) only reachability is checked. After authorizing, the test uses the stored token. An OAuth server without a usable authorization fails the test and its health check ("Down").
 

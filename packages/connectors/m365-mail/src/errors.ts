@@ -1,4 +1,4 @@
-import { isUpstreamError, toolFailure } from '@zorma/connector-sdk';
+import { isNotTlsErrorCode, isUpstreamError, toolFailure } from '@zorma/connector-sdk';
 import type { ToolErrorPayload, ToolResult } from '@zorma/connector-sdk';
 
 export type M365ErrorCode =
@@ -162,11 +162,18 @@ export function toM365Error(err: unknown, upstreamName = 'Microsoft Graph'): M36
           `The answer of ${upstreamName} was too large. Narrow the request.`,
         );
       case 'tls':
-      case 'pin_mismatch':
+      case 'pin_mismatch': {
+        if (isNotTlsErrorCode(err.code)) {
+          return new M365Error(
+            'tls_error',
+            `${upstreamName} does not speak TLS on this port (${err.code}). An administrator must check the server address.`,
+          );
+        }
         return new M365Error(
           'tls_error',
           `The certificate of ${upstreamName} is not trusted (${err.code ?? 'verification failed'}). An administrator must check the server's TLS settings (Microsoft uses publicly trusted certificates; "system" is the right mode).`,
         );
+      }
       case 'redirect':
         return new M365Error('upstream_error', `${upstreamName} answered with a redirect.`);
       case 'invalid_url':

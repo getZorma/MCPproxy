@@ -3,11 +3,14 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:https';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestCertificates } from './test-certificates.ts';
+import { createServer as createHttpServer } from 'node:http';
 import {
   assertHttpsUrl,
+  assertUpstreamUrl,
   createUpstreamDispatcher,
   formatFingerprint,
   inspectPeerCertificate,
+  isNotTlsErrorCode,
   normalizeFingerprint,
   upstreamFetch,
   upstreamStream,
@@ -77,6 +80,20 @@ async function withDispatcher<T>(tls: UpstreamTls, fn: (d: UpstreamDispatcher) =
     return await fn(d);
   } finally {
     await d.close();
+  }
+}
+
+async function withPlainServer(fn: (base: string) => Promise<void>): Promise<void> {
+  const plain = createHttpServer((req, res) => {
+    req.resume();
+    req.on('end', () => res.writeHead(200).end(`plain ${req.method}`));
+  });
+  await new Promise<void>((resolve) => plain.listen(0, '127.0.0.1', resolve));
+  try {
+    await fn(`http://127.0.0.1:${(plain.address() as AddressInfo).port}`);
+  } finally {
+    plain.closeAllConnections();
+    await new Promise((resolve) => plain.close(resolve));
   }
 }
 
@@ -201,6 +218,65 @@ describe('upstreamFetch', () => {
       const err = await failure(upstreamFetch(d, { url: 'http://127.0.0.1:1/', method: 'GET' }));
       expect(err.kind).toBe('invalid_url');
     });
+  });
+
+  it('accepts plain http only with allowHttp', async () => {
+    expect(assertUpstreamUrl('http://127.0.0.1:8080/mcp', { allowHttp: true }).protocol).toBe(
+      'http:',
+    );
+    expect(() => assertUpstreamUrl('http://127.0.0.1:8080/mcp')).toThrow(/must use https:\/\//);
+    expect(() => assertUpstreamUrl('ftp://127.0.0.1/', { allowHttp: true })).toThrow(
+      /https:\/\/ or http:\/\//,
+    );
+    expect(() => assertUpstreamUrl('http://u:p@127.0.0.1/', { allowHttp: true })).toThrow(
+      /credentials/,
+    );
+    await withPlainServer(async (plainBase) => {
+      await withDispatcher({ mode: 'system' }, async (d) => {
+        const res = await upstreamFetch(d, {
+          url: `${plainBase}/x`,
+          method: 'GET',
+          allowHttp: true,
+        });
+        expect(res).toMatchObject({ status: 200, body: 'plain GET' });
+        const stream = await upstreamStream(d, {
+          url: `${plainBase}/x`,
+          method: 'POST',
+          allowHttp: true,
+        });
+        expect(await new Response(stream.body).text()).toBe('plain POST');
+      });
+      for (const strict of [
+        { mode: 'custom_ca', caPem: certs.ca.certPem },
+        { mode: 'pinned', fingerprintSha256: certs.leaf.fingerprintSha256 },
+      ] satisfies UpstreamTls[]) {
+        await withDispatcher(strict, async (d) => {
+          const err = await failure(
+            upstreamFetch(d, { url: `${plainBase}/x`, method: 'GET', allowHttp: true }),
+          );
+          expect(err.kind, strict.mode).toBe('tls_config');
+          expect(err.message).toMatch(/needs an https:\/\/ upstream URL/);
+        });
+      }
+    });
+  });
+
+  it('names a plain HTTP port behind an https URL instead of blaming the certificate', async () => {
+    await withPlainServer(async (plainBase) => {
+      const httpsUrl = `${plainBase.replace(/^http:/, 'https:')}/x`;
+      for (const mode of ['system', 'insecure'] as const) {
+        await withDispatcher({ mode }, async (d) => {
+          const err = await failure(upstreamFetch(d, { url: httpsUrl, method: 'GET' }));
+          expect(err.kind, mode).toBe('tls');
+          expect(isNotTlsErrorCode(err.code), mode).toBe(true);
+          expect(err.message).toMatch(/does not speak TLS on this port/);
+          expect(err.certificate).toBeUndefined();
+        });
+      }
+    });
+    expect(isNotTlsErrorCode('ERR_SSL_WRONG_VERSION_NUMBER')).toBe(true);
+    expect(isNotTlsErrorCode('SELF_SIGNED_CERT_IN_CHAIN')).toBe(false);
+    expect(isNotTlsErrorCode(undefined)).toBe(false);
   });
 
   it('does not follow redirects', async () => {

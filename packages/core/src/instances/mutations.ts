@@ -204,7 +204,7 @@ export function createMutations(deps: InstanceServiceDeps, mode: AccessMode = 'a
     if (!displayName.ok) return displayName;
     const config = parseWithSchema(def.configSchema, input.config, 'config');
     if (!config.ok) return config;
-    const urlProblem = checkBaseUrl(config.value);
+    const urlProblem = checkBaseUrl(def, config.value);
     if (urlProblem) return invalid('config.baseUrl', urlProblem);
     const secrets = parseWithSchema(def.secretSchema, input.secrets, 'secrets');
     if (!secrets.ok) return secrets;
@@ -384,7 +384,7 @@ export function createMutations(deps: InstanceServiceDeps, mode: AccessMode = 'a
       if (input.config !== undefined) {
         const config = parseWithSchema(def.configSchema, input.config, 'config');
         if (!config.ok) abort(config);
-        const urlProblem = checkBaseUrl(config.value);
+        const urlProblem = checkBaseUrl(def, config.value);
         if (urlProblem) abort(invalid('config.baseUrl', urlProblem));
         const diff = changedKeys(row.config, config.value);
         const configChanged = Object.keys(diff.after).length > 0;

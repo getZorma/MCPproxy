@@ -7,6 +7,7 @@ import {
   DEFAULT_HEADER_NAME,
   DEFAULT_HEADER_SCHEME,
   headerExample,
+  isPlainHttpUrl,
   type RemoteMcpAuth,
   type RemoteMcpErrors,
   type RemoteMcpFormValue,
@@ -77,9 +78,15 @@ export function RemoteMcpFields({
         <Label>MCP endpoint URL</Label>
         <Input placeholder="https://mcp.example.com/mcp" inputMode="url" spellCheck={false} />
         <p className="text-xs text-muted">
-          The full address of the remote MCP server (Streamable HTTP), including the path. Only
-          https is accepted.
+          The full address of the remote MCP server (Streamable HTTP), including the path. Use
+          https; plain http works with token authentication only.
         </p>
+        {isPlainHttpUrl(value.baseUrl) && (
+          <p className="text-xs text-warning" data-testid="remote-plain-http">
+            Plain http: requests, answers and the token travel unencrypted. Use it only on a trusted
+            network.
+          </p>
+        )}
         <FieldError>{errors.baseUrl}</FieldError>
       </TextField>
 

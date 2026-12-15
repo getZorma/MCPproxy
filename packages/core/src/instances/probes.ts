@@ -63,7 +63,7 @@ export function createProbes(deps: InstanceServiceDeps, mode: AccessMode = 'admi
     if (!def) return invalid('connectorType', 'Unknown connector type');
     const config = parseWithSchema(def.configSchema, input.config, 'config');
     if (!config.ok) return config;
-    const urlProblem = checkBaseUrl(config.value);
+    const urlProblem = checkBaseUrl(def, config.value);
     if (urlProblem) return invalid('config.baseUrl', urlProblem);
     const secrets = parseWithSchema(def.secretSchema, input.secrets, 'secrets');
     if (!secrets.ok) return secrets;

@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto';
+import { createServer as createHttpServer } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { createServer } from 'node:https';
-import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { Server } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import type { UpstreamTls } from '@zorma/connector-sdk';
 import { createTestCertificates } from '@zorma/connector-sdk/testing';
 import type { TestCertificates } from '@zorma/connector-sdk/testing';
 
 /**
- * In-process fake of a remote MCP server (Streamable HTTP) over HTTPS, for tests only. It speaks
+ * In-process fake of a remote MCP server (Streamable HTTP) over HTTPS (or plain HTTP with
+ * `plainHttp`), for tests only. It speaks
  * just enough of the protocol to exercise a pass-through: `initialize` (opens a session and sends
  * `Mcp-Session-Id`), `tools/list`, `tools/call` (tools `echo`, `slow`, `fail`), `ping`, JSON-RPC
  * batches, notifications (`202`), a `GET` event stream (`push()` writes to it), `DELETE` of a
@@ -40,6 +41,8 @@ export interface FakeRemoteMcpOptions {
   /** Protocol version the server answers with (default: the requested one). */
   protocolVersion?: string;
   certificates?: TestCertificates;
+  /** Serve plain HTTP instead of HTTPS (the certificates are then unused). */
+  plainHttp?: boolean;
 }
 
 /** One request the fake received. */
@@ -123,13 +126,16 @@ export class FakeRemoteMcp {
     this.tokens = new Set(options.tokens ?? [FAKE_MCP_TOKEN]);
     this.responseMode = options.responseMode ?? 'json';
     this.certificates = options.certificates ?? createTestCertificates();
-    this.#server = createServer(
-      { cert: this.certificates.leaf.certPem, key: this.certificates.leaf.keyPem },
-      (req, res) => void this.#handle(req, res),
-    );
+    const handler = (req: IncomingMessage, res: ServerResponse) => void this.#handle(req, res);
+    this.#server = options.plainHttp
+      ? createHttpServer(handler)
+      : createServer(
+          { cert: this.certificates.leaf.certPem, key: this.certificates.leaf.keyPem },
+          handler,
+        );
   }
 
-  /** Full endpoint URL, `https://127.0.0.1:<port>/mcp`. */
+  /** Full endpoint URL, `https://127.0.0.1:<port>/mcp` (`http://` with `plainHttp`). */
   get url(): string {
     return `${this.#url}${this.#options.path ?? '/mcp'}`;
   }
@@ -192,7 +198,8 @@ export class FakeRemoteMcp {
 
   async listen(): Promise<this> {
     await new Promise<void>((resolve) => this.#server.listen(0, '127.0.0.1', resolve));
-    this.#url = `https://127.0.0.1:${(this.#server.address() as AddressInfo).port}`;
+    const scheme = this.#options.plainHttp ? 'http' : 'https';
+    this.#url = `${scheme}://127.0.0.1:${(this.#server.address() as AddressInfo).port}`;
     return this;
   }
 

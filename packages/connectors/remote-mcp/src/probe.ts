@@ -3,6 +3,7 @@ import {
   formatFingerprint,
   inspectPeerCertificate,
   isUpstreamAuthorizationRequired,
+  isNotTlsErrorCode,
   isUpstreamError,
 } from '@zorma/connector-sdk';
 import type {
@@ -399,6 +400,14 @@ function certText(c: ObservedCertificate): string {
 }
 
 function tlsWarning(client: RemoteMcpClient, warnings: ProbeWarning[]): void {
+  if (client.plainHttp) {
+    warnings.push({
+      code: 'plain_http',
+      message:
+        'The server is reached over plain http://: requests, answers and the token travel unencrypted. Use https:// unless the network path is trusted.',
+    });
+    return;
+  }
   if (client.tls.mode !== 'insecure') return;
   const certificate = client.observedCertificate();
   warnings.push({
@@ -420,6 +429,13 @@ async function toProbeFailure(
   switch (err.kind) {
     case 'tls':
     case 'pin_mismatch': {
+      if (isNotTlsErrorCode(err.code)) {
+        // No certificate involved: the TLS settings cannot help, so this is no `tls` failure.
+        return new ProbeFailure(
+          'network',
+          `The server does not speak TLS on this port (${err.code}). Check the address and port; if the server only offers plain HTTP, enter the URL with http://.`,
+        );
+      }
       const certificate =
         err.certificate ??
         (

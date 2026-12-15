@@ -14,7 +14,9 @@ export type UpstreamTargets = 'any' | 'public';
 
 /**
  * Gateway-level TLS settings for gateway → upstream connections. Not part of a connector's
- * own config schema. Plain `http://` upstreams are refused by the gateway.
+ * own config schema. Plain `http://` upstreams are refused by the gateway unless the connector
+ * sets `allowPlainHttp`; on such a connection the TLS settings do not apply ("pinned" and
+ * "custom_ca" refuse to connect).
  */
 export interface UpstreamTls {
   mode: TlsMode;
@@ -136,6 +138,13 @@ export interface ConnectorDefinition<Cfg extends z.ZodObject, Sec extends z.ZodO
    * credential to another server. Each must be a key of `configSchema`. Default `['baseUrl']`.
    */
   endpointKeys?: readonly string[];
+  /**
+   * Accept a plain `http://` `config.baseUrl` as well as `https://`. For connectors whose
+   * upstreams often run without TLS on a trusted network (a remote MCP server). The gateway checks
+   * the scheme on create, update and probe; the connector must pass `allowHttp` to the SDK's URL
+   * and request helpers itself. Default `false`: `https://` only.
+   */
+  allowPlainHttp?: boolean;
   /**
    * Called with the stored config and the config an admin wants to save. Returns a short phrase
    * (for example "loosen the allowed recipients") when the change widens what the connector may

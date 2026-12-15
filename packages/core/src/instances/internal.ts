@@ -2,7 +2,7 @@ import { isIP } from 'node:net';
 import type { SealedSecret, SecretBox } from '@zorma/auth';
 import {
   AddressNotAllowedError,
-  assertHttpsUrl,
+  assertUpstreamUrl,
   bareHost,
   isAddressNotAllowed,
   isUpstreamError,
@@ -358,22 +358,28 @@ export function checkCrossField(
 }
 
 /**
- * Upstream URLs must be `https://` without embedded credentials. Connectors keep their endpoint
- * in `config.baseUrl`; a connector without that key is not checked. The rule itself is
- * `assertHttpsUrl` from `@zorma/connector-sdk` (the one place that refuses plain `http://`); this
- * applies it to dashboard input on create, update and probe, and the SDK's HTTP transport applies
- * it again to every outgoing request.
+ * Upstream URLs must be `https://` (or `http://` for a connector with `allowPlainHttp`) without
+ * embedded credentials. Connectors keep their endpoint in `config.baseUrl`; a connector without
+ * that key is not checked. The rule itself is `assertUpstreamUrl` from `@zorma/connector-sdk`
+ * (the one place that refuses plain `http://`); this applies it to dashboard input on create,
+ * update and probe, and the SDK's HTTP transport applies it again to every outgoing request.
  */
-export function checkBaseUrl(config: Record<string, unknown>): string | null {
+export function checkBaseUrl(
+  def: Pick<AnyConnectorDefinition, 'allowPlainHttp'>,
+  config: Record<string, unknown>,
+): string | null {
   const value = config.baseUrl;
   if (value === undefined) return null;
   if (typeof value !== 'string') return 'Base URL must be a string';
+  const allowHttp = def.allowPlainHttp === true;
   try {
-    assertHttpsUrl(value);
+    assertUpstreamUrl(value, { allowHttp });
   } catch (error) {
     if (!isUpstreamError(error)) throw error;
     return error.message.startsWith('Upstream URL must use https')
-      ? 'Base URL must use https://'
+      ? allowHttp
+        ? 'Base URL must use https:// or http://'
+        : 'Base URL must use https://'
       : error.message.replace(/^Upstream URL/, 'Base URL');
   }
   return null;
