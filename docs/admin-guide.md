@@ -96,7 +96,9 @@ These options only concern the connection from the gateway to the upstream serve
 
 "TLS unverified" is the badge the dashboard shows next to a server in **insecure** mode, and a banner on **Servers** lists such servers. With verification off the traffic is encrypted, but the gateway cannot tell whether it talks to the real server. Anyone on that network path can read the API token and send commands, including destructive ones. Creating a server in this mode, or switching to it later, needs a fresh confirmation and an explicit acknowledgement.
 
-Plain `http://` is never accepted. The gateway does not read `NODE_TLS_REJECT_UNAUTHORIZED`.
+Plain `http://` is refused, with one exception: a [remote MCP server](remote-mcp.md#plain-http) with token authentication may use an `http://` URL. The gateway does not read `NODE_TLS_REJECT_UNAUTHORIZED`.
+
+A test that fails with "does not speak TLS on this port" (`ERR_SSL_WRONG_VERSION_NUMBER`) is no certificate problem, and no TLS mode fixes it: the server answers with plain HTTP on that port. Check the port in the URL, or use the server's https port.
 
 ### 3. Test
 

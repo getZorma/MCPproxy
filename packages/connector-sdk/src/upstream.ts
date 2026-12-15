@@ -70,27 +70,43 @@ export function isUpstreamError(value: unknown): value is UpstreamError {
   return value instanceof UpstreamError;
 }
 
+export interface UpstreamUrlOptions {
+  /**
+   * Also accept plain `http://`. Only for connectors whose upstreams commonly run without TLS
+   * (see `ConnectorDefinition.allowPlainHttp`); everything sent, credentials included, then
+   * travels unencrypted.
+   */
+  allowHttp?: boolean;
+}
+
 /**
- * Parses an upstream URL and refuses everything but `https:` (plain `http://` upstreams are not
- * allowed), credentials in the URL, query strings and fragments.
+ * Parses an upstream URL and refuses everything but `https:` (plain `http:` only with
+ * `allowHttp`) and credentials in the URL.
  */
-export function assertHttpsUrl(input: string | URL): URL {
+export function assertUpstreamUrl(input: string | URL, options: UpstreamUrlOptions = {}): URL {
   let url: URL;
   try {
     url = new URL(input);
   } catch {
     throw new UpstreamError('invalid_url', 'Upstream URL is not a valid absolute URL');
   }
-  if (url.protocol !== 'https:') {
+  if (url.protocol !== 'https:' && !(options.allowHttp === true && url.protocol === 'http:')) {
     throw new UpstreamError(
       'invalid_url',
-      `Upstream URL must use https:// (got ${url.protocol}//)`,
+      options.allowHttp === true
+        ? `Upstream URL must use https:// or http:// (got ${url.protocol}//)`
+        : `Upstream URL must use https:// (got ${url.protocol}//)`,
     );
   }
   if (url.username || url.password) {
     throw new UpstreamError('invalid_url', 'Upstream URL must not contain credentials');
   }
   return url;
+}
+
+/** {@link assertUpstreamUrl} without `allowHttp`: `https://` only. */
+export function assertHttpsUrl(input: string | URL): URL {
+  return assertUpstreamUrl(input);
 }
 
 /** Normalises a SHA-256 fingerprint (`AB:CD:…`, spaces, upper case) to 64 lowercase hex digits. */
@@ -178,6 +194,29 @@ function errorCode(err: unknown): string | undefined {
 /** True for certificate verification and TLS handshake error codes. */
 export function isTlsErrorCode(code: string | undefined): boolean {
   return code !== undefined && TLS_ERROR_CODE.test(code);
+}
+
+/**
+ * OpenSSL codes for a peer that did not answer the TLS handshake with TLS at all, typically a
+ * plain HTTP server on the port (`ERR_SSL_WRONG_VERSION_NUMBER`). No certificate setting can fix
+ * these; the address or port is wrong, or the server does not offer TLS.
+ */
+const NOT_TLS_ERROR_CODES = new Set([
+  'ERR_SSL_WRONG_VERSION_NUMBER',
+  'ERR_SSL_PACKET_LENGTH_TOO_LONG',
+  'ERR_SSL_HTTP_REQUEST',
+]);
+
+/** True when the peer does not speak TLS on the port (see {@link NOT_TLS_ERROR_CODES}). */
+export function isNotTlsErrorCode(code: string | undefined): boolean {
+  return code !== undefined && NOT_TLS_ERROR_CODES.has(code);
+}
+
+/** The message of a `tls` `UpstreamError` for `code`. */
+function tlsFailureMessage(code: string | undefined): string {
+  return isNotTlsErrorCode(code)
+    ? `Upstream does not speak TLS on this port (${code}); check the address and port, it may be a plain HTTP server`
+    : `TLS verification failed (${code})`;
 }
 
 export interface InspectOptions {
@@ -359,6 +398,11 @@ export function createUpstreamDispatcher(
           callback(err ?? new Error('connect failed'), null);
           return;
         }
+        if (isNotTlsErrorCode(code)) {
+          // No handshake happened, so there is no certificate to read.
+          callback(new UpstreamError('tls', tlsFailureMessage(code), { code, cause: err }), null);
+          return;
+        }
         // Verification failed: read the presented certificate so callers can show it.
         const host = bareHost(opts.hostname);
         const target = `https://${host.includes(':') ? `[${host}]` : host}:${opts.port || 443}/`;
@@ -374,7 +418,7 @@ export function createUpstreamDispatcher(
           .then(
             (certificate) => {
               callback(
-                new UpstreamError('tls', `TLS verification failed (${code})`, {
+                new UpstreamError('tls', tlsFailureMessage(code), {
                   code,
                   certificate,
                   cause: err,
@@ -391,7 +435,22 @@ export function createUpstreamDispatcher(
         callback(addressNotAllowed(), null);
         return;
       }
-      if (socket instanceof TLSSocket) {
+      if (!(socket instanceof TLSSocket)) {
+        // A plain `http://` connection (only for connectors that allow it). A pinned certificate
+        // or a custom CA promises verification that a connection without TLS cannot deliver.
+        if (tls.mode === 'pinned' || tls.mode === 'custom_ca') {
+          socket.destroy();
+          callback(
+            new UpstreamError(
+              'tls_config',
+              `TLS mode "${tls.mode}" needs an https:// upstream URL`,
+              { code: 'TLS_MODE_NEEDS_HTTPS' },
+            ),
+            null,
+          );
+          return;
+        }
+      } else {
         const cert = socket.getPeerX509Certificate();
         const described = cert ? describeCertificate(cert) : undefined;
         if (tls.mode === 'pinned' && described?.fingerprintSha256 !== tls.fingerprintSha256) {
@@ -430,6 +489,8 @@ export function createUpstreamDispatcher(
 
 export interface UpstreamRequest {
   url: string | URL;
+  /** Accept a plain `http://` URL (see {@link assertUpstreamUrl}). */
+  allowHttp?: boolean;
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   headers?: Record<string, string>;
   /** Request body; binary payloads (e.g. multipart uploads) are sent as given. */
@@ -466,7 +527,7 @@ function classify(err: unknown, timedOut: boolean, aborted: boolean): UpstreamEr
   if (findCause(err, (e) => (isAddressNotAllowed(e) ? e : undefined))) return addressNotAllowed();
   const code = findCause(err, errorCode);
   if (isTlsErrorCode(code)) {
-    return new UpstreamError('tls', `TLS verification failed (${code})`, { code });
+    return new UpstreamError('tls', tlsFailureMessage(code), { code });
   }
   if (
     code === 'UND_ERR_CONNECT_TIMEOUT' ||
@@ -482,14 +543,14 @@ function classify(err: unknown, timedOut: boolean, aborted: boolean): UpstreamEr
 }
 
 /**
- * Performs one HTTPS request through an upstream dispatcher (undici `request`, so no fetch
+ * Performs one HTTPS request (plain HTTP with `allowHttp`) through an upstream dispatcher (undici `request`, so no fetch
  * "bad port" list applies). Redirects are never followed (a 3xx is an error), the body is capped at `maxResponseBytes`, and `signal` plus `timeoutMs` abort it.
  */
 export async function upstreamFetch(
   upstream: UpstreamDispatcher,
   req: UpstreamRequest,
 ): Promise<UpstreamResponse> {
-  const url = assertHttpsUrl(req.url);
+  const url = assertUpstreamUrl(req.url, { allowHttp: req.allowHttp === true });
   const cap = req.maxResponseBytes ?? 8 * 1024 * 1024;
   const timeoutSignal = AbortSignal.timeout(req.timeoutMs ?? 30_000);
   const signal = req.signal ? AbortSignal.any([req.signal, timeoutSignal]) : timeoutSignal;
@@ -557,6 +618,8 @@ export async function upstreamFetch(
 
 export interface UpstreamStreamRequest {
   url: string | URL;
+  /** Accept a plain `http://` URL (see {@link assertUpstreamUrl}). */
+  allowHttp?: boolean;
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   headers?: Record<string, string>;
   /** Request body, sent as given. */
@@ -591,7 +654,7 @@ function flattenHeaders(raw: Dispatcher.ResponseData['headers']): Record<string,
 /**
  * The streaming sibling of {@link upstreamFetch}, for responses that may be long-lived (MCP
  * server-sent event streams) or must not be buffered. Same dispatcher, so the TLS mode and the
- * target-address policy apply unchanged; https only; redirects are never followed (a 3xx is an
+ * target-address policy apply unchanged; https only unless `allowHttp`; redirects are never followed (a 3xx is an
  * error). Only the wait for the response headers has a deadline: there is no overall deadline, no
  * idle timeout between body chunks (undici's default would end a quiet event stream) and no size
  * cap. The caller bounds the exchange through `signal`.
@@ -600,7 +663,7 @@ export async function upstreamStream(
   upstream: UpstreamDispatcher,
   req: UpstreamStreamRequest,
 ): Promise<UpstreamStreamResponse> {
-  const url = assertHttpsUrl(req.url);
+  const url = assertUpstreamUrl(req.url, { allowHttp: req.allowHttp === true });
   if (req.signal?.aborted) throw new UpstreamError('aborted', 'Request was aborted');
   const headersTimeoutMs = req.headersTimeoutMs ?? 30_000;
   const headerDeadline = new AbortController();

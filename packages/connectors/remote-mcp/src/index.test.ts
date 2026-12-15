@@ -29,11 +29,15 @@ describe('remote MCP connector definition', () => {
     expect(remoteMcpSecretSchema.parse({})).toEqual({});
   });
 
-  it('accepts only plain https endpoints', () => {
+  it('accepts only https and http endpoints without fragment or credentials', () => {
     const ok = (baseUrl: string) => remoteMcpConfigSchema.safeParse({ baseUrl }).success;
     expect(ok('https://mcp.example.com/mcp')).toBe(true);
     expect(ok('https://mcp.example.com:8443/v1/mcp?tenant=a')).toBe(true);
-    expect(ok('http://mcp.example.com/mcp')).toBe(false);
+    expect(ok('http://mcp.example.com/mcp')).toBe(true);
+    expect(ok('http://10.0.0.5:8080/mcp')).toBe(true);
+    expect(ok('ftp://mcp.example.com/mcp')).toBe(false);
+    expect(ok('ws://mcp.example.com/mcp')).toBe(false);
+    expect(ok('http://user:pass@mcp.example.com/mcp')).toBe(false);
     expect(ok('https://mcp.example.com/mcp#frag')).toBe(false);
     expect(ok('https://user:pass@mcp.example.com/mcp')).toBe(false);
     expect(ok('not a url')).toBe(false);
@@ -93,5 +97,14 @@ describe('remote MCP connector definition', () => {
     expect(
       checkRemoteMcpInput({ ...oauth, oauthClientId: 'client' }, { oauthClientSecret: 's3cr3t' }),
     ).toBeNull();
+  });
+
+  it('allows plain http for token authentication only', () => {
+    expect(remoteMcpConnector.allowPlainHttp).toBe(true);
+    const cfg = remoteMcpConfigSchema.parse({ baseUrl: 'http://10.0.0.5:8080/mcp' });
+    expect(checkRemoteMcpInput(cfg, { token: 'abc' })).toBeNull();
+    expect(checkRemoteMcpInput({ ...cfg, auth: 'oauth' }, {})).toEqual({
+      'config.baseUrl': ['OAuth needs an https:// URL'],
+    });
   });
 });

@@ -1,4 +1,4 @@
-import { isUpstreamError, toolFailure } from '@zorma/connector-sdk';
+import { isNotTlsErrorCode, isUpstreamError, toolFailure } from '@zorma/connector-sdk';
 import type { ObservedCertificate, ToolErrorPayload, ToolResult } from '@zorma/connector-sdk';
 
 /**
@@ -97,6 +97,12 @@ export function toEmailError(err: unknown): EmailError {
         return new EmailError('too_large', 'The mail server answer was too large.');
       case 'tls':
       case 'pin_mismatch': {
+        if (isNotTlsErrorCode(err.code)) {
+          return new EmailError(
+            'tls_error',
+            `The mail server does not speak TLS on this port (${err.code}). An administrator has to check the instance address and port.`,
+          );
+        }
         const cert = err.certificate;
         return new EmailError(
           'tls_error',

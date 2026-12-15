@@ -11,6 +11,7 @@ import {
   describeChange,
   EMPTY_REMOTE_MCP,
   headerExample,
+  isPlainHttpUrl,
   normalizeScopes,
   REMOTE_MCP_TYPE,
   remoteMcpErrorsFrom,
@@ -149,7 +150,7 @@ describe('validation', () => {
   it.each([
     ['', 'required'],
     ['mcp.example.com/mcp', 'full address'],
-    ['http://mcp.example.com/mcp', 'https'],
+    ['ftp://mcp.example.com/mcp', 'https'],
     ['https://user:pw@mcp.example.com/mcp', 'user name'],
     ['https://mcp.example.com/mcp#x', 'fragment'],
   ])('refuses the endpoint %j', (baseUrl, fragment) => {
@@ -157,6 +158,18 @@ describe('validation', () => {
     expect(errors.baseUrl).toContain(fragment);
     // The connector refuses the same input.
     expect(remoteMcpConfigSchema.safeParse({ baseUrl }).success).toBe(false);
+  });
+
+  it('accepts plain http with a token but not with OAuth, like the connector', () => {
+    const baseUrl = 'http://10.0.0.5:8080/mcp';
+    expect(isPlainHttpUrl(baseUrl)).toBe(true);
+    expect(isPlainHttpUrl('https://mcp.example.com/mcp')).toBe(false);
+    expect(validateRemoteMcp(token({ baseUrl }), { requireToken: true })).toEqual({});
+    expect(validateRemoteMcp(oauth({ baseUrl }), { requireToken: true }).baseUrl).toContain(
+      'OAuth needs an https://',
+    );
+    const cfg = remoteMcpConfigSchema.parse({ baseUrl, auth: 'oauth' });
+    expect(checkRemoteMcpInput(cfg, {})).toHaveProperty(['config.baseUrl']);
   });
 
   it('requires the token only when asked to', () => {

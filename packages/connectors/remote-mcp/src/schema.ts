@@ -61,15 +61,24 @@ function isPlainEndpoint(value: string): boolean {
   }
 }
 
+/** True for an `http://` (unencrypted) endpoint. */
+export function isPlainHttp(value: string): boolean {
+  try {
+    return new URL(value).protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 export const remoteMcpConfigSchema = z.object({
   baseUrl: z
-    .url({ protocol: /^https$/, error: 'Must be an https:// URL' })
+    .url({ protocol: /^https?$/, error: 'Must be an https:// or http:// URL' })
     .max(2048)
     .refine(isPlainEndpoint, 'The URL must not contain a #fragment or credentials')
     .meta({
       title: 'MCP endpoint URL',
       description:
-        'Full address of the remote MCP server (Streamable HTTP), including the path, e.g. https://mcp.example.com/mcp.',
+        'Full address of the remote MCP server (Streamable HTTP), including the path, e.g. https://mcp.example.com/mcp. Plain http:// works with token authentication only and sends the token unencrypted.',
     }),
   auth: z.enum(['token', 'oauth']).default('token').meta({
     title: 'Authentication',
@@ -146,6 +155,9 @@ export function checkRemoteMcpInput(
   secrets: RemoteMcpSecrets,
 ): Record<string, string[]> | null {
   const errors: Record<string, string[]> = {};
+  if (cfg.auth === 'oauth' && isPlainHttp(cfg.baseUrl)) {
+    errors['config.baseUrl'] = ['OAuth needs an https:// URL'];
+  }
   if (cfg.auth === 'token') {
     if (!secrets.token) errors['secrets.token'] = ['Required for token authentication'];
   } else if (secrets.oauthClientSecret && cfg.oauthClientId === '') {

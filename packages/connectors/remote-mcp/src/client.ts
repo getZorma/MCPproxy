@@ -1,5 +1,5 @@
 import {
-  assertHttpsUrl,
+  assertUpstreamUrl,
   createUpstreamDispatcher,
   passthroughRequestHeaders,
   UpstreamAuthorizationRequiredError,
@@ -85,8 +85,12 @@ export class RemoteMcpClient implements PassthroughClient {
   readonly #upstream: UpstreamDispatcher;
 
   constructor(options: RemoteMcpClientOptions) {
-    this.endpoint = assertHttpsUrl(options.endpoint);
+    this.endpoint = assertUpstreamUrl(options.endpoint, { allowHttp: true });
     const auth = options.auth;
+    // OAuth tokens and the sign-in flow need TLS (OAuth 2.1); the form refuses this already.
+    if (auth.mode === 'oauth' && this.endpoint.protocol !== 'https:') {
+      throw new Error('OAuth needs an https:// endpoint');
+    }
     if (auth.mode === 'token') {
       // Messages name the field only; the values are secrets or would end up in a header line.
       if (!isAllowedHeaderName(auth.headerName)) throw new Error('Invalid credential header name');
@@ -111,9 +115,14 @@ export class RemoteMcpClient implements PassthroughClient {
     return this.#auth.mode === 'token' || this.#auth.accessTokens !== undefined;
   }
 
-  /** `https://host:port` of the endpoint. */
+  /** `https://host:port` (or `http://…`) of the endpoint. */
   get origin(): string {
     return this.endpoint.origin;
+  }
+
+  /** True when the endpoint is plain `http://`: requests and the credential travel unencrypted. */
+  get plainHttp(): boolean {
+    return this.endpoint.protocol === 'http:';
   }
 
   observedCertificate(): ObservedCertificate | undefined {
@@ -134,6 +143,7 @@ export class RemoteMcpClient implements PassthroughClient {
     const send = async (credential: string | undefined): Promise<PassthroughResponse> => {
       const res = await upstreamStream(this.#upstream, {
         url: this.endpoint,
+        allowHttp: true,
         method: request.method,
         headers:
           credential === undefined ? headers : { ...headers, [this.#credentialHeader]: credential },

@@ -1,4 +1,4 @@
-import { isUpstreamError, toolFailure } from '@zorma/connector-sdk';
+import { isNotTlsErrorCode, isUpstreamError, toolFailure } from '@zorma/connector-sdk';
 import type { ObservedCertificate, ToolErrorPayload, ToolResult } from '@zorma/connector-sdk';
 
 export type PaperlessErrorCode =
@@ -169,6 +169,12 @@ export function toPaperlessError(err: unknown): PaperlessError {
         );
       case 'tls':
       case 'pin_mismatch': {
+        if (isNotTlsErrorCode(err.code)) {
+          return new PaperlessError(
+            'tls_error',
+            `Paperless-ngx does not speak TLS on this port (${err.code}). An administrator has to check the base URL and its port.`,
+          );
+        }
         const cert = err.certificate;
         return new PaperlessError(
           'tls_error',
