@@ -6,7 +6,7 @@ A self-hosted MCP gateway with a web dashboard.
 
 MCP clients such as Claude Code, Cursor or VS Code need credentials for the systems they work with. Handing every user or agent a shared API token for, say, a Proxmox cluster gives them all the same rights and leaves no record of who did what. This gateway sits in between. An administrator enters the upstream credential once. Users get **personal tokens** and **grants**: per server, up to a risk level, or per tool. The gateway shows each client only the tools its token may use, checks every call again, and writes every call to an audit log.
 
-One Next.js app serves the dashboard and the MCP endpoints. MySQL 8.4 stores everything. The built-in connectors are **Proxmox VE**, **E-mail (IMAP/SMTP)**, **Paperless-ngx** and **Microsoft 365 Mail**; a fifth kind of server registers an **existing remote MCP server** and passes requests through to it.
+One Next.js app serves the dashboard and the MCP endpoints. MySQL 8.4 stores everything. The built-in connectors are **Proxmox VE**, **E-mail (IMAP/SMTP)**, **Paperless-ngx**, **Microsoft 365 Mail** and **PatchMon**; a sixth kind of server registers an **existing remote MCP server** and passes requests through to it.
 
 ## Features
 
@@ -17,6 +17,7 @@ One Next.js app serves the dashboard and the MCP endpoints. MySQL 8.4 stores eve
 - **E-mail connector.** 15 tools: 5 read, 5 write, 5 destructive. Reads and organises one mailbox over IMAP (folders, messages, attachments, flags, move, copy, drafts) and optionally sends over SMTP. Both connections are always encrypted. Sending, replying, forwarding and deleting use the two-step confirmation, and everything that comes out of a message is labelled as untrusted content. See [docs/email.md](docs/email.md).
 - **Paperless-ngx connector.** 13 tools: 6 read, 5 write, 2 destructive. Search and read documents, file them (tags, correspondent, type, custom fields, notes), upload, change many at once, manage labels. Destructive tools use the same two-step confirmation. See [docs/paperless.md](docs/paperless.md).
 - **Microsoft 365 Mail connector.** 17 tools: 6 read, 6 write, 5 destructive. Read, search, file and send mail in Exchange Online user and shared mailboxes through Microsoft Graph, with rights per mailbox, recipient rules, text from PDF/DOCX attachments and mail bodies kept out of the audit log. See [docs/m365-mail.md](docs/m365-mail.md).
+- **PatchMon connector.** 7 tools: 6 read, 1 destructive. Which Linux hosts need (security) updates or a reboot, which stopped reporting, the packages, reports and agent jobs of one host, an estate-wide summary, and removing decommissioned hosts with the two-step confirmation. See [docs/patchmon.md](docs/patchmon.md).
 - **Grants and caps.** Users and groups get grants per server: the whole server, every tool up to a risk level (`read` < `write` < `destructive`), or single tools, with an optional expiry. Per server there is a risk cap and a switch for every tool. Access is denied by default; caps win over grants.
 - **Personal access tokens.** Bearer tokens with a mandatory expiry, an optional risk limit and an optional restriction to chosen servers. Shown once, stored as a hash, revocable and rotatable (rotation keeps the expiry). Administrators create the tokens of service accounts.
 - **Roles.** `admin` manages the dashboard and has no MCP access by itself; `user`. Accounts are people or service accounts (no sign-in; tokens for automation).
@@ -118,6 +119,7 @@ packages/
   connectors/email/       the e-mail connector (IMAP and SMTP, tools, test fakes)
   connectors/paperless/   the Paperless-ngx connector (tools, permission mapping, test fake)
   connectors/m365-mail/   the Microsoft 365 Mail connector (Graph client, tools, attachment extraction, test fake)
+  connectors/patchmon/    the PatchMon connector (Integration API client, tools, scope probe, test fake)
   connectors/remote-mcp/  the remote MCP server connector (passthrough client, probe, test fake)
   db/                     Drizzle schema, migrations, migrate script
   auth/                   passwords, TOTP, sessions, tokens, secret encryption, policy
@@ -161,6 +163,7 @@ compose.release.yaml      the stack setup.sh installs (embedded into the release
 | [docs/email.md](docs/email.md)               | Preparing a mailbox, settings, TLS, the tool reference and the risks of reading mail      |
 | [docs/paperless.md](docs/paperless.md)       | Preparing Paperless-ngx, TLS options, and the tool reference                              |
 | [docs/m365-mail.md](docs/m365-mail.md)       | Preparing Microsoft 365 (app, Exchange RBAC), mailboxes and rights, and the tool reference |
+| [docs/patchmon.md](docs/patchmon.md)         | Preparing a PatchMon API credential, TLS options, and the tool reference                  |
 | [docs/remote-mcp.md](docs/remote-mcp.md)     | Remote MCP servers: adding one, OAuth, how requests are passed through, limits, errors    |
 | [docs/security.md](docs/security.md)         | Threat model, token and two-factor advice, what is logged                                 |
 | [docs/deployment.md](docs/deployment.md)     | Operators: Docker Compose, reverse proxy requirements, backup, upgrade, go-live checklist |
@@ -170,12 +173,13 @@ compose.release.yaml      the stack setup.sh installs (embedded into the release
 
 - **Single replica.** One application instance only. Rate limits, confirmation tokens and caches live in the process.
 - **Bearer tokens only, towards the gateway.** Clients cannot sign in to the gateway with OAuth. A personal access token is a long-lived secret that works from anywhere until it expires or is revoked. (The gateway itself can use OAuth towards a remote MCP server.)
-- **Four built-in connectors and the remote MCP connector.** Proxmox VE, E-mail (IMAP/SMTP), Paperless-ngx and Microsoft 365 Mail, plus the passthrough connector for existing MCP servers. Connectors are compiled in; there is no plugin loading.
+- **Five built-in connectors and the remote MCP connector.** Proxmox VE, E-mail (IMAP/SMTP), Paperless-ngx, Microsoft 365 Mail and PatchMon, plus the passthrough connector for existing MCP servers. Connectors are compiled in; there is no plugin loading.
 - **Remote MCP servers are all-or-nothing.** The gateway cannot classify their tools, so there are no per-tool grants, switches or risk caps for them, and only `tools/call` is audited. One shared credential or OAuth sign-in per server. See [docs/remote-mcp.md](docs/remote-mcp.md#known-limitations).
 - **Proxmox VE 9.x is the target;** 8.x is best effort. The connector has been tested against a fake of the Proxmox API that is checked against the official API schema, **not yet against a real Proxmox cluster**.
 - **E-mail connector tested against fakes only.** It has been tested against in-process fake IMAP and SMTP servers, **not yet against real mail providers**. It signs in with a password (an app password where the provider has them); OAuth2 is not supported. Sending is plain text only. See [docs/email.md](docs/email.md#known-limitations).
 - **Paperless-ngx connector (REST API version 9)** is tested against a fake and once by hand against Paperless-ngx 3.6.0, not yet against other versions or in production use.
 - **Microsoft 365 Mail connector tested against fakes only.** It has been tested against a fake of Entra ID and Microsoft Graph, **not yet against a real tenant**.
+- **PatchMon connector** is tested against a fake and once by hand against PatchMon 2.1.8 with synthetic hosts, not yet with real agents or in production use. PatchMon's Integration API is read-only apart from deleting hosts, so the connector cannot start patch runs. See [docs/patchmon.md](docs/patchmon.md#known-limitations).
 - **Shared upstream credential.** All users of a server act through one credential (an API token, for e-mail one mailbox login, for Microsoft 365 one app registration, or the account of a remote server's OAuth sign-in). The gateway is the only authorization boundary. Use a least-privilege token or a dedicated mailbox. See [docs/security.md](docs/security.md).
 - **No master key rotation.** Replacing the key makes stored secrets and authenticators unreadable, so the app refuses to start with a key that does not fit the data.
 - **MySQL 8.4 only.** No MariaDB, no other database.

@@ -223,6 +223,9 @@ importers:
       '@zorma/connector-paperless':
         specifier: workspace:*
         version: link:../../packages/connectors/paperless
+      '@zorma/connector-patchmon':
+        specifier: workspace:*
+        version: link:../../packages/connectors/patchmon
       '@zorma/connector-proxmox':
         specifier: workspace:*
         version: link:../../packages/connectors/proxmox
@@ -397,6 +400,18 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  packages/connectors/patchmon:
+    dependencies:
+      '@zorma/connector-sdk':
+        specifier: workspace:*
+        version: link:../../connector-sdk
+      '@zorma/shared':
+        specifier: workspace:*
+        version: link:../../shared
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
   packages/connectors/proxmox:
     dependencies:
       '@zorma/connector-sdk':
@@ -441,6 +456,9 @@ importers:
       '@zorma/connector-paperless':
         specifier: workspace:*
         version: link:../connectors/paperless
+      '@zorma/connector-patchmon':
+        specifier: workspace:*
+        version: link:../connectors/patchmon
       '@zorma/connector-proxmox':
         specifier: workspace:*
         version: link:../connectors/proxmox

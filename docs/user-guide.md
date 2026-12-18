@@ -2,7 +2,7 @@
 
 This guide is for people who use MCP servers through the gateway: you get an invite from an administrator, set up your account, create a personal access token and connect your MCP client (Claude Code, Cursor, VS Code, Claude Desktop or your own agent). You can also add MCP servers of your own that only you can use.
 
-Related: [Administrator guide](admin-guide.md) · [Proxmox connector](proxmox.md) · [E-mail connector](email.md) · [Paperless-ngx connector](paperless.md) · [Microsoft 365 Mail connector](m365-mail.md) · [Remote MCP server connector](remote-mcp.md) · [Security](security.md)
+Related: [Administrator guide](admin-guide.md) · [Proxmox connector](proxmox.md) · [E-mail connector](email.md) · [Paperless-ngx connector](paperless.md) · [Microsoft 365 Mail connector](m365-mail.md) · [PatchMon connector](patchmon.md) · [Remote MCP server connector](remote-mcp.md) · [Security](security.md)
 
 Examples use `gateway.example.com` as the gateway's address and `proxmox-lab` as the name of a server. Your administrator tells you the real address.
 

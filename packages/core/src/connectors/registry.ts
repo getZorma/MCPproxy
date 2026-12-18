@@ -2,6 +2,7 @@ import type { AnyConnectorDefinition } from '@zorma/connector-sdk';
 import { emailConnector } from '@zorma/connector-email';
 import { m365MailConnector } from '@zorma/connector-m365-mail';
 import { paperlessConnector } from '@zorma/connector-paperless';
+import { patchmonConnector } from '@zorma/connector-patchmon';
 import { proxmoxConnector } from '@zorma/connector-proxmox';
 import { remoteMcpConnector } from '@zorma/connector-remote-mcp';
 import { describeConnector, type ConnectorDescription } from './describe.ts';
@@ -42,6 +43,7 @@ export const compiledInConnectors: readonly AnyConnectorDefinition[] = [
   emailConnector,
   paperlessConnector,
   m365MailConnector,
+  patchmonConnector,
   remoteMcpConnector,
 ];
 
