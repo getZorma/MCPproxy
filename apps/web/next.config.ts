@@ -24,6 +24,7 @@ const nextConfig: NextConfig = {
     '@zorma/connector-email',
     '@zorma/connector-m365-mail',
     '@zorma/connector-paperless',
+    '@zorma/connector-patchmon',
     '@zorma/connector-proxmox',
     '@zorma/connector-remote-mcp',
     '@zorma/connector-sdk',

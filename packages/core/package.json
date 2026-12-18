@@ -16,6 +16,7 @@
     "@zorma/connector-email": "workspace:*",
     "@zorma/connector-m365-mail": "workspace:*",
     "@zorma/connector-paperless": "workspace:*",
+    "@zorma/connector-patchmon": "workspace:*",
     "@zorma/connector-proxmox": "workspace:*",
     "@zorma/connector-remote-mcp": "workspace:*",
     "@zorma/connector-sdk": "workspace:*",

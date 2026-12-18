@@ -81,4 +81,13 @@ describe('connector registry', () => {
       expect.objectContaining({ name: 'apiToken', secret: true }),
     ]);
   });
+
+  it('includes PatchMon with the token key visible and the secret write-only', () => {
+    expect(getConnector('patchmon')?.displayName).toBe('PatchMon');
+    expect(listConnectorDescriptions().find((d) => d.type === 'patchmon')?.fields).toEqual([
+      expect.objectContaining({ name: 'baseUrl', kind: 'url', secret: false }),
+      expect.objectContaining({ name: 'tokenKey', secret: false }),
+      expect.objectContaining({ name: 'tokenSecret', secret: true }),
+    ]);
+  });
 });
