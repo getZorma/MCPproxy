@@ -3,7 +3,10 @@
 # (no free-form command). The update itself runs as a separate helper container that executes the installation's setup.sh.
 FROM node:26-alpine
 # bash/coreutils/curl: setup.sh; docker-cli + Compose plugin: access to the Docker service of the host
-RUN apk add --no-cache bash coreutils curl docker-cli docker-cli-compose
+# apk upgrade: security updates for the base image; npm is not needed at runtime and ships vulnerable dependencies
+RUN apk upgrade --no-cache \
+    && apk add --no-cache bash coreutils curl docker-cli docker-cli-compose \
+    && rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx
 WORKDIR /app
 COPY src ./src
 ENV NODE_ENV=production
