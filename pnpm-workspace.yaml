@@ -9,3 +9,7 @@ minimumReleaseAgeExclude:
   - lucide-react@1.90.0
 allowBuilds:
   esbuild: false
+# Security fixes for transitive dependencies. Remove an entry once the parent package asks for a fixed version.
+overrides:
+  # html-to-text pulls in htmlparser2 10, which still asks for domutils 3 (CVE-2026-145164, CVE-2026-145165)
+  'htmlparser2@10>domutils': ^4.1.0
