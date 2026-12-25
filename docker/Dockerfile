@@ -6,7 +6,7 @@ ARG NODE_IMAGE=node:26-slim
 # ---------------------------------------------------------------------------------------------
 FROM ${NODE_IMAGE} AS build
 ENV NEXT_TELEMETRY_DISABLED=1 CI=1
-RUN npm install --global --no-fund --no-audit pnpm@12.8.1
+RUN npm install --global --no-fund --no-audit pnpm@12.30.1
 WORKDIR /repo
 
 # Dependencies first, so source changes do not invalidate this layer. Every workspace manifest
@@ -44,6 +44,8 @@ RUN mkdir -p apps/web/public \
 
 # ---------------------------------------------------------------------------------------------
 FROM ${NODE_IMAGE} AS runtime
+# npm is not needed at runtime and ships vulnerable dependencies of its own (tar)
+RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx
 # Shown under Settings → Deployment. Pass them at build time, e.g.
 #   --build-arg ZORMA_VERSION=1.2.0 --build-arg ZORMA_COMMIT=$(git rev-parse --short HEAD)
 # Declared in this stage only, so changing them does not invalidate the build stage's cache.
