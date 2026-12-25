@@ -1,0 +1,10 @@
+# Justified Trivy exceptions, per file. Add vulnerabilities (CVEs) here only with an `expired_at` date.
+misconfigurations:
+  - id: DS-0002
+    paths:
+      - deploy/updater/Dockerfile
+    statement: The updater needs root for the Docker socket and the installation folder.
+  - id: DS-0031
+    paths:
+      - docker/Dockerfile
+    statement: False positive - ZORMA_MASTER_KEY_GENERATE is an on/off switch, not a secret.
